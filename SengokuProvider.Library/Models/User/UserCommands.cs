@@ -42,6 +42,7 @@ namespace SengokuProvider.Library.Models.User
             return !string.IsNullOrEmpty(UserName) && UserId > 0;
         }
     }
+    [Obsolete("No supported user-update workflow uses this command.")]
     public class UpdateUserCommand : ICommand
     {
         public required int UserId { get; set; }

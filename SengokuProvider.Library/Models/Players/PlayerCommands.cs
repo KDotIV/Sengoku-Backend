@@ -57,9 +57,11 @@ namespace SengokuProvider.Library.Models.Players
 
         public bool Validate()
         {
-            return true;
+            // Preserve the existing zero/omitted page-size contract used by queued intake.
+            return PlayerId > 0 && !string.IsNullOrWhiteSpace(GamerTag) && PerPage >= 0;
         }
     }
+    [Obsolete("Use IntakePlayersByTournamentCommand for supported player intake.")]
     public class IntakePlayerDataCommand : ICommand
     {
         public CommandRegistry Topic { get; set; }

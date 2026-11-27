@@ -17,6 +17,13 @@ namespace SengokuProvider.Library.Services.Legends
         private readonly GraphQLHttpClient _client;
         private readonly ICommonDatabaseService _commonServices;
 
+        private static T? ReadNullable<T>(NpgsqlDataReader reader, string column) where T : struct
+            => reader.IsDBNull(reader.GetOrdinal(column)) ? null : reader.GetFieldValue<T>(reader.GetOrdinal(column));
+        private static string? ReadText(NpgsqlDataReader reader, string column)
+            => reader.IsDBNull(reader.GetOrdinal(column)) ? null : reader.GetString(reader.GetOrdinal(column));
+        private static T[] ReadArray<T>(NpgsqlDataReader reader, string column)
+            => reader.IsDBNull(reader.GetOrdinal(column)) ? [] : reader.GetFieldValue<T[]>(reader.GetOrdinal(column));
+
         public LegendQueryService(string connectionString, GraphQLHttpClient graphQlClient, ICommonDatabaseService commonServices, IEventQueryService eventQuery)
         {
             _connectString = connectionString;
@@ -33,7 +40,7 @@ namespace SengokuProvider.Library.Services.Legends
         }
         public async Task<List<LeaderboardData>> GetLeaderboardResultsByLeagueId(int[] leagueIds, int topN)
         {
-            return await QueryLeaderboardResultsByLeagueIds(leagueIds);
+            return await QueryLeaderboardResultsByLeagueIds(leagueIds, topN);
         }
         public async Task<List<LeaderboardData>> GetCurrentLeaderBoardResults(int[] leagueIds, int[] playerIds)
         {
@@ -233,7 +240,7 @@ namespace SengokuProvider.Library.Services.Legends
         }
         public async Task<List<LeagueTournamentData>> GetLeagueTournamentScheduleByLeagueId(int[] leagueIds)
         {
-            if (leagueIds.Length < 0) throw new ArgumentException($"League Id must be valid");
+            if (leagueIds.Length == 0 || leagueIds.Any(id => id <= 0)) throw new ArgumentException("League IDs must be positive.", nameof(leagueIds));
 
             try
             {
@@ -241,7 +248,7 @@ namespace SengokuProvider.Library.Services.Legends
                 using (var conn = new NpgsqlConnection(_connectString))
                 {
                     await conn.OpenAsync();
-                    using (var cmd = new NpgsqlCommand(@"SELECT tlink.id, tleague.league_id, e.event_name, tlink.url_slug, tlink.viewership, tlink.player_ids, tlink.game_id, tlink.entrants_num, e.start_time, 
+                    using (var cmd = new NpgsqlCommand(@"SELECT tlink.id, tleague.league_id, e.event_name, tlink.url_slug, tlink.viewership, tlink.player_ids, tlink.game_id, tlink.entrants_num, tlink.start_time,
                                                         tlink.last_updated FROM tournament_links tlink
                                                         JOIN tournament_leagues tleague ON tlink.id = tleague.tournament_id
                                                         JOIN leagues l ON l.id = tleague.league_id
@@ -260,13 +267,13 @@ namespace SengokuProvider.Library.Services.Legends
                                     LeagueId = reader.GetInt32(reader.GetOrdinal("league_id")),
                                     TournamentLinkId = reader.GetInt32(reader.GetOrdinal("id")),
                                     TournamentName = reader.GetString(reader.GetOrdinal("event_name")),
-                                    UrlSlug = reader.GetString(reader.GetOrdinal("url_slug")),
-                                    PlayerIds = reader.GetFieldValue<int[]>(reader.GetOrdinal("player_ids")) ?? Array.Empty<int>(),
-                                    ViewershipUrls = reader.GetFieldValue<string[]>(reader.GetOrdinal("viewership")),
+                                    UrlSlug = ReadText(reader, "url_slug"),
+                                    PlayerIds = ReadArray<int>(reader, "player_ids"),
+                                    ViewershipUrls = ReadArray<string>(reader, "viewership"),
                                     EntrantsNum = reader.GetInt32(reader.GetOrdinal("entrants_num")),
-                                    GameId = reader.GetInt32(reader.GetOrdinal("game_id")),
-                                    StartTime = reader.GetDateTime(reader.GetOrdinal("start_time")),
-                                    LastUpdated = reader.GetDateTime(reader.GetOrdinal("last_updated"))
+                                    GameId = ReadNullable<int>(reader, "game_id") ?? 0,
+                                    StartTime = ReadNullable<DateTime>(reader, "start_time"),
+                                    LastUpdated = ReadNullable<DateTime>(reader, "last_updated")
                                 };
                                 result.Add(newTournamentData);
                             }
@@ -306,12 +313,12 @@ namespace SengokuProvider.Library.Services.Legends
                                 {
                                     LeagueId = reader.GetInt32(reader.GetOrdinal("id")),
                                     LeagueName = reader.GetString(reader.GetOrdinal("name")),
-                                    OrgId = reader.GetInt32(reader.GetOrdinal("org_id")),
-                                    StartDate = reader.GetDateTime(reader.GetOrdinal("start_date")),
-                                    EndDate = reader.GetDateTime(reader.GetOrdinal("end_date")),
-                                    Game = reader.GetInt32(reader.GetOrdinal("game")),
+                                    OrgId = ReadNullable<int>(reader, "org_id") ?? 0,
+                                    StartDate = ReadNullable<DateTime>(reader, "start_date"),
+                                    EndDate = ReadNullable<DateTime>(reader, "end_date"),
+                                    Game = ReadNullable<int>(reader, "game") ?? 0,
                                     IsActive = reader.GetBoolean(reader.GetOrdinal("active")),
-                                    LastUpdate = reader.GetDateTime(reader.GetOrdinal("last_updated"))
+                                    LastUpdate = ReadNullable<DateTime>(reader, "last_updated")
                                 };
                                 queryResult.Add(mappedData);
                             }
@@ -380,7 +387,7 @@ namespace SengokuProvider.Library.Services.Legends
             }
             return result;
         }
-        private async Task<List<LeaderboardData>> QueryLeaderboardResultsByLeagueIds(int[] leagueIds)
+        private async Task<List<LeaderboardData>> QueryLeaderboardResultsByLeagueIds(int[] leagueIds, int topN)
         {
             if (leagueIds.Length < 1)
                 return [];
@@ -395,7 +402,7 @@ namespace SengokuProvider.Library.Services.Legends
 
                 using var cmd = new NpgsqlCommand(sql, conn);
                 cmd.Parameters.AddWithValue("@LeagueIds", leagueIds);
-                cmd.Parameters.AddWithValue("@TopN", 3);
+                cmd.Parameters.AddWithValue("@TopN", topN);
 
                 using var reader = await cmd.ExecuteReaderAsync();
                 while (await reader.ReadAsync())
@@ -408,12 +415,12 @@ namespace SengokuProvider.Library.Services.Legends
                         PlayerName = reader.GetString(reader.GetOrdinal("player_name")),
                         GainedPoints = reader.GetInt32(reader.GetOrdinal("gained_points")),
                         TournamentId = reader.GetInt32(reader.GetOrdinal("tournament_id")),
-                        UrlSlug = reader.GetString(reader.GetOrdinal("urlSlug")),
+                        UrlSlug = ReadText(reader, "urlSlug"),
                         LeagueName = reader.GetString(reader.GetOrdinal("league_name")),
-                        ScoreChange = reader.GetInt32(reader.GetOrdinal("score_difference")),
+                        ScoreChange = ReadNullable<int>(reader, "score_difference"),
                         TournamentCount = reader.GetInt32(reader.GetOrdinal("tournament_count")),
-                        GameId = reader.GetInt32(reader.GetOrdinal("game_id")),
-                        LastUpdated = reader.GetDateTime(reader.GetOrdinal("last_updated"))
+                        GameId = ReadNullable<int>(reader, "game_id") ?? 0,
+                        LastUpdated = ReadNullable<DateTime>(reader, "last_updated")
                     };
                     result.Add(data);
                 }
@@ -452,12 +459,12 @@ namespace SengokuProvider.Library.Services.Legends
                                 {
                                     LeagueId = reader.GetInt32(reader.GetOrdinal("id")),
                                     LeagueName = reader.GetString(reader.GetOrdinal("name")),
-                                    OrgId = reader.GetInt32(reader.GetOrdinal("org_id")),
-                                    StartDate = reader.GetDateTime(reader.GetOrdinal("start_date")),
-                                    EndDate = reader.GetDateTime(reader.GetOrdinal("end_date")),
-                                    Game = reader.GetInt32(reader.GetOrdinal("game")),
+                                    OrgId = ReadNullable<int>(reader, "org_id") ?? 0,
+                                    StartDate = ReadNullable<DateTime>(reader, "start_date"),
+                                    EndDate = ReadNullable<DateTime>(reader, "end_date"),
+                                    Game = ReadNullable<int>(reader, "game") ?? 0,
                                     IsActive = reader.GetBoolean(reader.GetOrdinal("active")),
-                                    LastUpdate = reader.GetDateTime(reader.GetOrdinal("last_updated"))
+                                    LastUpdate = ReadNullable<DateTime>(reader, "last_updated")
                                 };
                                 queryResult.Add(mappedData);
                             }
@@ -499,12 +506,12 @@ namespace SengokuProvider.Library.Services.Legends
                                 {
                                     LeagueId = reader.GetInt32(reader.GetOrdinal("id")),
                                     LeagueName = reader.GetString(reader.GetOrdinal("name")),
-                                    OrgId = reader.GetInt32(reader.GetOrdinal("org_id")),
-                                    StartDate = reader.GetDateTime(reader.GetOrdinal("start_date")),
-                                    EndDate = reader.GetDateTime(reader.GetOrdinal("end_date")),
-                                    Game = reader.GetInt32(reader.GetOrdinal("game")),
+                                    OrgId = ReadNullable<int>(reader, "org_id") ?? 0,
+                                    StartDate = ReadNullable<DateTime>(reader, "start_date"),
+                                    EndDate = ReadNullable<DateTime>(reader, "end_date"),
+                                    Game = ReadNullable<int>(reader, "game") ?? 0,
                                     IsActive = reader.GetBoolean(reader.GetOrdinal("active")),
-                                    LastUpdate = reader.GetDateTime(reader.GetOrdinal("last_updated"))
+                                    LastUpdate = ReadNullable<DateTime>(reader, "last_updated")
                                 };
                                 queryResult.Add(mappedData);
                             }

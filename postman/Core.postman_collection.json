@@ -58,7 +58,7 @@
           "   pm.execution.skipRequest(); throw new Error('Set your email and password as private environment values.');",
           " }",
           " if (notify && !pm.environment.get('webhookUrl')) { pm.execution.skipRequest(); throw new Error('Set a private webhookUrl before connecting or sending.'); }",
-          " const csrf = write && (path.startsWith('/api/event-feeds') || ['/api/user/Login','/api/user/Logout','/api/user/CreateUser','/api/startgg/Authorize'].includes(path));",
+          " const csrf = write && (path.startsWith('/api/event-feeds') || path.startsWith('/api/leagues/') || ['/api/user/Login','/api/user/Logout','/api/user/CreateUser','/api/startgg/Authorize'].includes(path));",
           " if (csrf) {",
           "   pm.sendRequest({url:base+'/api/user/Csrf',method:'GET'}, (error, response) => {",
           "   let token;",

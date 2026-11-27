@@ -1,5 +1,6 @@
 using Azure.Messaging.ServiceBus;
 using SengokuDispatcher.Library.Services.Common.Interfaces;
+using Sengoku.Observability;
 
 namespace SengokuDispatcher.Library.Services.Common;
 
@@ -29,7 +30,7 @@ public sealed class AzureBusApiService(ServiceBusClient client, ILogger<AzureBus
         }
         catch (ServiceBusException ex)
         {
-            Sengoku.Observability.OperationLog.Failure(ex);
+            OperationLog.Failure(ex);
             logger.LogError($"Publishing to {queueName} failed ({ex.Reason}, transient: {ex.IsTransient})");
             throw;
         }

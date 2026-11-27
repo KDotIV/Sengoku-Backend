@@ -117,6 +117,7 @@ namespace SengokuProvider.Library.Models.Events
             else return false;
         }
     }
+    [Obsolete("Unused command; bracket queue requests validate tournamentId in the controller.")]
     public class GetCurrentBracketQueueByTournamentCommand : ICommand
     {
         public required int TournamentId { get; set; }

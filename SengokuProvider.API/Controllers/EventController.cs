@@ -37,7 +37,7 @@ namespace SengokuProvider.API.Controllers
             }
 
             var parsedRequest = await _commandProcessor.ParseRequest(command);
-            if (!string.IsNullOrEmpty(parsedRequest.Response) && parsedRequest.Response.Equals("BadRequest"))
+            if (parsedRequest.Response != "Success")
             {
                 _log.LogError($"Request parsing failed: {parsedRequest.Response}");
                 return new BadRequestObjectResult(parsedRequest.Response);
@@ -51,7 +51,7 @@ namespace SengokuProvider.API.Controllers
             catch (Exception ex)
             {
                 _log.LogError(ex, "Error Intaking Tournament Data.");
-                return new ObjectResult($"Error message: {ex.Message} - {ex.StackTrace}") { StatusCode = StatusCodes.Status500InternalServerError };
+                return StatusCode(StatusCodes.Status500InternalServerError, "The request could not be completed.");
 
             }
         }
@@ -65,21 +65,12 @@ namespace SengokuProvider.API.Controllers
             }
 
             var parsedRequest = await _commandProcessor.ParseRequest(command);
-            if (!string.IsNullOrEmpty(parsedRequest.Response) && parsedRequest.Response.Equals("BadRequest"))
+            if (parsedRequest.Response != "Success")
             {
                 _log.LogError($"Request parsing failed: {parsedRequest.Response}");
                 return new BadRequestObjectResult(parsedRequest.Response);
             }
-            try
-            {
-
-            }
-            catch (Exception ex)
-            {
-                _log.LogError(ex, "Error Intaking new Region Data.");
-                return new ObjectResult($"Error message: {ex.Message} - {ex.StackTrace}") { StatusCode = StatusCodes.Status500InternalServerError };
-            }
-            return Ok();
+            return StatusCode(StatusCodes.Status501NotImplemented, "Region intake by ID is not implemented.");
         }
         [HttpPost("IntakeTournamentsByGameIds")]
         public async Task<IActionResult> IntakeTournamentsByGameIds([FromBody] IntakeEventsByGameIdCommand command)
@@ -91,7 +82,7 @@ namespace SengokuProvider.API.Controllers
             }
 
             var parsedRequest = await _commandProcessor.ParseRequest(command);
-            if (!string.IsNullOrEmpty(parsedRequest.Response) && parsedRequest.Response.Equals("BadRequest"))
+            if (parsedRequest.Response != "Success")
             {
                 _log.LogError($"Request parsing failed: {parsedRequest.Response}");
                 return new BadRequestObjectResult(parsedRequest.Response);
@@ -104,7 +95,7 @@ namespace SengokuProvider.API.Controllers
             catch (Exception ex)
             {
                 _log.LogError(ex, "Error Intaking Tournament Data.");
-                return new ObjectResult($"Error message: {ex.Message} - {ex.StackTrace}") { StatusCode = StatusCodes.Status500InternalServerError };
+                return StatusCode(StatusCodes.Status500InternalServerError, "The request could not be completed.");
             }
         }
         [HttpPost("LinkTournamentByEventIdCommand")]
@@ -117,7 +108,7 @@ namespace SengokuProvider.API.Controllers
             }
 
             var parsedRequest = await _commandProcessor.ParseRequest(command);
-            if (!string.IsNullOrEmpty(parsedRequest.Response) && parsedRequest.Response.Equals("BadRequest"))
+            if (parsedRequest.Response != "Success")
             {
                 _log.LogError($"Request parsing failed: {parsedRequest.Response}");
                 return new BadRequestObjectResult(parsedRequest.Response);
@@ -131,7 +122,7 @@ namespace SengokuProvider.API.Controllers
             catch (Exception ex)
             {
                 _log.LogError(ex, "Error Intaking Tournament Data.");
-                return new ObjectResult($"Error message: {ex.Message} - {ex.StackTrace}") { StatusCode = StatusCodes.Status500InternalServerError };
+                return StatusCode(StatusCodes.Status500InternalServerError, "The request could not be completed.");
 
             }
         }
@@ -156,7 +147,7 @@ namespace SengokuProvider.API.Controllers
             };
 
             var parsedRequest = await _commandProcessor.ParseRequest(command);
-            if (!string.IsNullOrEmpty(parsedRequest.Response) && parsedRequest.Response.Equals("BadRequest"))
+            if (parsedRequest.Response != "Success")
             {
                 _log.LogError($"Request parsing failed: {parsedRequest.Response}");
                 return BadRequest(parsedRequest.Response);
@@ -172,7 +163,7 @@ namespace SengokuProvider.API.Controllers
             catch (Exception ex)
             {
                 _log.LogError(ex, "Error Querying Tournament Data.");
-                return StatusCode(StatusCodes.Status500InternalServerError, $"Error message: {ex.Message}");
+                return StatusCode(StatusCodes.Status500InternalServerError, "The request could not be completed.");
             }
         }
         [HttpGet("QueryRelatedRegionsById")]
@@ -197,34 +188,19 @@ namespace SengokuProvider.API.Controllers
             catch (Exception ex)
             {
                 _log.LogError(ex, "Error Querying Regional Data.");
-                return StatusCode(StatusCodes.Status500InternalServerError, $"Error message: {ex.Message}");
+                return StatusCode(StatusCodes.Status500InternalServerError, "The request could not be completed.");
             }
         }
         [HttpGet("GetCurrentBracketQueue")]
-        public async Task<IActionResult> GetCurrentBracketQueueByTournamentId([FromQuery] int tournamentId)
+        public Task<IActionResult> GetCurrentBracketQueueByTournamentId([FromQuery] int tournamentId)
         {
             if (tournamentId <= 0)
             {
                 _log.LogError("Invalid TournamentId parameter");
-                return BadRequest("TournamentId must be a positive integer.");
+                return Task.FromResult<IActionResult>(BadRequest("TournamentId must be a positive integer."));
             }
 
-            try
-            {
-                var result = await _organizerQueryService.GetBracketQueueByTournamentId(tournamentId);
-
-                if (result == null || !result.Any())
-                {
-                    return Ok("There are no entries in the current bracket queue for that tournament ID.");
-                }
-
-                return Ok(result);
-            }
-            catch (Exception ex)
-            {
-                _log.LogError(ex, "Error Querying Bracket Queue Data.");
-                return StatusCode(StatusCodes.Status500InternalServerError, $"Error message: {ex.Message}");
-            }
+            return Task.FromResult<IActionResult>(StatusCode(StatusCodes.Status501NotImplemented, "Bracket queue lookup is not implemented."));
         }
     }
 }

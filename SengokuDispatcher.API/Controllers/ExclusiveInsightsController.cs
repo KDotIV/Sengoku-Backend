@@ -46,7 +46,7 @@ namespace SengokuDispatcher.API.Controllers
             catch (Exception ex)
             {
                 _log.LogError(ex, "Error retrieving Discord guilds.");
-                return new ObjectResult($"Error message: {ex.Message} - {ex.StackTrace}") { StatusCode = StatusCodes.Status500InternalServerError };
+                return StatusCode(StatusCodes.Status500InternalServerError, "The request could not be completed.");
             }
         }
         [HttpGet("GetRolesByGuildId")]
@@ -64,7 +64,7 @@ namespace SengokuDispatcher.API.Controllers
             catch (Exception ex)
             {
                 _log.LogError(ex, "Error retrieving roles for guild ID {GuildId}.", guildId);
-                return new ObjectResult($"Error message: {ex.Message} - {ex.StackTrace}") { StatusCode = StatusCodes.Status500InternalServerError };
+                return StatusCode(StatusCodes.Status500InternalServerError, "The request could not be completed.");
             }
         }
         [HttpGet("GetCustomersReportByGuildId")]
@@ -101,7 +101,7 @@ namespace SengokuDispatcher.API.Controllers
             catch (Exception ex)
             {
                 _log.LogError(ex, "Error generating report for guild ID {GuildId}.", guildId);
-                return StatusCode(StatusCodes.Status500InternalServerError, ex.Message);
+                return StatusCode(StatusCodes.Status500InternalServerError, "The request could not be completed.");
             }
         }
     }

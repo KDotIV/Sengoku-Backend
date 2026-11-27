@@ -15,6 +15,7 @@ namespace SengokuProvider.Library.Models.Regions
                    !string.IsNullOrEmpty(QueryParameter.Item2);
         }
     }
+    [Obsolete("Region insertion through this command is not implemented.")]
     public class InsertRegionCommand : ICommand
     {
         public CommandRegistry Topic { get; set; }

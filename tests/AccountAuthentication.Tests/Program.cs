@@ -28,6 +28,7 @@ Check(AccountPassword.Verify(password, hash), "password verifies");
 Check(!AccountPassword.Verify("wrong", hash) && !AccountPassword.Verify(password, password), "wrong and plaintext passwords rejected");
 Check(!AccountPassword.Verify(password, "sengoku-pbkdf2-sha256-v1$bad$bad"), "malformed hash rejected");
 Console.WriteLine("PASS password hashing checks");
+await LeagueRegistrationControllerChecks.Run();
 if (args.Length != 1) { Console.WriteLine("SKIP database/HTTP tests: pass appsettings path for an isolated test schema."); return; }
 var config = JsonDocument.Parse(await File.ReadAllTextAsync(args[0]));
 var connectionString = config.RootElement.GetProperty("ConnectionStrings").GetProperty("AlexandriaConnectionString").GetString()!;
@@ -80,11 +81,15 @@ try
     builder.Logging.ClearProviders(); builder.Logging.AddConsole(); builder.Logging.SetMinimumLevel(LogLevel.Error);
     builder.WebHost.UseUrls("http://127.0.0.1:0");
     builder.Configuration["Authentication:AllowedOrigins:0"] = "https://frontend.example.test";
+    builder.Configuration["ConnectionStrings:AlexandriaConnectionString"] = scoped;
     builder.AddAccountAuthentication(scoped);
+    builder.AddLeagueRegistration(scoped);
     builder.Services.AddControllersWithViews().AddApplicationPart(typeof(AccountSessionController).Assembly);
     builder.Services.AddScoped<IUserService>(_ => new UserService(scoped, new IntakeValidator()));
     builder.Services.AddScoped<IUserOperations>(_ => new UserOperations(null!, null!, null!, null!));
     builder.Services.AddScoped<CommandProcessor>();
+    var legacyLeagueChecks = new LegacyLeagueChecks();
+    legacyLeagueChecks.Configure(builder.Services);
     var operationId = Guid.NewGuid();
     var ownedCheckpoint = new BracketProcessingCheckpoint {
         RequestKey = "test", OperationId = operationId,
@@ -135,6 +140,10 @@ try
     Check(session.StatusCode == HttpStatusCode.OK && !(await session.Content.ReadAsStringAsync()).Contains("password", StringComparison.OrdinalIgnoreCase), "session returns safe account data");
     var authedCsrf = await client.GetAsync("/api/user/Csrf");
     csrf = (await authedCsrf.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("requestToken").GetString();
+    await using (var registrationScope = app.Services.CreateAsyncScope())
+        await LeagueRegistrationChecks.Run(client, db, userId, user.PlayerId!.Value, csrf!,
+            registrationScope.ServiceProvider.GetRequiredService<SengokuProvider.Library.Services.Leagues.ILeagueRegistrationService>());
+    await legacyLeagueChecks.Run(client, db, userId, csrf!);
     await db.ExecuteAsync("UPDATE users SET user_link=876630, startgg_verified_user_id=876630, startgg_verified_at=now(), startgg_profile='{\"slug\":\"user/test\"}' WHERE id=@userId", new { userId });
     await db.ExecuteAsync("UPDATE players SET startgg_link=456,user_link=876630 WHERE id=@id", new { id=user.PlayerId });
     foreach (var localPlayerId in new[] { user.PlayerId!.Value + 1, user.PlayerId.Value })
@@ -146,6 +155,13 @@ try
         Check(onboardResponse.StatusCode == (localPlayerId == user.PlayerId ? HttpStatusCode.Accepted : HttpStatusCode.Forbidden), "bracket write ownership");
     }
     Check(onboardCalls == 1, "unauthorized player never reaches onboarding workflow");
+    using (var invalidOnboard = new HttpRequestMessage(HttpMethod.Post, "/api/players/OnboardBracketPathByBracketSlug") {
+        Content = JsonContent.Create(new { bracketSlug = "", playerId = user.PlayerId!.Value }) })
+    {
+        invalidOnboard.Headers.Add("X-CSRF-TOKEN", csrf);
+        using var invalidResponse = await client.SendAsync(invalidOnboard);
+        Check(invalidResponse.StatusCode == HttpStatusCode.BadRequest && onboardCalls == 1, "invalid bracket command never reaches onboarding workflow");
+    }
     Check((await client.GetAsync($"/api/players/BracketProcessing/{operationId}")).StatusCode == HttpStatusCode.OK, "owned operation readable");
     ownedCheckpoint.Data.PlayerTournamentCard.PlayerID++;
     Check((await client.GetAsync($"/api/players/BracketProcessing/{operationId}")).StatusCode == HttpStatusCode.NotFound, "other player's operation hidden");

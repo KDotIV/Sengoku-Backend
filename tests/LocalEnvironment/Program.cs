@@ -25,6 +25,7 @@ while (root != null && !File.Exists(Path.Combine(root.FullName, "SengokuProvider
 if (root == null) throw new DirectoryNotFoundException("Run the local harness from a source checkout.");
 Directory.SetCurrentDirectory(root.FullName);
 var serve = args.Contains("--serve");
+if (!serve) await ControllerBoundaryChecks.Run();
 using var settings = JsonDocument.Parse(await File.ReadAllTextAsync(args[0]));
 var connection = settings.RootElement.GetProperty("ConnectionStrings").GetProperty("AlexandriaConnectionString").GetString()!;
 var cs = new NpgsqlConnectionStringBuilder(connection);
@@ -40,6 +41,17 @@ await db.ExecuteAsync("""
     INSERT INTO games(id,game_name) VALUES(33945,'Guilty Gear Strive'),(48548,'Granblue Fantasy Versus Rising'),(43868,'Street Fighter 6')
     ON CONFLICT DO NOTHING;
     """);
+
+// Synthetic leagues for browser membership checks. Only the local harness seeds these.
+await db.ExecuteAsync("""
+    INSERT INTO organizations(id,org_name) VALUES(900011,'Local League Organizer') ON CONFLICT DO NOTHING;
+    INSERT INTO leagues(id,name,org_id,start_date,end_date,game,active) VALUES
+    (900021,'Local Starter League',900011,CURRENT_DATE,CURRENT_DATE+30,33945,true),
+    (900022,'Local Closed League',900011,CURRENT_DATE,CURRENT_DATE+30,33945,false)
+    ON CONFLICT DO NOTHING;
+    """);
+
+await LeagueReadChecks.Seed(db);
 
 using var rsa = RSA.Create(2048);
 var certificateRequest = new CertificateRequest("CN=localhost", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
@@ -69,6 +81,8 @@ WebApplicationBuilder Builder(bool dispatcher, int port)
         ["EventFeeds:DeliveryEnabled"] = "true", ["EventFeeds:CommsDeliverablesEnabled"] = "true",
         ["EventFeeds:AssetsBaseUrl"] = artworkHost,
         ["Authentication:DataProtectionKeyPath"] = Path.Combine(runtime, "keys", dispatcher ? "dispatcher" : "provider"),
+        ["StartggOAuth:ClientId"] = "local-only", ["StartggOAuth:ClientSecret"] = "local-only",
+        ["StartggOAuth:RedirectUri"] = "https://localhost:4200/api/user/Startgg/Callback",
         ["GraphQLSettings:Endpoint"] = "https://startgg.local.test/graphql", ["GraphQLSettings:EventBearer"] = "local-only",
         ["ServiceBusSettings:AzureWebJobsServiceBus"] = "Endpoint=sb://unused/;SharedAccessKeyName=unused;SharedAccessKey=dGVzdA==",
         ["ServiceBusSettings:CommsDeliverablesConnection"] = "Endpoint=sb://unused/;SharedAccessKeyName=unused;SharedAccessKey=dGVzdA==",
@@ -84,6 +98,7 @@ void ExternalOverrides(IServiceCollection services)
 {
     services.AddSingleton<ServiceBusClient>(bus);
     services.AddKeyedSingleton<ServiceBusClient>("comms", bus);
+    services.AddHttpClient("StartggOAuth").ConfigurePrimaryHttpMessageHandler(external.Handler).RemoveAllLoggers();
     services.AddHttpClient("DiscordFeedOAuth").ConfigurePrimaryHttpMessageHandler(external.Handler);
     services.AddHttpClient<IEventFeedOutlet, DiscordEventFeedOutlet>().ConfigurePrimaryHttpMessageHandler(external.Handler).RemoveAllLoggers();
     services.AddHttpClient<IDiscordWebhookHandler, DiscordWebhookHandler>().ConfigurePrimaryHttpMessageHandler(external.Handler).RemoveAllLoggers();
@@ -107,6 +122,10 @@ Console.WriteLine("Synthetic login: admin@local.test / LocalOnly-12345!; externa
 
 try
 {
+    using (var leagueClient = new HttpClient(new HttpClientHandler {
+        ServerCertificateCustomValidationCallback = (_, presented, _, _) => presented?.Thumbprint == certificate.Thumbprint
+    }) { BaseAddress = new Uri(Address(provider)) })
+        await LeagueReadChecks.Run(leagueClient);
     if (serve)
     {
         Console.WriteLine("Use the Local Postman environment. Stop with Ctrl+C; the launcher shuts down its database.");
@@ -139,6 +158,13 @@ try
     Check(cookies.GetCookies(client.BaseAddress)[SessionAuthenticationHandler.CookieName]?.Secure == true, "Secure session cookie missing");
     (await client.GetAsync("/api/user/Session")).EnsureSuccessStatusCode();
     await Csrf(); // Antiforgery token changes when the anonymous client becomes authenticated.
+    using (var membership = await client.GetAsync("/api/leagues/900021/registration"))
+    {
+        membership.EnsureSuccessStatusCode();
+        var body = await membership.Content.ReadFromJsonAsync<JsonElement>();
+        Check(body.GetProperty("leagueId").GetInt32() == 900021 && !body.GetProperty("registered").GetBoolean(),
+            "Registration service did not resolve through the production Provider bootstrap");
+    }
     using var created = await client.PostAsJsonAsync("/api/event-feeds/create", new {
         name = "Local E2E Feed", enabled = true, providers = new[] { "Discord" }, schedule = new { mode = "OnInsert" },
         filter = new { gameIds = new[] { 33945, 48548 }, regionIds = new[] { "southeast" }, maxEvents = 5 }

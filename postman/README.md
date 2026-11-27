@@ -60,6 +60,6 @@ Feed and subscription versions differ. On 409, reload the corresponding resource
 | `InitializeDiscordServerListener` | `POST /api/exclusights/AddDiscordServerListener` |
 | Duplicate/mislabeled bracket onboarding | Separate bracket runner and `/api/leagues/OnboardTournamentStandingstoLeague` |
 
-Legacy endpoints retain their controller-specific authorization behavior; collection flags are client conveniences, not server authorization. Requests describe required fields. Numeric IDs and arrays must be valid JSON; missing/blank variables stop requests before sending.
+Legacy league writes require an authenticated session and CSRF. Shared league changes require the Admin role; personal board and league-follow actions are restricted to the session owner. Organization boards additionally require Admin. `RegisterUserToLeague` is retired (410); use the verified, session-owned `/api/leagues/{leagueId}/registration` endpoint. See [legacy league authorization](../docs/legacy-league-authorization.md). Collection flags are client conveniences, not server authorization. Requests describe required fields. Numeric IDs and arrays must be valid JSON; missing/blank variables stop requests before sending.
 
 An asynchronous bracket 202 response saves `operationId`; poll Bracket processing status instead of resubmitting. Discord OAuth must finish in its original authenticated session. Opening its URL in another browser does not transfer Postman's cookie. OAuth/socket integrations are manual examples and are not simulated locally.

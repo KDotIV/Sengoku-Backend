@@ -1,5 +1,7 @@
 using SengokuDispatcher.Library.Models.Common;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Authorization;
+using System.Security.Claims;
 using SengokuProvider.Library.Models.Common;
 using SengokuProvider.Library.Models.Events;
 using SengokuProvider.Library.Models.Leagues;
@@ -11,9 +13,11 @@ using SengokuDispatcher.Library.Workflows.Legends;
 namespace SengokuProvider.API.Controllers
 {
     [Route("api/leagues/")]
-    [ApiController]
+    [ApiController, Authorize, AutoValidateAntiforgeryToken]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public class LeagueController : Controller
     {
+        private int CurrentUserId => int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
         private readonly ILogger<LeagueController> _log;
         private readonly ILegendIntakeService _legendIntakeService;
         private readonly ILegendQueryService _legendQueryService;
@@ -31,6 +35,7 @@ namespace SengokuProvider.API.Controllers
             _webhookHandler = webhookHandler;
             _commandProcessor = command;
         }
+        [Authorize(Roles = "Admin")]
         [HttpPost("SendLeaderboardUpdateMessage")]
         public async Task<IActionResult> SendLeaderboardUpdateMessage([FromBody] SendLeaderboardUpdateCommand command)
         {
@@ -40,7 +45,7 @@ namespace SengokuProvider.API.Controllers
                 return new BadRequestObjectResult("Command cannot be null.") { StatusCode = StatusCodes.Status400BadRequest };
             }
             var parsedRequest = await _commandProcessor.ParseRequest(command);
-            if (!string.IsNullOrEmpty(parsedRequest.Response) && parsedRequest.Response.Equals("BadRequest"))
+            if (parsedRequest.Response != "Success")
             {
                 _log.LogError($"Request parsing failed: {parsedRequest.Response}");
                 return new BadRequestObjectResult(parsedRequest.Response);
@@ -54,12 +59,17 @@ namespace SengokuProvider.API.Controllers
             catch (Exception ex)
             {
                 _log.LogError(ex, "Error Intaking Tournament Data.");
-                return new ObjectResult($"Error message: {ex.Message} - {ex.StackTrace}") { StatusCode = StatusCodes.Status500InternalServerError };
+                return StatusCode(500, new { response = "The league request could not be completed." });
             }
         }
+        [AllowAnonymous]
         [HttpGet("GetLeaderboardResultsByLeagueId")]
-        public async Task<IActionResult> GetLeaderboardResultsByLeagueId([FromQuery] int[] leagueIds, [FromQuery] int topN)
+        public async Task<IActionResult> GetLeaderboardResultsByLeagueId([FromQuery] int[] leagueIds, [FromQuery] int topN = 3)
         {
+            if (leagueIds.Length == 0 || leagueIds.Any(id => id <= 0))
+                return BadRequest(new { response = "Provide positive league IDs." });
+            if (topN is < 1 or > 100)
+                return BadRequest(new { response = "topN must be between 1 and 100 scoring results per player and game." });
             try
             {
                 List<LeaderboardData> result = await _legendQueryService.GetLeaderboardResultsByLeagueId(leagueIds, topN);
@@ -68,12 +78,15 @@ namespace SengokuProvider.API.Controllers
             catch (Exception ex)
             {
                 _log.LogError(ex, "Error Intaking Tournament Data.");
-                return new ObjectResult($"Error message: {ex.Message} - {ex.StackTrace}") { StatusCode = StatusCodes.Status500InternalServerError };
+                return StatusCode(500, new { response = "The league request could not be completed." });
             }
         }
+        [AllowAnonymous]
         [HttpGet("GetLeagueTournamentSchedule")]
         public async Task<IActionResult> GetLeagueTournamentScheduleByLeagueId([FromQuery] int[] leagueIds)
         {
+            if (leagueIds.Length == 0 || leagueIds.Any(id => id <= 0))
+                return BadRequest(new { response = "Provide positive league IDs." });
             try
             {
                 List<LeagueTournamentData> result = await _legendQueryService.GetLeagueTournamentScheduleByLeagueId(leagueIds);
@@ -82,9 +95,10 @@ namespace SengokuProvider.API.Controllers
             catch (Exception ex)
             {
                 _log.LogError(ex, "Error Finding Tournament Schedule");
-                return new ObjectResult($"Error message: {ex.Message} - {ex.StackTrace}") { StatusCode = StatusCodes.Status500InternalServerError };
+                return StatusCode(500, new { response = "The league request could not be completed." });
             }
         }
+        [Authorize(Roles = "Admin")]
         [HttpPost("AddTournamentToLeague")]
         public async Task<IActionResult> AddTournamentToLeague([FromBody] OnboardTournamentToLeagueCommand command)
         {
@@ -94,7 +108,7 @@ namespace SengokuProvider.API.Controllers
                 return new BadRequestObjectResult("Command cannot be null.") { StatusCode = StatusCodes.Status400BadRequest };
             }
             var parsedRequest = await _commandProcessor.ParseRequest(command);
-            if (!string.IsNullOrEmpty(parsedRequest.Response) && parsedRequest.Response.Equals("BadRequest"))
+            if (parsedRequest.Response != "Success")
             {
                 _log.LogError($"Request parsing failed: {parsedRequest.Response}");
                 return new BadRequestObjectResult(parsedRequest.Response);
@@ -108,10 +122,11 @@ namespace SengokuProvider.API.Controllers
             catch (Exception ex)
             {
                 _log.LogError(ex, "Error Intaking Tournament Data.");
-                return new ObjectResult($"Error message: {ex.Message} - {ex.StackTrace}") { StatusCode = StatusCodes.Status500InternalServerError };
+                return StatusCode(500, new { response = "The league request could not be completed." });
 
             }
         }
+        [Authorize(Roles = "Admin")]
         [HttpPut("UpdateLeaderboardStandingsLeague")]
         public async Task<IActionResult> UpdateLeaderboardStandingsByLeagueId([FromBody] UpdateLeaderboardStandingsByLeague command)
         {
@@ -121,7 +136,7 @@ namespace SengokuProvider.API.Controllers
                 return new BadRequestObjectResult("Command cannot be null.") { StatusCode = StatusCodes.Status400BadRequest };
             }
             var parsedRequest = await _commandProcessor.ParseRequest(command);
-            if (!string.IsNullOrEmpty(parsedRequest.Response) && parsedRequest.Response.Equals("BadRequest"))
+            if (parsedRequest.Response != "Success")
             {
                 _log.LogError($"Request parsing failed: {parsedRequest.Response}");
                 return new BadRequestObjectResult(parsedRequest.Response);
@@ -135,10 +150,11 @@ namespace SengokuProvider.API.Controllers
             catch (Exception ex)
             {
                 _log.LogError(ex, "Error Updating Leaderboard");
-                return new ObjectResult($"Error Message: {ex.Message}") { StatusCode = StatusCodes.Status500InternalServerError };
+                return StatusCode(500, new { response = "The league request could not be completed." });
             }
         }
 
+        [Authorize(Roles = "Admin")]
         [HttpPost("AddPlayerToLeague")]
         public async Task<IActionResult> AddPlayerToLeague([FromBody] OnboardPlayerToLeagueCommand command)
         {
@@ -148,7 +164,7 @@ namespace SengokuProvider.API.Controllers
                 return new BadRequestObjectResult("Command cannot be null.") { StatusCode = StatusCodes.Status400BadRequest };
             }
             var parsedRequest = await _commandProcessor.ParseRequest(command);
-            if (!string.IsNullOrEmpty(parsedRequest.Response) && parsedRequest.Response.Equals("BadRequest"))
+            if (parsedRequest.Response != "Success")
             {
                 _log.LogError($"Request parsing failed: {parsedRequest.Response}");
                 return new BadRequestObjectResult(parsedRequest.Response);
@@ -162,34 +178,16 @@ namespace SengokuProvider.API.Controllers
             catch (Exception ex)
             {
                 _log.LogError(ex, "Error Intaking Tournament Data.");
-                return new ObjectResult($"Error message: {ex.Message} - {ex.StackTrace}") { StatusCode = StatusCodes.Status500InternalServerError };
+                return StatusCode(500, new { response = "The league request could not be completed." });
             }
         }
+        // The old operation created another password account after adding membership.
+        // Keep an explicit, side-effect-free retirement response for old clients.
         [HttpPost("RegisterUserToLeague")]
-        public async Task<IActionResult> AddUserToLeague([FromBody] OnboardUserToLeagueCommand cmd)
-        {
-            if (cmd == null)
-            {
-                _log.LogError("Command is null");
-                return new BadRequestObjectResult("Command cannot be null.") { StatusCode = StatusCodes.Status400BadRequest };
-            }
-            var parsedRequest = await _commandProcessor.ParseRequest(cmd);
-            if (!string.IsNullOrEmpty(parsedRequest.Response) && parsedRequest.Response.Equals("BadRequest"))
-            {
-                _log.LogError($"Request parsing failed: {parsedRequest.Response}");
-                return new BadRequestObjectResult(parsedRequest.Response);
-            }
-            try
-            {
-                string result = await _legendsOperations.AddUserToLeague(cmd.PlayerId, cmd.PlayerName, cmd.PlayerEmail, cmd.LeagueId, cmd.GameIds);
-                return Ok(result);
-            }
-            catch (Exception ex)
-            {
-                _log.LogError(ex, "Error Intaking Tournament Data.");
-                return new ObjectResult($"Error message: {ex.Message} - {ex.StackTrace}") { StatusCode = StatusCodes.Status500InternalServerError };
-            }
-        }
+        public IActionResult AddUserToLeague() => StatusCode(StatusCodes.Status410Gone, new {
+            response = "This registration route is retired. Verify Start.gg and use POST /api/leagues/{leagueId}/registration with your signed-in account."
+        });
+        [Authorize(Roles = "Admin")]
         [HttpPost("OnboardTournamentStandingstoLeague")]
         public async Task<IActionResult> OnboardTournamentStandingstoLeague([FromBody] OnboardTournamentStandingstoLeague command)
         {
@@ -199,7 +197,7 @@ namespace SengokuProvider.API.Controllers
                 return new BadRequestObjectResult("Command cannot be null.") { StatusCode = StatusCodes.Status400BadRequest };
             }
             var parsedRequest = await _commandProcessor.ParseRequest(command);
-            if (!string.IsNullOrEmpty(parsedRequest.Response) && parsedRequest.Response.Equals("BadRequest"))
+            if (parsedRequest.Response != "Success")
             {
                 _log.LogError($"Request parsing failed: {parsedRequest.Response}");
                 return new BadRequestObjectResult(parsedRequest.Response);
@@ -212,9 +210,10 @@ namespace SengokuProvider.API.Controllers
             catch (Exception ex)
             {
                 _log.LogError(ex, "Error Intaking Tournament Data.");
-                return new ObjectResult($"Error message: {ex.Message} - {ex.StackTrace}") { StatusCode = StatusCodes.Status500InternalServerError };
+                return StatusCode(500, new { response = "The league request could not be completed." });
             }
         }
+        [AllowAnonymous]
         [HttpGet("GetLeaguesByOrgId")]
         public async Task<IActionResult> GetLeaguesByOrgId([FromQuery] int orgId)
         {
@@ -225,7 +224,7 @@ namespace SengokuProvider.API.Controllers
                 return new BadRequestObjectResult("Command cannot be null.") { StatusCode = StatusCodes.Status400BadRequest };
             }
             var parsedRequest = await _commandProcessor.ParseRequest(command);
-            if (!string.IsNullOrEmpty(parsedRequest.Response) && parsedRequest.Response.Equals("BadRequest"))
+            if (parsedRequest.Response != "Success")
             {
                 _log.LogError($"Request parsing failed: {parsedRequest.Response}");
                 return new BadRequestObjectResult(parsedRequest.Response);
@@ -239,9 +238,10 @@ namespace SengokuProvider.API.Controllers
             catch (Exception ex)
             {
                 _log.LogError(ex, "Error Querying Leaderboard Data.");
-                return new ObjectResult($"Error message: {ex.Message} - {ex.StackTrace}") { StatusCode = StatusCodes.Status500InternalServerError };
+                return StatusCode(500, new { response = "The league request could not be completed." });
             }
         }
+        [AllowAnonymous]
         [HttpGet("GetLeaguesByLeagueIds")]
         public async Task<IActionResult> GetLeaguesByLeagueIds([FromQuery] int[] leagueIds)
         {
@@ -253,9 +253,10 @@ namespace SengokuProvider.API.Controllers
             catch (Exception ex)
             {
                 _log.LogError(ex, "Error Querying League Data.");
-                return new ObjectResult($"Error message: {ex.Message} - {ex.StackTrace}") { StatusCode = StatusCodes.Status500InternalServerError };
+                return StatusCode(500, new { response = "The league request could not be completed." });
             }
         }
+        [Authorize(Roles = "Admin")]
         [HttpPost("CreateLeagueByOrg")]
         public async Task<IActionResult> CreateLeagueByOrg([FromBody] CreateLeagueByOrgCommand command)
         {
@@ -265,7 +266,7 @@ namespace SengokuProvider.API.Controllers
                 return new BadRequestObjectResult("Command cannot be null.") { StatusCode = StatusCodes.Status400BadRequest };
             }
             var parsedRequest = await _commandProcessor.ParseRequest(command);
-            if (!string.IsNullOrEmpty(parsedRequest.Response) && parsedRequest.Response.Equals("BadRequest"))
+            if (parsedRequest.Response != "Success")
             {
                 _log.LogError($"Request parsing failed: {parsedRequest.Response}");
                 return new BadRequestObjectResult(parsedRequest.Response);
@@ -279,7 +280,7 @@ namespace SengokuProvider.API.Controllers
             catch (Exception ex)
             {
                 _log.LogError(ex, "Error Querying Leaderboard Data.");
-                return new ObjectResult($"Error message: {ex.Message} - {ex.StackTrace}") { StatusCode = StatusCodes.Status500InternalServerError };
+                return StatusCode(500, new { response = "The league request could not be completed." });
             }
         }
         [HttpPost("CreateNewRunnerBoard")]
@@ -290,46 +291,40 @@ namespace SengokuProvider.API.Controllers
                 _log.LogError("Command is null");
                 return new BadRequestObjectResult("Command cannot be null.") { StatusCode = StatusCodes.Status400BadRequest };
             }
+            if (command.UserId != CurrentUserId) return Forbid();
+            // No organization-membership role model exists for this legacy board.
+            if (command.OrgId < 0) return BadRequest(new { response = "Organization ID cannot be negative." });
+            if (command.OrgId != 0 && !User.IsInRole("Admin")) return Forbid();
             var parsedRequest = await _commandProcessor.ParseRequest(command);
-            if (!string.IsNullOrEmpty(parsedRequest.Response) && parsedRequest.Response.Equals("BadRequest"))
+            if (parsedRequest.Response != "Success")
             {
                 _log.LogError($"Request parsing failed: {parsedRequest.Response}");
                 return new BadRequestObjectResult(parsedRequest.Response);
             }
             try
             {
-                var result = await _legendsOperations.CreateNewRunnerBoard(command.TournamentIds, command.UserId, command.UserName, command.OrgId, command.OrgName);
+                var result = await _legendsOperations.CreateNewRunnerBoard(command.TournamentIds, CurrentUserId, User.Identity!.Name!, command.OrgId, command.OrgName);
                 return Ok(result);
             }
             catch (Exception ex)
             {
                 _log.LogError(ex, "Error Adding Bracket check IDs");
-                return new ObjectResult($"Error message: {ex.Message} - {ex.StackTrace}") { StatusCode = StatusCodes.Status500InternalServerError };
+                return StatusCode(500, new { response = "The league request could not be completed." });
             }
         }
         [HttpGet("GetCurrentRunnerBoard")]
-        public async Task<IActionResult> GetCurrentRunnerBoard([AsParameters] GetCurrentRunnerBoardByUserCommand command)
+        public async Task<IActionResult> GetCurrentRunnerBoard([FromQuery] int? userId)
         {
-            if (command == null)
-            {
-                _log.LogError("Command is null");
-                return new BadRequestObjectResult("Command cannot be null.") { StatusCode = StatusCodes.Status400BadRequest };
-            }
-            var parsedRequest = await _commandProcessor.ParseRequest(command);
-            if (!string.IsNullOrEmpty(parsedRequest.Response) && parsedRequest.Response.Equals("BadRequest"))
-            {
-                _log.LogError($"Request parsing failed: {parsedRequest.Response}");
-                return new BadRequestObjectResult(parsedRequest.Response);
-            }
+            if (userId.HasValue && userId.Value != CurrentUserId) return Forbid();
             try
             {
-                List<TournamentBoardResult> result = await _legendQueryService.GetCurrentRunnerBoard(command.UserId);
+                List<TournamentBoardResult> result = await _legendQueryService.GetCurrentRunnerBoard(CurrentUserId);
                 return Ok(result);
             }
             catch (Exception ex)
             {
                 _log.LogError(ex, "Error Retrieving RunnerBoard");
-                return new ObjectResult($"Error message: {ex.Message} - {ex.StackTrace}") { StatusCode = StatusCodes.Status500InternalServerError };
+                return StatusCode(500, new { response = "The league request could not be completed." });
             }
         }
         [HttpPut("AddTournamentToRunnerBoard")]
@@ -340,23 +335,28 @@ namespace SengokuProvider.API.Controllers
                 _log.LogError("Command is null");
                 return new BadRequestObjectResult("Command cannot be null.") { StatusCode = StatusCodes.Status400BadRequest };
             }
+            if (command.UserId != CurrentUserId) return Forbid();
+            // No organization-membership role model exists for this legacy board.
+            if (command.OrgId < 0) return BadRequest(new { response = "Organization ID cannot be negative." });
+            if (command.OrgId != 0 && !User.IsInRole("Admin")) return Forbid();
             var parsedRequest = await _commandProcessor.ParseRequest(command);
-            if (!string.IsNullOrEmpty(parsedRequest.Response) && parsedRequest.Response.Equals("BadRequest"))
+            if (parsedRequest.Response != "Success")
             {
                 _log.LogError($"Request parsing failed: {parsedRequest.Response}");
                 return new BadRequestObjectResult(parsedRequest.Response);
             }
             try
             {
-                var result = await _legendIntakeService.AddTournamentsToRunnerBoard(command.UserId, command.OrgId, command.TournamentIds);
+                var result = await _legendIntakeService.AddTournamentsToRunnerBoard(CurrentUserId, command.OrgId, command.TournamentIds);
                 return Ok(result);
             }
             catch (Exception ex)
             {
                 _log.LogError(ex, "Error Adding Tournament to RunnerBoard");
-                return new ObjectResult($"Error message: {ex.Message} - {ex.StackTrace}") { StatusCode = StatusCodes.Status500InternalServerError };
+                return StatusCode(500, new { response = "The league request could not be completed." });
             }
         }
+        [AllowAnonymous]
         [HttpGet("GetAvailableLeagues")]
         public async Task<IActionResult> GetAvailableLeagues()
         {
@@ -368,21 +368,23 @@ namespace SengokuProvider.API.Controllers
             catch (Exception ex)
             {
                 _log.LogError(ex, "Error Fetching League Data.");
-                return new ObjectResult($"Error message: {ex.Message} - {ex.StackTrace}") { StatusCode = StatusCodes.Status500InternalServerError };
+                return StatusCode(500, new { response = "The league request could not be completed." });
             }
         }
         [HttpPost("AddLeagueToUser")]
-        public async Task<IActionResult> AddLeagueToUser([FromQuery] int leagueId, [FromQuery] int userId)
+        public async Task<IActionResult> AddLeagueToUser([FromQuery] int leagueId, [FromQuery] int? userId)
         {
+            if (userId.HasValue && userId.Value != CurrentUserId) return Forbid();
+            if (leagueId <= 0) return BadRequest(new { response = "A positive league ID is required." });
             try
             {
-                bool result = await _legendsOperations.AddLeagueToUser(leagueId, userId);
+                bool result = await _legendsOperations.AddLeagueToUser(leagueId, CurrentUserId);
                 return Ok(result);
             }
             catch (Exception ex)
             {
                 _log.LogError(ex, "Error Registering League to User.");
-                return new ObjectResult($"Error message: {ex.Message} - {ex.StackTrace}") { StatusCode = StatusCodes.Status500InternalServerError };
+                return StatusCode(500, new { response = "The league request could not be completed." });
             }
         }
     }

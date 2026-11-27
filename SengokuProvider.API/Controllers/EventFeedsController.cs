@@ -6,7 +6,6 @@ using SengokuDispatcher.Library.Services.Feeds;
 using SengokuProvider.Library.Models.Feeds;
 using SengokuProvider.Library.Services.Events;
 using System.Security.Claims;
-using SengokuProvider.Library.Configurations;
 using SengokuProvider.Library.Services.Users;
 
 namespace SengokuProvider.API.Controllers;

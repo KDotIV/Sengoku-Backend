@@ -148,6 +148,7 @@ namespace SengokuProvider.Library.Models.Leagues
             return false;
         }
     }
+    [Obsolete("Use the authenticated GetCurrentRunnerBoard endpoint.")]
     public class GetCurrentRunnerBoardByUserCommand : ICommand
     {
         public required int UserId { get; set; }
