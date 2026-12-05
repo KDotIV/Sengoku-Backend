@@ -115,6 +115,16 @@ Existing background checkpoint/outbox processing and frontend polling remain in 
 
 Preview remains `POST /api/user/SyncStartggDataToPlayer`. Its `verified` field is false; account verification is read only from the authenticated Link endpoint. Existing public preview associations are never automatically promoted to verified ownership.
 
+Provider now enforces CSRF on every unsafe HTTP method, including this public preview.
+Before deploying that backend change, update `UserService.previewStartggProfile` in the
+frontend to use its existing `protectedPost<StartggProfilePreview>(
+'/user/SyncStartggDataToPlayer', body)` helper instead of raw `http.post`, keeping the
+existing response mapping. This helper supports anonymous CSRF acquisition as well as
+signed-in requests. Update its HTTP test to expect the CSRF bootstrap/header. The currently
+inspected frontend checkout still uses raw `http.post` here and needs this companion change.
+See [the security contract](account-authentication.md#provider-security-defaults-and-administrative-routes)
+for the administrative permissions and report GET-to-POST change.
+
 ## Public search contracts
 
 All return `BracketVictoryPathData[]`, including `[]` when nothing stored matches. Invalid input returns 400. Query parameters must be URL encoded.

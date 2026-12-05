@@ -34,6 +34,7 @@ if (cs.Host is not ("127.0.0.1" or "localhost" or "::1") || cs.Database?.StartsW
 var runtime = Path.GetDirectoryName(Path.GetFullPath(args[0]))!;
 await using var db = new NpgsqlConnection(connection);
 await db.OpenAsync();
+if (!serve) await ControllerBoundaryChecks.CheckCoOpPersistence(connection);
 if (!await db.ExecuteScalarAsync<bool>("SELECT to_regclass('public.user_sessions') IS NOT NULL"))
     await db.ExecuteAsync(await File.ReadAllTextAsync("database/schema/local-baseline.sql"), commandTimeout: 60);
 await db.ExecuteAsync(await File.ReadAllTextAsync("database/schema/local-seed.sql"), new { password = AccountPassword.Hash("LocalOnly-12345!") });

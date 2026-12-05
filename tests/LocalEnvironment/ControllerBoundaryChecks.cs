@@ -1,5 +1,8 @@
 using System.Reflection;
 using Microsoft.AspNetCore.Mvc;
+using Dapper;
+using Npgsql;
+using System.Security.Claims;
 using Microsoft.Extensions.Logging.Abstractions;
 using SengokuDispatcher.Library.DiscordServices;
 using SengokuDispatcher.Library.Workflows.Events;
@@ -12,6 +15,8 @@ using SengokuProvider.Library.Services.Common;
 using SengokuProvider.Library.Services.Events;
 using SengokuProvider.Library.Services.Orgs;
 using SengokuProvider.Library.Services.Players;
+using SengokuProvider.Library.Services.Users;
+using SengokuProvider.Library.Workflows.Orgs;
 using DispatcherInsights = SengokuDispatcher.API.Controllers.ExclusiveInsightsController;
 
 namespace LocalEnvironment;
@@ -31,6 +36,9 @@ static class ControllerBoundaryChecks
         var events = new EventController(eventLog, Failing<IEventOperations>(), Failing<IEventQueryService>(), Failing<IOrganizerQueryService>(), commands);
         var players = new PlayerController(playerLog, Failing<IPlayerOperations>(), Failing<IPlayerQueryService>(), commands);
         var organizers = new OrganizerController(orgLog, Failing<IEventQueryService>(), Failing<IOrganizerQueryService>(), Failing<IOrganizerIntakeService>(), commands);
+        organizers.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext {
+            User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "1")], "test"))
+        } };
         var manager = new EventListenerManager(NullLogger<EventListenerManager>.Instance, Failing<ISocketEngine>(), Failing<IDiscordRegistry>());
         var insights = new DispatcherInsights(dispatcherLog, manager, Failing<ICustomerReportService>(), commands) {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
@@ -90,6 +98,50 @@ static class ControllerBoundaryChecks
         Check(await events.GetCurrentBracketQueueByTournamentId(0) is BadRequestObjectResult, "invalid bracket queue ID still returns 400");
         Check(calls == callsBeforeUnsupported, "unfinished endpoints do not call services");
         Console.WriteLine("PASS Provider/Dispatcher generic 500 responses, retained exception logs and invalid commands blocked before services");
+    }
+
+    public static async Task CheckCoOpPersistence(string connection)
+    {
+        var schema = "coop_security_" + Guid.NewGuid().ToString("N");
+        await using var admin = new NpgsqlConnection(connection);
+        await admin.OpenAsync();
+        await admin.ExecuteAsync($"CREATE SCHEMA {schema}");
+        try
+        {
+            var scoped = new NpgsqlConnectionStringBuilder(connection) { SearchPath = schema, MaxPoolSize = 1, Timeout = 2 }.ConnectionString;
+            await using var db = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(scoped) { Pooling = false }.ConnectionString);
+            await db.OpenAsync();
+            await db.ExecuteAsync("""
+                CREATE TABLE co_ops(id integer PRIMARY KEY, op_name text, op_owner text, funding_goal numeric,
+                    current_funding numeric, current_items integer[], owner_userid integer, payledger_id integer,
+                    collab_userids integer[], last_updated timestamptz);
+                CREATE FUNCTION simulate_allocation_race() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN
+                    IF NEW.op_name = 'collision' THEN
+                        INSERT INTO co_ops(id, op_name, owner_userid) VALUES(NEW.id, 'incumbent', 8);
+                    END IF;
+                    RETURN NEW;
+                END $$;
+                CREATE TRIGGER allocation_race BEFORE INSERT ON co_ops
+                    FOR EACH ROW EXECUTE FUNCTION simulate_allocation_race();
+                """);
+            var userChecks = 0;
+            var users = BoundaryProxy.For<IUserService>(() => { userChecks++; return Task.FromResult(true); });
+            var operations = new OrganizerOperations(scoped, null!, null!, users, new CommonDatabaseService(scoped));
+            try { await operations.CreateTravelCoOp(CoOp(8), 7); throw new Exception("Cross-account write accepted"); }
+            catch (UnauthorizedAccessException) { }
+            Check(userChecks == 0 && await db.ExecuteScalarAsync<int>("SELECT count(*) FROM co_ops") == 0,
+                "wrong owner rejected before user query or persistence");
+            Check(await operations.CreateTravelCoOp(CoOp(7), 7), "own co-op persists");
+            Check(await db.ExecuteScalarAsync<int>("SELECT owner_userid FROM co_ops") == 7, "persisted owner is authenticated account");
+            var collision = CoOp(7); collision.OperationName = "collision";
+            Check(!await operations.CreateTravelCoOp(collision, 7), "concurrent ID allocation is rejected");
+            Check(await db.ExecuteScalarAsync<int>("SELECT owner_userid FROM co_ops WHERE op_name='incumbent'") == 8
+                && await db.ExecuteScalarAsync<int>("SELECT count(*) FROM co_ops WHERE owner_userid=7") == 1,
+                "ID collision never overwrites another owner's co-op");
+            Console.WriteLine("PASS PostgreSQL co-op ownership, single-connection pool reuse and deterministic concurrent-ID collision protection");
+        }
+        finally { await admin.ExecuteAsync($"DROP SCHEMA {schema} CASCADE"); }
     }
 
     private static CreateTravelCoOpCommand CoOp(int userId) => new() {

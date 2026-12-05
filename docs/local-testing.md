@@ -30,6 +30,24 @@ The test executable constructs configuration without inheriting developer appset
 
 ## Coverage and limits
 
+Repository working agreements live in [AGENTS.md](../AGENTS.md). Pull requests to `master`
+run the six regression executables in the `Regression and security boundaries` job without
+private fixtures or deployment credentials. Configure that job and code scanning as required
+checks in the repository ruleset to enforce merge blocking; adding the workflow does not
+change repository rules. Private database/HTTP integration remains in the existing trusted
+master workflow and can be run locally with the command below.
+
+`ProviderBoundaryChecks` additionally starts an HTTP test host with synthetic identities and
+the production account/CSRF registration. It checks anonymous/admin/non-admin access,
+missing/invalid/identity-mismatched tokens, the global CSRF default, rejection of report GETs,
+co-op ownership, and that rejected requests never reach the Dispatcher transport. An action
+inventory check rejects new unreviewed public writes, missing admin policies and CSRF
+opt-outs. Direct controller checks remain useful for error handling but are not security tests.
+
+The PostgreSQL co-op check uses a one-connection pool and a deterministic allocation-race
+trigger: creation must reuse its connection, reject another owner, and leave an incumbent
+row untouched if its generated ID is claimed before insertion.
+
 The harness starts the actual Provider and Dispatcher bootstraps. PostgreSQL, SQL functions/triggers, authentication, CSRF, feed creation/connection, tournament intake, outbox publishing, worker handlers, serialization and delivery persistence run normally.
 
 Only external transports are replaced: start.gg supplies a synthetic future tournament, Discord captures acknowledgements/digests, and Service Bus uses an in-process SDK double. Unexpected external HTTP destinations are rejected. This does not test AMQP, broker locks, Azure permissions, live OAuth or real Discord transport; QA readiness probes the actual broker. The Docker option containers PostgreSQL; the .NET hosts run locally.

@@ -1,12 +1,14 @@
 using Microsoft.AspNetCore.Mvc;
 using SengokuDispatcher.Library.Services.Remote;
+using Microsoft.AspNetCore.Authorization;
 
 namespace SengokuProvider.API.Controllers;
 
-[ApiController, Route("api/exclusights")]
+[ApiController, Route("api/exclusights"), Authorize(Roles = "Admin")]
 public sealed class ExclusiveInsightsController(DispatcherClient dispatcher) : ControllerBase
 {
     [HttpPost("AddDiscordServerListener")]
+    [ValidateAntiForgeryToken]
     public Task<IActionResult> AddDiscordServerListener(CancellationToken ct) => Forward(HttpMethod.Post, "AddDiscordServerListener", ct);
 
     [HttpGet("GetDiscordGuilds")]
@@ -15,8 +17,9 @@ public sealed class ExclusiveInsightsController(DispatcherClient dispatcher) : C
     [HttpGet("GetRolesByGuildId")]
     public Task<IActionResult> GetRolesByGuildId(CancellationToken ct) => Forward(HttpMethod.Get, "GetRolesByGuildId", ct);
 
-    [HttpGet("GetCustomersReportByGuildId")]
-    public Task<IActionResult> GetCustomersReportByGuildId(CancellationToken ct) => Forward(HttpMethod.Get, "GetCustomersReportByGuildId", ct);
+    [HttpPost("GetCustomersReportByGuildId")]
+    [ValidateAntiForgeryToken]
+    public Task<IActionResult> GetCustomersReportByGuildId(CancellationToken ct) => Forward(HttpMethod.Post, "GetCustomersReportByGuildId", ct);
 
     private async Task<IActionResult> Forward(HttpMethod method, string action, CancellationToken ct)
     {

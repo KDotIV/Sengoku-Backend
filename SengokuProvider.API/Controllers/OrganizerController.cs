@@ -1,5 +1,7 @@
 ﻿using Microsoft.AspNetCore.Mvc;
 using SengokuProvider.Library.Models.Orgs;
+using Microsoft.AspNetCore.Authorization;
+using System.Security.Claims;
 using SengokuProvider.Library.Services.Common;
 using SengokuProvider.Library.Services.Events;
 using SengokuProvider.Library.Services.Orgs;
@@ -33,6 +35,7 @@ namespace SengokuProvider.API.Controllers
             return Ok(result);
         }
         [HttpPost("CreateTravelCoOp")]
+        [Authorize, ValidateAntiForgeryToken]
         public async Task<IActionResult> CreateTravelCoOp([FromBody] CreateTravelCoOpCommand command)
         {
             if (command == null)
@@ -49,8 +52,15 @@ namespace SengokuProvider.API.Controllers
             }
             try
             {
-                bool result = await _orgIntakeService.CreateTravelCoOp(command);
+                if (!int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var ownerUserId) || ownerUserId <= 0)
+                    return Unauthorized();
+                bool result = await _orgIntakeService.CreateTravelCoOp(command, ownerUserId);
+                if (!result) return Conflict("The co-op could not be created. Please retry.");
                 return new OkObjectResult($"Travel CoOp Successfully Created");
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return Forbid();
             }
             catch (Exception ex)
             {

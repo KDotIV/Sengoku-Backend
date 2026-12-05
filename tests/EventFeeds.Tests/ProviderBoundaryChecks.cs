@@ -1,11 +1,26 @@
 using System.Net;
+using System.Reflection;
+using System.Security.Claims;
+using System.Text.Encodings.Web;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Azure.Messaging.ServiceBus;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Controllers;
+using Microsoft.AspNetCore.Mvc.Infrastructure;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using SengokuDispatcher.Library.Configurations;
 using SengokuDispatcher.Library.Models.Feeds;
 using SengokuDispatcher.Library.Services.Common.Interfaces;
@@ -13,6 +28,10 @@ using SengokuDispatcher.Library.Services.Feeds;
 using SengokuDispatcher.Library.Services.Remote;
 using SengokuDispatcher.Library.Workflows.Events;
 using SengokuProvider.Library.Configurations;
+using SengokuProvider.API.Controllers;
+using SengokuProvider.Library.Models.Orgs;
+using SengokuProvider.Library.Services.Orgs;
+using SengokuProvider.Library.Workflows.Orgs;
 
 static class ProviderBoundaryChecks
 {
@@ -67,10 +86,197 @@ static class ProviderBoundaryChecks
         allowed.Request.Headers["X-Dispatcher-Key"] = new string('k', 32);
         await middleware.InvokeAsync(allowed);
         Check(accepted == 1, "authenticated service request accepted");
+        foreach (var path in new[] { "/internal/messages", "/internal/exclusights/AddDiscordServerListener", "/internal/exclusights/GetCustomersReportByGuildId" })
+        {
+            foreach (var key in new[] { "", "incorrect-key" })
+            {
+                using var output = new MemoryStream();
+                var context = new DefaultHttpContext();
+                context.Request.Path = path;
+                context.Request.Method = "POST";
+                context.Request.Headers.Cookie = "__Host-sengoku-session=browser-cookie";
+                if (key.Length > 0) context.Request.Headers["X-Dispatcher-Key"] = key;
+                context.Response.Body = output;
+                await middleware.InvokeAsync(context);
+                Check(context.Response.StatusCode == 401 && accepted == 1, "cookies/wrong keys never authenticate internal POSTs");
+            }
+            var contextWithKey = new DefaultHttpContext();
+            contextWithKey.Request.Path = path;
+            contextWithKey.Request.Method = "POST";
+            contextWithKey.Request.Headers["X-Dispatcher-Key"] = new string('k', 32);
+            await middleware.InvokeAsync(contextWithKey);
+            Check(accepted == 2, "service POST requires no browser CSRF token");
+            accepted = 1;
+        }
+        var roleReads = 0;
+        var socket = BoundaryServiceProxy.For<SengokuDispatcher.Library.DiscordServices.ISocketEngine>((method, _) => {
+            Check(method?.Name == "GetRolesForConnectedGuild", "GET roles must not start/backfill the Discord socket");
+            roleReads++;
+            return Array.Empty<SengokuDispatcher.Library.DiscordModels.DiscordRoleData>();
+        });
+        var manager = new SengokuDispatcher.Library.DiscordServices.EventListenerManager(
+            NullLogger<SengokuDispatcher.Library.DiscordServices.EventListenerManager>.Instance, socket, null!);
+        Check((await manager.GetGuildRoles(123)).Count == 0 && roleReads == 1, "Discord roles are read-only");
 
         Check(typeof(SengokuProvider.API.Controllers.EventFeedsController).Assembly.GetName().Name == "SengokuProvider.API", "frontend feed routes remain Provider-owned");
         Check(!typeof(SengokuDispatcher.API.Controllers.CommunicationController).Assembly.GetTypes().Any(t => t.Name == "EventFeedsController" || t.Name == "PlayerController"), "Dispatcher has no frontend feed/player controllers");
         Console.WriteLine("PASS Provider frontend ownership, remote communications, private authentication and no automatic send retries");
+        await CheckHttpSecurity();
+    }
+
+    private static async Task CheckHttpSecurity()
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.Configuration.Sources.Clear();
+        builder.Configuration.AddInMemoryCollection();
+        builder.Logging.ClearProviders();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.AddAccountAuthentication("Host=localhost;Database=unused;Username=unused");
+        builder.Services.AddDataProtection().UseEphemeralDataProtectionProvider();
+        builder.Services.AddAuthentication("BoundaryTest")
+            .AddScheme<AuthenticationSchemeOptions, BoundaryAuthentication>("BoundaryTest", _ => { });
+        builder.Services.AddControllersWithViews().AddApplicationPart(typeof(ExclusiveInsightsController).Assembly);
+        var transport = new Transport();
+        using var remoteHttp = new HttpClient(transport);
+        builder.Configuration["Dispatcher:BaseUrl"] = "https://dispatcher.example.test";
+        builder.Configuration["Dispatcher:ApiKey"] = new string('k', 32);
+        builder.Services.AddSingleton(new DispatcherClient(remoteHttp, builder.Configuration, builder.Environment));
+        builder.Services.AddScoped<SengokuProvider.Library.Services.Common.CommandProcessor>();
+        var coOpCalls = 0;
+        var ownership = new OrganizerOperations("", null!, null!, null!, null!);
+        builder.Services.AddSingleton(BoundaryServiceProxy.For<IOrganizerIntakeService>((_, args) => {
+            var command = (CreateTravelCoOpCommand)args![0]!;
+            var ownerId = (int)args[1]!;
+            if (ownerId != command.UserId) return ownership.CreateTravelCoOp(command, ownerId);
+            coOpCalls++;
+            Check(ownerId == 7, "co-op receives authenticated user ID");
+            return Task.FromResult(true);
+        }));
+        builder.Services.AddSingleton(BoundaryServiceProxy.For<IOrganizerQueryService>((_, _) => throw new Exception("Unexpected query")));
+        builder.Services.AddSingleton(BoundaryServiceProxy.For<SengokuProvider.Library.Services.Events.IEventQueryService>((_, _) => throw new Exception("Unexpected query")));
+        builder.Services.AddSingleton(BoundaryServiceProxy.For<SengokuProvider.Library.Services.Users.IUserService>((_, _) => throw new Exception("Unexpected user access")));
+        builder.Services.AddSingleton(BoundaryServiceProxy.For<SengokuProvider.Library.Workflows.Users.IUserOperations>((_, _) => throw new Exception("Unexpected user access")));
+        await using var app = builder.Build();
+        // Like the account harness, emulate TLS termination on loopback; retain production cookie policy.
+        app.Use((context, next) => { context.Request.Scheme = "https"; return next(context); });
+        app.UseAuthentication(); app.UseRateLimiter(); app.UseAuthorization(); app.MapControllers();
+        CheckEndpointPolicies(app.Services);
+        await app.StartAsync();
+        using var client = new HttpClient(new HttpClientHandler { UseCookies = false }) {
+            BaseAddress = new Uri(app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single())
+        };
+
+        async Task<HttpResponseMessage> Send(HttpMethod method, string path, string? role = null,
+            (string Cookie, string Token)? csrf = null, object? body = null)
+        {
+            using var request = new HttpRequestMessage(method, path);
+            if (role != null) request.Headers.Add("X-Test-Role", role);
+            if (csrf is { } pair) {
+                request.Headers.Add("Cookie", pair.Cookie);
+                request.Headers.Add("X-CSRF-TOKEN", pair.Token);
+            }
+            if (body != null) request.Content = JsonContent.Create(body);
+            return await client.SendAsync(request);
+        }
+        async Task<(string Cookie, string Token)> Csrf(string? role)
+        {
+            using var response = await Send(HttpMethod.Get, "/api/user/Csrf", role);
+            response.EnsureSuccessStatusCode();
+            return (response.Headers.GetValues("Set-Cookie").Single(value => value.StartsWith("__Host-sengoku-csrf=")).Split(';')[0],
+                (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("requestToken").GetString()!);
+        }
+        async Task Status(HttpMethod method, string path, HttpStatusCode expected, string? role = null,
+            (string Cookie, string Token)? csrf = null, object? body = null)
+        {
+            using var response = await Send(method, path, role, csrf, body);
+            Check(response.StatusCode == expected, $"{method} {path}: expected {expected}, got {response.StatusCode}");
+        }
+        var anonymousCsrf = await Csrf(null);
+        var userCsrf = await Csrf("User");
+        var adminCsrf = await Csrf("Admin");
+        foreach (var action in new[] { "AddDiscordServerListener", "GetCustomersReportByGuildId" })
+        {
+            var path = "/api/exclusights/" + action + "?guildId=123";
+            await Status(HttpMethod.Post, path, HttpStatusCode.Unauthorized, csrf: anonymousCsrf);
+            await Status(HttpMethod.Post, path, HttpStatusCode.Forbidden, "User", userCsrf);
+            await Status(HttpMethod.Post, path, HttpStatusCode.BadRequest, "Admin");
+            await Status(HttpMethod.Post, path, HttpStatusCode.BadRequest, "Admin", (adminCsrf.Cookie, "invalid"));
+            await Status(HttpMethod.Post, path, HttpStatusCode.BadRequest, "Admin", userCsrf);
+        }
+        await Status(HttpMethod.Get, "/api/exclusights/GetCustomersReportByGuildId?guildId=123&saveLocal=true", HttpStatusCode.MethodNotAllowed, "Admin");
+        await Status(HttpMethod.Get, "/api/exclusights/GetDiscordGuilds", HttpStatusCode.Unauthorized);
+        await Status(HttpMethod.Get, "/api/exclusights/GetRolesByGuildId?guildId=123", HttpStatusCode.Forbidden, "User");
+        Check(transport.Calls == 0, "rejected browser requests never reach Dispatcher");
+        foreach (var action in new[] { "AddDiscordServerListener", "GetCustomersReportByGuildId" })
+        {
+            await Status(HttpMethod.Post, "/api/exclusights/" + action + "?guildId=123", HttpStatusCode.OK, "Admin", adminCsrf);
+            Check(transport.Method == HttpMethod.Post && transport.Path == "/internal/exclusights/" + action
+                && transport.Query == "?guildId=123" && transport.Key == new string('k', 32), "protected POST forwards service credentials and query");
+        }
+        Check(transport.Calls == 2, "authorized sends occur exactly once");
+        await Status(HttpMethod.Get, "/api/exclusights/GetDiscordGuilds", HttpStatusCode.OK, "Admin");
+
+        foreach (var path in new[] { "/api/events/IntakeEventsByLocation", "/api/events/IntakeNewRegion",
+            "/api/events/IntakeTournamentsByGameIds", "/api/events/LinkTournamentByEventIdCommand",
+            "/api/players/IntakePlayersByTournament", "/api/players/OnboardPreviousTournamentDataByPlayer" })
+        {
+            await Status(HttpMethod.Post, path, HttpStatusCode.Unauthorized, csrf: anonymousCsrf, body: new { });
+            await Status(HttpMethod.Post, path, HttpStatusCode.Forbidden, "User", userCsrf, new { });
+            await Status(HttpMethod.Post, path, HttpStatusCode.BadRequest, "Admin", body: new { });
+        }
+
+        // This legacy action intentionally has no per-action CSRF attribute: prove the default executes.
+        await Status(HttpMethod.Post, "/api/user/GetSearchedUsers", HttpStatusCode.BadRequest);
+        await Status(HttpMethod.Post, "/api/user/GetSearchedUsers", HttpStatusCode.BadRequest, csrf: (anonymousCsrf.Cookie, "invalid"));
+        await Status(HttpMethod.Post, "/api/user/GetSearchedUsers", HttpStatusCode.OK, csrf: anonymousCsrf);
+        var coOp = new CreateTravelCoOpCommand { UserId = 7, UserName = "test", OperationName = "test", FundingGoal = 1, CurrentItems = [], CollabUserIds = [] };
+        await Status(HttpMethod.Post, "/api/orgs/CreateTravelCoOp", HttpStatusCode.Unauthorized, csrf: anonymousCsrf, body: coOp);
+        await Status(HttpMethod.Post, "/api/orgs/CreateTravelCoOp", HttpStatusCode.BadRequest, "User", body: coOp);
+        coOp.UserId = 8;
+        await Status(HttpMethod.Post, "/api/orgs/CreateTravelCoOp", HttpStatusCode.Forbidden, "User", userCsrf, coOp);
+        Check(coOpCalls == 0, "cross-account co-op denied before any persistence");
+        coOp.UserId = 7;
+        await Status(HttpMethod.Post, "/api/orgs/CreateTravelCoOp", HttpStatusCode.OK, "User", userCsrf, coOp);
+        Check(coOpCalls == 1, "own-account co-op accepted once");
+        foreach (var owner in new[] { 0, -1, 8 }) {
+            try { await ownership.CreateTravelCoOp(coOp, owner); throw new Exception("Ownership bypass"); }
+            catch (UnauthorizedAccessException) { }
+        }
+        await app.StopAsync();
+        Console.WriteLine("PASS HTTP CSRF defaults, admin-only Discord controls, no report GET side effects and co-op ownership");
+    }
+
+    private static void CheckEndpointPolicies(IServiceProvider services)
+    {
+        var filters = services.GetRequiredService<IOptions<MvcOptions>>().Value.Filters;
+        Check(filters.OfType<AutoValidateAntiforgeryTokenAttribute>().Any(), "Provider CSRF validation must remain enabled globally");
+        // Public account entry/logout and read-only legacy POSTs still require CSRF. Keep exceptions explicit.
+        var publicPosts = new HashSet<string> {
+            "AccountSession.Login", "AccountSession.Logout", "User.CreateNewUser",
+            "User.GetSearchedUsers", "User.SyncStartggDataToUserData", "Player.GetPlayerStandingsByPlayerId"
+        };
+        var bulkActions = new HashSet<string> {
+            "Event.IntakeTournamentsByLocation", "Event.IntakeNewRegion", "Event.IntakeTournamentsByGameIds",
+            "Event.LinkTournamentByEventIdCommand", "Player.IntakePlayersByTournament", "Player.OnboardPreviousTournamentDataByPlayer"
+        };
+        var actions = services.GetRequiredService<IActionDescriptorCollectionProvider>().ActionDescriptors.Items.OfType<ControllerActionDescriptor>().ToArray();
+        Check(actions.Length > 0, "Provider action inventory cannot be empty");
+        foreach (var action in actions)
+        {
+            Check(!action.FilterDescriptors.Any(f => f.Filter is IgnoreAntiforgeryTokenAttribute), "CSRF bypass: " + action.DisplayName);
+            var methods = action.EndpointMetadata.OfType<Microsoft.AspNetCore.Routing.HttpMethodMetadata>().SelectMany(m => m.HttpMethods).ToArray();
+            // MVC retains HTTP constraints in the action descriptor before endpoint materialization.
+            methods = action.ActionConstraints?.OfType<Microsoft.AspNetCore.Mvc.ActionConstraints.HttpMethodActionConstraint>()
+                .SelectMany(c => c.HttpMethods).ToArray() ?? methods;
+            Check(methods.Length > 0, "Actions must declare their HTTP methods: " + action.DisplayName);
+            var id = action.ControllerName + "." + action.ActionName;
+            var auth = action.EndpointMetadata.OfType<IAuthorizeData>().ToArray();
+            var anonymous = action.EndpointMetadata.OfType<IAllowAnonymous>().Any();
+            if (methods.Any(m => m is not ("GET" or "HEAD" or "OPTIONS" or "TRACE")) && !publicPosts.Contains(id))
+                Check(auth.Length > 0 && !anonymous, "Unreviewed public write action: " + id);
+            if (bulkActions.Contains(id) || action.ControllerName == "ExclusiveInsights")
+                Check(auth.Any(a => a.Roles?.Split(',').Contains("Admin") == true) && !anonymous, "Admin protection missing: " + id);
+        }
     }
 
     private static void Check(bool condition, string message)
@@ -81,18 +287,46 @@ static class ProviderBoundaryChecks
     private sealed class Transport : HttpMessageHandler
     {
         public HttpStatusCode Status = HttpStatusCode.OK;
-        public string? Path, Key, Body;
+        public string? Path, Query, Key, Body;
+        public HttpMethod? Method;
         public int Calls;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Calls++;
             Path = request.RequestUri!.AbsolutePath;
+            Query = request.RequestUri.Query;
+            Method = request.Method;
             Key = request.Headers.GetValues("X-Dispatcher-Key").Single();
-            Body = await request.Content!.ReadAsStringAsync(cancellationToken);
+            Body = request.Content == null ? null : await request.Content.ReadAsStringAsync(cancellationToken);
             return new HttpResponseMessage(Status)
             {
                 Content = Status == HttpStatusCode.OK ? JsonContent.Create(true) : JsonContent.Create(new { message = "Version changed." })
             };
         }
     }
+}
+
+// Only this test host registers the synthetic scheme. Production accepts server-side sessions only.
+public sealed class BoundaryAuthentication(IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger, UrlEncoder encoder)
+    : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
+{
+    protected override Task<AuthenticateResult> HandleAuthenticateAsync()
+    {
+        var role = Request.Headers["X-Test-Role"].ToString();
+        if (role is not ("User" or "Admin")) return Task.FromResult(AuthenticateResult.NoResult());
+        var identity = new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, role == "Admin" ? "9" : "7"), new Claim(ClaimTypes.Role, role)], Scheme.Name);
+        return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(identity), Scheme.Name)));
+    }
+}
+
+public class BoundaryServiceProxy : DispatchProxy
+{
+    private Func<MethodInfo?, object?[]?, object?> handler = null!;
+    public static T For<T>(Func<MethodInfo?, object?[]?, object?> action) where T : class
+    {
+        var proxy = Create<T, BoundaryServiceProxy>();
+        ((BoundaryServiceProxy)(object)proxy).handler = action;
+        return proxy;
+    }
+    protected override object? Invoke(MethodInfo? targetMethod, object?[]? args) => handler(targetMethod, args);
 }

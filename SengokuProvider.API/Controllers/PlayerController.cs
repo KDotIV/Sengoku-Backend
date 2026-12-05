@@ -89,6 +89,7 @@ namespace SengokuProvider.API.Controllers
             }
         }
         [HttpPost("IntakePlayersByTournament")]
+        [Authorize(Roles = "Admin"), ValidateAntiForgeryToken]
         public async Task<IActionResult> IntakePlayersByTournament([FromBody] IntakePlayersByTournamentCommand command)
         {
             if (command == null)
@@ -119,6 +120,7 @@ namespace SengokuProvider.API.Controllers
             }
         }
         [HttpPost("OnboardPreviousTournamentDataByPlayer")]
+        [Authorize(Roles = "Admin"), ValidateAntiForgeryToken]
         public async Task<IActionResult> OnboardPreviousTournamentDataByPlayer([FromBody] OnboardPlayerDataCommand command)
         {
             var parsedRequest = await _commandProcessor.ParseRequest(command);
