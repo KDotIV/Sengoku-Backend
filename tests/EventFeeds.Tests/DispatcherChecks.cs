@@ -2,6 +2,13 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using System.Text;
+using Sengoku.Observability;
+using SengokuDispatcher.Library.DiscordServices;
+using SengokuDispatcher.Library.Services.Diagnostics;
 using SengokuDispatcher.API;
 using SengokuDispatcher.Library.Configurations;
 using SengokuDispatcher.Library.Handlers;
@@ -21,6 +28,7 @@ static class DispatcherChecks
 {
     public static async Task Run()
     {
+        await CheckConfigurationBinding();
         foreach (bool enabled in new[] { false, true })
         {
             var builder = WebApplication.CreateBuilder();
@@ -88,6 +96,166 @@ static class DispatcherChecks
         catch (InvalidOperationException ex) when (ex.Message == "expected worker failure") { }
         await CheckWorkerLifecycle();
         Console.WriteLine("PASS Dispatcher dependency scopes, optional integrations, shared serialization, UTC schedules, worker startup/shutdown, cancellation, scope disposal and failure propagation");
+    }
+
+    private static async Task CheckConfigurationBinding()
+    {
+        string[] previousTokens;
+        lock (BearerConstants.TokenQueue) previousTokens = BearerConstants.TokenQueue.ToArray();
+        try
+        {
+            var cases = new (string Name, string? Value, string[] Tokens)[] {
+                ("missing", null, []),
+                ("null", "null", []),
+                ("empty array", "[]", []),
+                ("empty string", "\"\"", []),
+                ("whitespace", "\"   \"", []),
+                ("invalid array entries", "[null,\"\",\"  \",{}]", []),
+                ("valid array", "[\"token-a\",\"token-b\",\"token-a\"]", ["token-a", "token-b"]),
+                ("mixed array", "[null,\"\",\"  \",\"token-a\",null,\"token-b\",\"token-a\"]", ["token-a", "token-b"]),
+                ("legacy scalar", "\"legacy-token\"", ["legacy-token"])
+            };
+            foreach (var test in cases)
+            {
+                var builder = JsonBuilder(Setting("GraphQLSettings", "Bearer", test.Value));
+                lock (BearerConstants.TokenQueue)
+                {
+                    BearerConstants.TokenQueue.Clear();
+                    BearerConstants.TokenQueue.Enqueue("stale-token");
+                }
+                _ = new RequestThrottler(builder.Configuration);
+                lock (BearerConstants.TokenQueue)
+                    Check(BearerConstants.TokenQueue.SequenceEqual(test.Tokens), test.Name + " replaces the bearer pool with usable, distinct tokens");
+
+                builder.AddDispatcher(backgroundHost: false);
+                await using var provider = builder.Services.BuildServiceProvider();
+                await using var scope = provider.CreateAsyncScope();
+                var authorization = scope.ServiceProvider.GetRequiredService<GraphQL.Client.Http.GraphQLHttpClient>()
+                    .HttpClient.DefaultRequestHeaders.Authorization;
+                Check(authorization?.Scheme == "Bearer" && (test.Tokens.Length == 0
+                    ? string.IsNullOrWhiteSpace(authorization.Parameter) : authorization.Parameter == test.Tokens[0]),
+                    test.Name + " initial GraphQL authorization uses the same first usable credential as the rotation pool");
+            }
+        }
+        finally
+        {
+            lock (BearerConstants.TokenQueue)
+            {
+                BearerConstants.TokenQueue.Clear();
+                foreach (var token in previousTokens) BearerConstants.TokenQueue.Enqueue(token);
+            }
+        }
+
+        var flags = new (string Section, string Key, Type? Worker)[] {
+            ("Dispatcher", "ServiceBusEnabled", typeof(HostedServiceDriver<EventReceivedWorker>)),
+            ("Dispatcher", "SchedulingEnabled", typeof(HostedServiceDriver<IntakeScheduleRunner>)),
+            ("Dispatcher", "DiscordEnabled", typeof(HostedServiceDriver<DiscordStartupService>)),
+            ("EventFeeds", "CommsDeliverablesEnabled", typeof(CommsDeliverablesWorker)),
+            ("EventFeeds", "DeliveryEnabled", null)
+        };
+        foreach (var flag in flags)
+        foreach (var test in new (string? Value, bool Enabled, bool Reject)[] {
+            (null, false, false), ("null", false, false), ("[]", false, true),
+            ("false", false, false), ("\"false\"", false, false),
+            ("true", true, false), ("\"true\"", true, false),
+            ("\"\"", false, true), ("\"   \"", false, true), ("\"enabled\"", false, true), ("1", false, true)
+        })
+        {
+            var builder = JsonBuilder(Setting(flag.Section, flag.Key, test.Value));
+            // Supply only prerequisites, leaving the flag under test absent when requested.
+            if (flag.Key != "ServiceBusEnabled") builder.Configuration["Dispatcher:ServiceBusEnabled"] = "true";
+            if (flag.Key == "DeliveryEnabled") builder.Configuration["EventFeeds:CommsDeliverablesEnabled"] = "true";
+            if (test.Reject)
+            {
+                try
+                {
+                    await using var unexpected = DispatcherApplication.Build(builder);
+                    throw new Exception("Malformed flag was accepted: " + flag.Key);
+                }
+                catch (InvalidOperationException ex) when (ex.Message.Contains(flag.Section + ":" + flag.Key, StringComparison.Ordinal)) { }
+                continue;
+            }
+            await using var app = DispatcherApplication.Build(builder);
+            if (flag.Worker != null)
+            {
+                Check(builder.Services.Any(service => service.ServiceType == typeof(IHostedService) && service.ImplementationType == flag.Worker) == test.Enabled,
+                    flag.Key + " worker enablement for " + (test.Value ?? "missing"));
+            }
+            else
+            {
+                using var cancellation = new CancellationTokenSource();
+                var scopes = new DeliveryScopeProbe(cancellation);
+                using var worker = new EventFeedWorker(scopes, builder.Configuration, NullLogger<EventFeedWorker>.Instance,
+                    app.Services.GetRequiredService<OperationLogger>(), new WorkerActivity());
+                try
+                {
+                    await worker.StartAsync(cancellation.Token);
+                    await worker.ExecuteTask!.WaitAsync(TimeSpan.FromSeconds(5));
+                    Check(scopes.Calls == (test.Enabled ? 1 : 0), "delivery flag controls whether the worker touches delivery services");
+                }
+                finally { await worker.StopAsync(default); }
+            }
+        }
+
+        // Null/missing prerequisites must not silently enable dependent integrations.
+        foreach (var prerequisite in new string?[] { null, "null", "false" })
+        foreach (var dependency in new[] { "delivery", "calendar", "scheduling" })
+        {
+            var builder = dependency == "delivery"
+                ? JsonBuilder(Setting("EventFeeds", "CommsDeliverablesEnabled", prerequisite))
+                : JsonBuilder(Setting("Dispatcher", "ServiceBusEnabled", prerequisite));
+            var expected = dependency switch {
+                "delivery" => "Feed delivery requires EventFeeds:CommsDeliverablesEnabled.",
+                "calendar" => "Calendar refresh requires Dispatcher:ServiceBusEnabled.",
+                _ => "Scheduled intake requires Dispatcher:ServiceBusEnabled."
+            };
+            builder.Configuration[dependency switch {
+                "delivery" => "EventFeeds:DeliveryEnabled",
+                "calendar" => "EventFeeds:CommsDeliverablesEnabled",
+                _ => "Dispatcher:SchedulingEnabled"
+            }] = "true";
+            try
+            {
+                await using var unexpected = DispatcherApplication.Build(builder);
+                throw new Exception("Missing integration prerequisite was accepted: " + dependency);
+            }
+            catch (InvalidOperationException ex) when (ex.Message == expected) { }
+        }
+        Console.WriteLine("PASS JSON configuration: missing/null/empty/mixed bearer pools, initial authorization, five worker flags, malformed values and integration prerequisites");
+    }
+
+    private static string Setting(string section, string key, string? jsonValue) =>
+        jsonValue == null ? "{}" : "{\"" + section + "\":{\"" + key + "\":" + jsonValue + "}}";
+
+    private static WebApplicationBuilder JsonBuilder(string json)
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.Configuration.Sources.Clear();
+        builder.Logging.ClearProviders();
+        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?> {
+            ["ConnectionStrings:AlexandriaConnectionString"] = "Host=localhost;Database=unused;Username=unused",
+            ["GraphQLSettings:Endpoint"] = "https://example.test/graphql",
+            ["Dispatcher:ApiKey"] = "configuration-tests-only-12345678901234567890",
+            ["ServiceBusSettings:AzureWebJobsServiceBus"] = "Endpoint=sb://unused.servicebus.windows.net/;SharedAccessKeyName=unused;SharedAccessKey=dGVzdA==",
+            ["ServiceBusSettings:CommsDeliverablesConnection"] = "Endpoint=sb://unused.servicebus.windows.net/;SharedAccessKeyName=unused;SharedAccessKey=dGVzdA==",
+            ["ServiceBusSettings:EventReceivedQueue"] = "event-test",
+            ["ServiceBusSettings:PlayerReceivedQueue"] = "player-test",
+            ["ServiceBusSettings:LegendReceivedQueue"] = "legend-test"
+        });
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(json));
+        builder.Configuration.AddJsonStream(stream);
+        return builder;
+    }
+
+    private sealed class DeliveryScopeProbe(CancellationTokenSource cancellation) : IServiceScopeFactory
+    {
+        public int Calls { get; private set; }
+        public IServiceScope CreateScope()
+        {
+            Calls++;
+            cancellation.Cancel();
+            throw new InvalidOperationException("Stop the delivery probe before resolving any database or transport service.");
+        }
     }
 
     private static async Task CheckWorkerLifecycle()

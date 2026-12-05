@@ -8,6 +8,10 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Options;
+using Microsoft.AspNetCore.Cors.Infrastructure;
+using System.Text;
 using Dapper;
 using Npgsql;
 using System.Net;
@@ -28,6 +32,10 @@ Check(AccountPassword.Verify(password, hash), "password verifies");
 Check(!AccountPassword.Verify("wrong", hash) && !AccountPassword.Verify(password, password), "wrong and plaintext passwords rejected");
 Check(!AccountPassword.Verify(password, "sengoku-pbkdf2-sha256-v1$bad$bad"), "malformed hash rejected");
 Console.WriteLine("PASS password hashing checks");
+await CheckAccountConfiguration();
+// An empty connection string ensures rejection happens before any database access.
+await CheckInvalidEmails(new UserService("", new IntakeValidator()), password);
+Console.WriteLine("PASS registration rejects consecutive dots and malformed emails before database access");
 await LeagueRegistrationControllerChecks.Run();
 if (args.Length != 1) { Console.WriteLine("SKIP database/HTTP tests: pass appsettings path for an isolated test schema."); return; }
 var config = JsonDocument.Parse(await File.ReadAllTextAsync(args[0]));
@@ -55,6 +63,15 @@ try
     var userId = await users.CreateUser("Test user", "Case@Example.test", password);
     var user = (await users.GetUserById(userId))!;
     Check(user.PlayerId > 0 && user.Password != password && AccountPassword.Verify(password, user.Password), "atomic registration provisions local player and hashes password");
+    var beforeInvalidEmails = await db.QuerySingleAsync<(int Users, int Players)>(
+        "SELECT (SELECT count(*)::int FROM users), (SELECT count(*)::int FROM players)");
+    await CheckInvalidEmails(users, password);
+    Check(await db.QuerySingleAsync<(int Users, int Players)>(
+        "SELECT (SELECT count(*)::int FROM users), (SELECT count(*)::int FROM players)") == beforeInvalidEmails,
+        "rejected emails leave users and players unchanged");
+    var dottedUserId = await users.CreateUser("Dotted address", "  First.Last+tag@Sub.Example.test  ", password);
+    Check(dottedUserId > 0 && (await users.GetUserById(dottedUserId))?.Email == "first.last+tag@sub.example.test",
+        "single dots, plus tags and subdomains remain valid and normalize casing/whitespace");
     var before = await db.ExecuteScalarAsync<int>("SELECT count(*) FROM players");
     Check(await users.CreateUser("Duplicate", "CASE@example.test", password) == 0, "case-insensitive duplicate rejected");
     Check(await db.ExecuteScalarAsync<int>("SELECT count(*) FROM players") == before, "duplicate leaves no orphan player");
@@ -63,6 +80,11 @@ try
     catch (PostgresException) { }
     Check(await db.ExecuteScalarAsync<int>("SELECT count(*) FROM players") == before, "failed user insert rolls back new player");
     var sessions = new AccountSessionStore(scoped);
+    // Simulate an account created before stricter registration validation; login must still work.
+    await db.ExecuteAsync("UPDATE users SET email='legacy..account@example.test' WHERE id=@dottedUserId", new { dottedUserId });
+    Check((await sessions.Authenticate("LEGACY..ACCOUNT@example.test", password, default))?.UserId == dottedUserId,
+        "legacy consecutive-dot email retains login access");
+    Console.WriteLine("PASS PostgreSQL email validation, no rejected-registration side effects, valid dotted addresses and legacy account login");
     Check((await sessions.Authenticate("CASE@example.test", password, default))?.UserId == userId, "login identity");
     Check(await sessions.Authenticate("case@example.test", "wrong", default) == null, "wrong password");
     var token = await sessions.Create(userId, null, default);
@@ -120,13 +142,32 @@ try
     var csrfResponse = await client.GetAsync("/api/user/Csrf");
     var csrf = (await csrfResponse.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("requestToken").GetString();
     var csrfCookie = Cookie(csrfResponse, "__Host-sengoku-csrf");
+    var beforeInvalidHttpEmails = await db.QuerySingleAsync<(int Users, int Players)>(
+        "SELECT (SELECT count(*)::int FROM users), (SELECT count(*)::int FROM players)");
+    foreach (var email in InvalidEmails().Take(2))
+    {
+        using var invalidRegistration = new HttpRequestMessage(HttpMethod.Post, "/api/user/CreateUser") {
+            Content = JsonContent.Create(new { userName = "Invalid email", email, password }) };
+        invalidRegistration.Headers.Add("Cookie", csrfCookie);
+        invalidRegistration.Headers.Add("X-CSRF-TOKEN", csrf);
+        using var rejected = await client.SendAsync(invalidRegistration);
+        Check(rejected.StatusCode == HttpStatusCode.BadRequest, "consecutive-dot email returns HTTP 400 with valid CSRF");
+        Check(!rejected.Headers.Contains("Set-Cookie"), "rejected registration creates no session cookie");
+    }
+    Check(await db.QuerySingleAsync<(int Users, int Players)>(
+        "SELECT (SELECT count(*)::int FROM users), (SELECT count(*)::int FROM players)") == beforeInvalidHttpEmails,
+        "HTTP email validation creates no user or orphan player");
+    Console.WriteLine("PASS HTTP email validation rejects consecutive dots without database or session side effects");
     var registration = new HttpRequestMessage(HttpMethod.Post, "/api/user/CreateUser") {
-        Content = JsonContent.Create(new { userName = "HTTP account", email = "http@example.test", password }) };
+        Content = JsonContent.Create(new { userName = "HTTP account", email = "First.Last+http@Example.test", password }) };
     registration.Headers.Add("Cookie", csrfCookie); registration.Headers.Add("X-CSRF-TOKEN", csrf);
     var registered = await client.SendAsync(registration);
     Check(registered.StatusCode == HttpStatusCode.OK, "HTTP registration");
     var registeredBody = await registered.Content.ReadFromJsonAsync<JsonElement>();
     Check(registeredBody.GetProperty("userId").GetInt32() > 0 && registeredBody.GetProperty("playerId").GetInt32() > 0, "registration returns both local IDs");
+    Check(await db.ExecuteScalarAsync<string>("SELECT email FROM users WHERE id=@id",
+        new { id = registeredBody.GetProperty("userId").GetInt32() }) == "first.last+http@example.test",
+        "HTTP registration accepts and normalizes single dots and plus tags");
     Check(!registered.Headers.Contains("Set-Cookie"), "registration does not claim a login session");
     var login = new HttpRequestMessage(HttpMethod.Post, "/api/user/Login") { Content = JsonContent.Create(new { email = "case@example.test", password }) };
     login.Headers.Add("Cookie", csrfCookie); login.Headers.Add("X-CSRF-TOKEN", csrf);
@@ -184,6 +225,92 @@ try
     Console.WriteLine("PASS HTTP anonymous rejection, CSRF, secure cookies, authenticated session, logout replay and CORS allowlist");
 }
 finally { await admin.ExecuteAsync($"DROP SCHEMA {schema} CASCADE"); }
+static string[] InvalidEmails() => [
+    "person..name@example.test", "person@sub..example.test", "person@example..test", "missing-at-sign"
+];
+static async Task CheckInvalidEmails(UserService users, string password)
+{
+    foreach (var email in InvalidEmails())
+    {
+        try
+        {
+            await users.CreateUser("Email validation", email, password);
+            throw new Exception("Invalid registration email was accepted: " + email);
+        }
+        catch (ArgumentException ex) when (ex.Message == "Enter a valid username and email address.") { }
+    }
+}
+static async Task CheckAccountConfiguration()
+{
+    var cases = new (string Name, string? Value, string[] Allowed, bool Reject)[] {
+        ("missing", null, [], false),
+        ("null", "null", [], false),
+        ("empty array", "[]", [], false),
+        ("empty scalar", "\"\"", [], false),
+        ("explicit origins", "[\"https://frontend.example.test\",\"https://other.example.test:8443\"]",
+            ["https://frontend.example.test", "https://other.example.test:8443"], false),
+        ("null array entry", "[null]", [], true),
+        ("mixed null entry", "[\"https://frontend.example.test\",null]", [], true),
+        ("empty entry", "[\"\"]", [], true),
+        ("blank entry", "[\"   \"]", [], true),
+        ("non-string entry", "[42]", [], true),
+        ("scalar instead of array", "\"https://frontend.example.test\"", [], false),
+        ("insecure origin", "[\"http://frontend.example.test\"]", [], true),
+        ("wildcard", "[\"*\"]", [], true),
+        ("origin with path", "[\"https://frontend.example.test/path\"]", [], true)
+    };
+    foreach (var test in cases)
+    {
+        var builder = AccountJsonBuilder(test.Value == null ? "{}" : "{\"Authentication\":{\"AllowedOrigins\":" + test.Value + "}}");
+        if (test.Reject)
+        {
+            try
+            {
+                builder.AddAccountAuthentication("Host=localhost;Database=unused;Username=unused");
+                throw new Exception("Invalid CORS configuration was accepted: " + test.Name);
+            }
+            catch (InvalidOperationException) { }
+            continue;
+        }
+        builder.AddAccountAuthentication("Host=localhost;Database=unused;Username=unused");
+        await using var provider = builder.Services.BuildServiceProvider();
+        var policy = provider.GetRequiredService<IOptions<CorsOptions>>().Value.GetPolicy("AccountFrontend")!;
+        Check(policy.Origins.SequenceEqual(test.Allowed) && !policy.AllowAnyOrigin, test.Name + " retains an explicit CORS allowlist");
+        Check(policy.SupportsCredentials == (test.Allowed.Length > 0), test.Name + " only enables credentials with explicit origins");
+        foreach (var origin in test.Allowed) Check(policy.IsOriginAllowed(origin), test.Name + " allows its configured origin");
+        Check(!policy.IsOriginAllowed("https://evil.example.test"), test.Name + " denies unrelated origins");
+    }
+    foreach (var value in new string?[] { null, "null", "\"Lax\"", "\"None\"", "\"\"", "\"Strict\"", "42" })
+    {
+        var builder = AccountJsonBuilder(value == null ? "{}" : "{\"Authentication\":{\"CookieSameSite\":" + value + "}}");
+        if (value is "\"\"" or "\"Strict\"" or "42")
+        {
+            try
+            {
+                builder.AddAccountAuthentication("Host=localhost;Database=unused;Username=unused");
+                throw new Exception("Invalid SameSite configuration was accepted.");
+            }
+            catch (InvalidOperationException ex) when (ex.Message.Contains("Authentication:CookieSameSite", StringComparison.Ordinal)) { }
+        }
+        else
+        {
+            builder.AddAccountAuthentication("Host=localhost;Database=unused;Username=unused");
+            var cookie = AccountAuthenticationConfiguration.SessionCookie(builder.Configuration);
+            Check(cookie.Secure && cookie.HttpOnly && cookie.SameSite == (value == "\"None\"" ? Microsoft.AspNetCore.Http.SameSiteMode.None : Microsoft.AspNetCore.Http.SameSiteMode.Lax),
+                "missing/null SameSite stays Lax and valid settings retain secure cookies");
+        }
+    }
+    Console.WriteLine("PASS JSON authentication configuration: missing/null/empty origins deny cross-origin access, malformed origins fail closed, SameSite defaults preserve secure cookies");
+}
+static WebApplicationBuilder AccountJsonBuilder(string json)
+{
+    var builder = WebApplication.CreateBuilder();
+    builder.Configuration.Sources.Clear();
+    builder.Logging.ClearProviders();
+    using var stream = new MemoryStream(Encoding.UTF8.GetBytes(json));
+    builder.Configuration.AddJsonStream(stream);
+    return builder;
+}
 static void Check(bool condition, string name) { if (!condition) throw new Exception("FAIL: " + name); }
 static string Cookie(HttpResponseMessage response, string name) => response.Headers.GetValues("Set-Cookie").Single(x => x.StartsWith(name + "=")).Split(';')[0];
 

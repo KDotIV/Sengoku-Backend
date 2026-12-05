@@ -47,6 +47,8 @@ This builds the solution, runs six regression harnesses with isolated database s
 
 For an already running **disposable** local database, supply `-DatabaseSettings <private.json>` containing `ConnectionStrings:AlexandriaConnectionString`. Host must be loopback and database name must begin with `sengoku_local`. This adds synthetic seed records; use a dedicated test database. The runner does not stop a server it did not start. `-NoBuild` uses the previously built configuration.
 
+The .NET 10 configuration checks use the JSON provider to cover missing, null, empty and malformed values. They verify bearer selection/rotation, CORS restrictions, secure cookie defaults, worker enablement and integration prerequisites without contacting external services. Email checks reject consecutive dots before database access; PostgreSQL/HTTP checks also verify rejection leaves no user/player/session side effects, valid dotted/plus-tag addresses still register, and legacy addresses retain login access.
+
 ## Private database fixtures
 
 Definitions, SQL migrations and schema snapshots are excluded from public source. Public clones can build and run non-database tests; integration tests require the owner's private fixture bundle. Application code still contains data-access queries/models. Ignoring files does not conceal those contracts or remove historical commits.
