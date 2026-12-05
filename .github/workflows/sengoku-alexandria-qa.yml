@@ -6,6 +6,7 @@ on:
     - master
     - 'dev/**'
     - 'features/**'
+    - 'cerebral/feature/**'
     - Release
 
 permissions:
@@ -17,7 +18,6 @@ env:
   AZURE_WEBAPP_NAME: sengoku-alexandria-qa
   AZURE_WEBAPP_PACKAGE_PATH: .\publish
   CONFIGURATION: Release
-  DOTNET_CORE_VERSION: 8.0.x
   WORKING_DIRECTORY: SengokuProvider.API/SengokuProvider.API.sln
 jobs:
   build:
@@ -27,7 +27,7 @@ jobs:
     - name: Setup .NET SDK
       uses: actions/setup-dotnet@v4
       with:
-        dotnet-version: ${{ env.DOTNET_CORE_VERSION }}
+        global-json-file: global.json
     - name: Restore
       run: dotnet restore "${{ env.WORKING_DIRECTORY }}"
     - name: Build

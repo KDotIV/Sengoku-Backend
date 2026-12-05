@@ -86,7 +86,157 @@ static class DispatcherChecks
             throw new Exception("Worker failure was swallowed.");
         }
         catch (InvalidOperationException ex) when (ex.Message == "expected worker failure") { }
-        Console.WriteLine("PASS Dispatcher dependency scopes, optional integrations, shared serialization, UTC schedules and worker failure propagation");
+        await CheckWorkerLifecycle();
+        Console.WriteLine("PASS Dispatcher dependency scopes, optional integrations, shared serialization, UTC schedules, worker startup/shutdown, cancellation, scope disposal and failure propagation");
+    }
+
+    private static async Task CheckWorkerLifecycle()
+    {
+        foreach (var scenario in new[] { "slow resolution", "cancel resolution", "stop during resolution", "stop during startup", "startup failure" })
+        {
+            var state = new LifecycleState
+            {
+                PauseResolution = scenario is "slow resolution" or "cancel resolution" or "stop during resolution",
+                PauseStartup = scenario == "stop during startup",
+                FailStartup = scenario == "startup failure"
+            };
+            var collection = new ServiceCollection();
+            collection.AddScoped(_ => new ScopeResource(state));
+            collection.AddScoped(services =>
+            {
+                _ = services.GetRequiredService<ScopeResource>();
+                state.Resolving.TrySetResult();
+                if (state.PauseResolution) state.AllowResolution.Task.GetAwaiter().GetResult();
+                return new LifecycleWorker(state);
+            });
+            await using var owner = collection.BuildServiceProvider();
+            var driver = new HostedServiceDriver<LifecycleWorker>(owner.GetRequiredService<IServiceScopeFactory>());
+            using var startupCancellation = new CancellationTokenSource();
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var startup = Task.Run(() => driver.StartAsync(startupCancellation.Token));
+            try
+            {
+                await state.Resolving.Task.WaitAsync(deadline.Token);
+                if (scenario == "cancel resolution") startupCancellation.Cancel();
+                var earlyStop = scenario == "stop during resolution" ? driver.StopAsync(deadline.Token) : null;
+                state.AllowResolution.TrySetResult();
+
+                if (earlyStop != null)
+                {
+                    await ExpectCancellation(startup, deadline.Token);
+                    await earlyStop.WaitAsync(deadline.Token);
+                }
+                else if (scenario == "stop during startup")
+                {
+                    await state.Starting.Task.WaitAsync(deadline.Token);
+                    var stopping = driver.StopAsync(deadline.Token);
+                    await ExpectCancellation(startup, deadline.Token);
+                    await stopping.WaitAsync(deadline.Token);
+                }
+                else if (scenario == "cancel resolution")
+                {
+                    await ExpectCancellation(startup, deadline.Token);
+                }
+                else if (scenario == "startup failure")
+                {
+                    try
+                    {
+                        await startup.WaitAsync(deadline.Token);
+                        throw new Exception("Worker startup failure was swallowed.");
+                    }
+                    catch (InvalidOperationException ex) when (ex.Message == "expected startup failure") { }
+                }
+                else
+                {
+                    await startup.WaitAsync(deadline.Token);
+                }
+
+                await driver.StopAsync(deadline.Token);
+                await driver.StopAsync(deadline.Token);
+                Check(state.Starts == (scenario is "cancel resolution" or "stop during resolution" ? 0 : 1), scenario + " start count");
+                Check(state.Stops == 1, scenario + " stops the owned worker exactly once");
+                Check(!state.StartedCanceled, scenario + " must not start after cancellation");
+                if (scenario == "stop during startup") Check(state.StartupCanceled, "shutdown cancels pending startup");
+            }
+            finally
+            {
+                startupCancellation.Cancel();
+                state.AllowResolution.TrySetResult();
+                state.AllowStartup.TrySetResult();
+                await driver.DisposeAsync();
+            }
+            await driver.DisposeAsync();
+            await driver.StopAsync(default);
+            Check(state.WorkerDisposals == 1 && state.ScopeDisposals == 1, scenario + " disposes worker and scope exactly once");
+        }
+
+        // Failed construction can leave already-resolved asynchronous dependencies in the scope.
+        var failedResolution = new LifecycleState();
+        var services = new ServiceCollection();
+        services.AddScoped(_ => new ScopeResource(failedResolution));
+        services.AddScoped<LifecycleWorker>(sp =>
+        {
+            _ = sp.GetRequiredService<ScopeResource>();
+            throw new InvalidOperationException("expected resolution failure");
+        });
+        await using var serviceProvider = services.BuildServiceProvider();
+        var failedDriver = new HostedServiceDriver<LifecycleWorker>(serviceProvider.GetRequiredService<IServiceScopeFactory>());
+        try
+        {
+            await failedDriver.StartAsync(default);
+            throw new Exception("Worker resolution failure was swallowed.");
+        }
+        catch (InvalidOperationException ex) when (ex.Message == "expected resolution failure") { }
+        finally { await failedDriver.DisposeAsync(); }
+        await failedDriver.DisposeAsync();
+        Check(failedResolution.ScopeDisposals == 1, "failed resolution disposes its partial scope once");
+    }
+
+    private static async Task ExpectCancellation(Task task, CancellationToken deadline)
+    {
+        try
+        {
+            await task.WaitAsync(deadline);
+            throw new Exception("Worker startup was not canceled.");
+        }
+        catch (OperationCanceledException) when (task.IsCanceled && !deadline.IsCancellationRequested) { }
+    }
+
+    private sealed class LifecycleState
+    {
+        public bool PauseResolution, PauseStartup, FailStartup, StartedCanceled, StartupCanceled;
+        public int Starts, Stops, WorkerDisposals, ScopeDisposals;
+        public readonly TaskCompletionSource Resolving = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly TaskCompletionSource AllowResolution = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly TaskCompletionSource Starting = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly TaskCompletionSource AllowStartup = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    private sealed class ScopeResource(LifecycleState state) : IAsyncDisposable
+    {
+        public ValueTask DisposeAsync() { state.ScopeDisposals++; return ValueTask.CompletedTask; }
+    }
+
+    private sealed class LifecycleWorker(LifecycleState state) : IHostedService, IAsyncDisposable
+    {
+        public async Task StartAsync(CancellationToken cancellationToken)
+        {
+            state.Starts++;
+            state.StartedCanceled = cancellationToken.IsCancellationRequested;
+            state.Starting.TrySetResult();
+            if (state.FailStartup) throw new InvalidOperationException("expected startup failure");
+            if (state.PauseStartup)
+            {
+                try { await state.AllowStartup.Task.WaitAsync(cancellationToken); }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    state.StartupCanceled = true;
+                    throw;
+                }
+            }
+        }
+        public Task StopAsync(CancellationToken cancellationToken) { state.Stops++; return Task.CompletedTask; }
+        public ValueTask DisposeAsync() { state.WorkerDisposals++; return ValueTask.CompletedTask; }
     }
 
     private static void Check(bool condition, string message)

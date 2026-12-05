@@ -11,7 +11,7 @@ $app = az webapp show -g $ResourceGroup -n $AppName -o json | ConvertFrom-Json
 if ($LASTEXITCODE -ne 0) { throw 'Unable to inspect the target App Service.' }
 $hosting = az webapp config show -g $ResourceGroup -n $AppName -o json | ConvertFrom-Json
 if ($LASTEXITCODE -ne 0) { throw 'Unable to inspect hosting configuration.' }
-if ($hosting.netFrameworkVersion -ne 'v8.0') { throw 'Configure the .NET 8 App Service runtime.' }
+if ($hosting.netFrameworkVersion -ne 'v10.0') { throw 'Configure the .NET 10 App Service runtime.' }
 $headers = @{}
 if ($Service -eq 'Dispatcher') {
     if (!$hosting.alwaysOn) { throw 'Dispatcher requires Always On.' }
