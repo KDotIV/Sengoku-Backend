@@ -68,6 +68,8 @@ pwsh ./scripts/Export-PrivateDatabaseFixtures.ps1
 # Outputs: .local-e2e/private-fixtures/ (ignored).
 ```
 
+Use `pwsh` (PowerShell 7.4+), including when launching from a Windows PowerShell 5.1 terminal. The exporter rejects older runtimes before opening output files. If an older copy failed with `Unable to find type [IO.Compression.ZipArchive]` followed by a locked ZIP, close the Windows PowerShell window that ran it to release the leaked handle, then rerun using `pwsh -NoProfile -File ./scripts/Export-PrivateDatabaseFixtures.ps1`.
+
 The export is a manifest of required fixtures, not a database data dump. `local-baseline.sql` is a schema-only QA snapshot; `local-seed.sql` contains synthetic data. `event-feed-calendar-current.sql` reconstructs the currently installed calendar contract for tests. It is **not** a production migration; do not apply it to QA as a recovery action.
 
 The trusted `master` integration job imports repository Actions secret `PRIVATE_DATABASE_FIXTURES_B64`, then uses a temporary PostgreSQL service. This secret was configured November 11, 2026. Update it from `.local-e2e/private-fixtures/private-database-fixtures.base64.txt` when fixtures change. Do not publish bundles as Actions artifacts. There is no pull-request trigger; fork/branch test jobs receive no private definitions. Trusted `master` workflow/test code can access the secret and needs corresponding review.
