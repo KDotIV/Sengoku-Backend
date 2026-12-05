@@ -4,7 +4,7 @@
 
 ## Readiness gates
 
-Before deployment, `.github/scripts/Test-DeploymentReadiness.ps1` verifies .NET 8 hosting. Dispatcher also requires Always On, delivery/outbox/Service Bus flags, database/broker connections and internal authentication. Settings and keys are not logged.
+Before deployment, `.github/scripts/Test-DeploymentReadiness.ps1` verifies .NET 10 hosting. Dispatcher also requires Always On, delivery/outbox/Service Bus flags, database/broker connections and internal authentication. Settings and keys are not logged.
 
 After deployment it waits up to six minutes for the expected source revision:
 
@@ -16,6 +16,14 @@ Checks do not send notifications, claim jobs or replay failures. Normal App Serv
 
 The two workflows may overlap. Provider waits for the matching Dispatcher revision. If Dispatcher takes longer than the deadline, rerun Provider verification when Dispatcher is healthy. Deploying just one app from a different revision intentionally leaves Provider readiness unready.
 
+## .NET 10 rollout
+
+All workflows install the SDK from `global.json`; local builds use the same pin and may use a newer servicing patch within the 10.0.4xx band. Feature branches, including `cerebral/feature/**`, build and run the public regression harnesses without deploying. Private fixture integration remains restricted to trusted `master` code. Run `tests/Run-LocalTests.ps1 -Configuration Release` with the private fixtures before merging.
+
+Before the first .NET 10 deployment, provision the .NET 10 (`v10.0`) stack for both Windows App Services in a coordinated rollout. Preserve Always On, worker architecture, scheduling instance count, application settings and each app's existing Data Protection keys. Runtime provisioning is separate from the read-only deployment preflight. Deploy both hosts from the same revision, then verify their authenticated readiness, existing destination decryptability, delivery recovery and trace correlation. The runtime migration does not require a database schema change or an Npgsql major upgrade.
+
+Keep the previous release artifacts and hosting configuration available for rollback. If rollback is needed, restore both hosts to the matching previous revision and its stack configuration while retaining the key rings and database. Avoid running an additional Dispatcher against the same queues during validation. CodeQL builds should use the pinned SDK as well; the repository does not currently define a CodeQL workflow, so verify the selected SDK in its analysis logs.
+
 ## Verified hosting and recovery (November 11, 2026)
 
 Resource group: `Alexandria`.
@@ -25,13 +33,13 @@ Resource group: `Alexandria`.
 | Provider | `https://sengoku-alexandria-qa.azurewebsites.net` |
 | Dispatcher | `https://sengoku-dispatcher-fvdfhpcrcdd3afag.eastus-01.azurewebsites.net` |
 
-Dispatcher has .NET 8 hosting, Always On and one worker. `SecretUnavailable` was caused by a destination protected with a local-only key. Reconnecting through Azure repaired it; a subsequent delivery was confirmed `Sent` at 22:21:09 UTC on November 11. Recovery is live. Readiness endpoints and workflow gates require deployment of these source changes.
+Dispatcher had .NET 8 hosting, Always On and one worker. `SecretUnavailable` was caused by a destination protected with a local-only key. Reconnecting through Azure repaired it; a subsequent delivery was confirmed `Sent` at 22:21:09 UTC on November 11. Recovery is live. Readiness endpoints and workflow gates require deployment of these source changes.
 
 ## Data Protection and authentication
 
 Keep Data Protection and application name `Sengoku.Accounts`. Session tokens remain random, hashed database-backed values. Changing key storage does not require removing session authentication or CSRF. Antiforgery and encrypted destinations still require persistent keys.
 
-`Authentication__DataProtectionKeyPath` is an optional override. App Service's default persistent location is `%HOME%\ASP.NET\DataProtection-Keys`. Dispatcher's explicit path already points there, so it can remain without another storage service. Preserve its existing files. Microsoft documents these [persistence defaults](https://learn.microsoft.com/en-us/aspnet/core/security/data-protection/configuration/default-settings?view=aspnetcore-8.0).
+`Authentication__DataProtectionKeyPath` is an optional override. App Service's default persistent location is `%HOME%\ASP.NET\DataProtection-Keys`. Dispatcher's explicit path already points there, so it can remain without another storage service. Preserve its existing files. Microsoft documents these [persistence defaults](https://learn.microsoft.com/en-us/aspnet/core/security/data-protection/configuration/default-settings?view=aspnetcore-10.0).
 
 Provider authenticates/enforces CSRF and delegates Discord connections to Dispatcher, which alone encrypts/decrypts destinations. These separate applications do not need a shared ring for this flow. Instances of the same application must retain access to that application's keys. Local testing uses separate keys and a separate database. Moving a destination between rings requires the original plaintext connection or preservation of its original keys; restarting cannot recreate a missing key.
 

@@ -4,7 +4,7 @@ QA delivery belongs to the Azure `sengoku-dispatcher` App Service. A locally sta
 
 ## Start an isolated local environment
 
-Prerequisites: .NET 8 SDK, PowerShell 7.4 or newer, and either PostgreSQL 18 server tools or Docker. Restore the private fixtures first for a new checkout (below).
+Prerequisites: the .NET 10 SDK specified in `global.json` (10.0.404 or a newer 10.0.4xx servicing patch), PowerShell 7.4 or newer, and either PostgreSQL 18 server tools or Docker. Run `dotnet --version` from the repository root to verify SDK selection. Restore the private fixtures first for a new checkout (below).
 
 From the repository root:
 
@@ -43,9 +43,11 @@ pwsh ./tests/Run-LocalTests.ps1
 pwsh ./tests/Run-LocalTests.ps1 -DatabaseRuntime Docker -Configuration Release
 ```
 
-This builds the solution, runs six regression harnesses with isolated database schemas, then runs the HTTP workflow. Checks cover anonymous rejection, missing CSRF, Secure cookies, login/session/logout, outbox/broker/worker delivery, readiness rejection for missing keys/stale workers/broker failure, the QA guard, and Dispatcher restart without duplicate sends. Owned database servers stop on normal completion or handled failure.
+This builds the solution, runs six regression harnesses with isolated database schemas, then runs the HTTP workflow. Checks cover anonymous rejection, missing CSRF, Secure cookies, login/session/logout, outbox/broker/worker delivery, readiness rejection for missing keys/stale workers/broker failure, the QA guard, and Dispatcher restart without duplicate sends. Dispatcher lifecycle checks also cover slow dependency resolution, startup cancellation, shutdown during startup, failure propagation and disposal of owned scopes. Owned database servers stop on normal completion or handled failure.
 
 For an already running **disposable** local database, supply `-DatabaseSettings <private.json>` containing `ConnectionStrings:AlexandriaConnectionString`. Host must be loopback and database name must begin with `sengoku_local`. This adds synthetic seed records; use a dedicated test database. The runner does not stop a server it did not start. `-NoBuild` uses the previously built configuration.
+
+The .NET 10 configuration checks use the JSON provider to cover missing, null, empty and malformed values. They verify bearer selection/rotation, CORS restrictions, secure cookie defaults, worker enablement and integration prerequisites without contacting external services. Email checks reject consecutive dots before database access; PostgreSQL/HTTP checks also verify rejection leaves no user/player/session side effects, valid dotted/plus-tag addresses still register, and legacy addresses retain login access.
 
 ## Private database fixtures
 

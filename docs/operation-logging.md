@@ -1,6 +1,6 @@
 # Operation logging
 
-Both active .NET 8 hosts use `Sengoku.Observability`: Provider API and Dispatcher API.
+Both active .NET 10 hosts use `Sengoku.Observability`: Provider API and Dispatcher API.
 The retired Provider.Worker and EventTournamentScheduler executables remain retired.
 
 ## App Service configuration

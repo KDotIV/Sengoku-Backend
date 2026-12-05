@@ -62,7 +62,7 @@ certificateRequest.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUs
 certificateRequest.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(new OidCollection { new("1.3.6.1.5.5.7.3.1") }, false));
 using var generatedCertificate = certificateRequest.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddDays(2));
 // Schannel requires an imported key handle; do not install a trusted certificate or weaken HTTPS cookies.
-using var certificate = new X509Certificate2(generatedCertificate.Export(X509ContentType.Pfx), (string?)null, X509KeyStorageFlags.Exportable);
+using var certificate = X509CertificateLoader.LoadPkcs12(generatedCertificate.Export(X509ContentType.Pfx), (string?)null, X509KeyStorageFlags.Exportable);
 var external = new ExternalServices();
 var bus = new MemoryBus();
 const string serviceKey = "local-only-dispatcher-key-12345678901234567890";

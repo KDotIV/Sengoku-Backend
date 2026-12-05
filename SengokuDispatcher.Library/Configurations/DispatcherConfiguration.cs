@@ -43,8 +43,11 @@ public static class DispatcherConfiguration
         var connectionString = builder.Configuration.GetConnectionString("AlexandriaConnectionString")
             ?? throw new InvalidOperationException("Alexandria database connection is required.");
         var graphQLUrl = builder.Configuration["GraphQLSettings:Endpoint"] ?? "https://api.start.gg/gql/alpha";
-        var bearerToken = builder.Configuration["GraphQLSettings:Bearer:0"]
+        // Match the throttler's usable-token selection when JSON arrays contain null/blank entries.
+        var bearerToken = builder.Configuration.GetSection("GraphQLSettings:Bearer").GetChildren()
+            .Select(section => section.Value).FirstOrDefault(value => !string.IsNullOrWhiteSpace(value))
             ?? builder.Configuration["GraphQLSettings:Bearer"];
+        if (string.IsNullOrWhiteSpace(bearerToken)) bearerToken = null;
         var serviceBusConnection = builder.Configuration["ServiceBusSettings:AzureWebJobsServiceBus"];
         var customerPoolConnection = builder.Configuration["ExclusiveInsightsSettings:CustomerPoolConnectionString"];
         var exclusiveInsightsBotToken = builder.Configuration["ExclusiveInsightsSettings:DiscordBotToken"];
