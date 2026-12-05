@@ -24,14 +24,19 @@ public sealed record SaveEventFeedRequest
     public FeedSchedule Schedule { get; init; } = null!;
     public string[] Providers { get; init; } = ["Discord"];
     public bool Enabled { get; init; }
+    public int? CooldownHours { get; init; }
     public int ExpectedVersion { get; init; }
 }
-public sealed record EventFeedDefinition(Guid Id, int CreatedByUserId, string Name, string[] Providers, EventFeedFilter Filter, FeedSchedule Schedule, bool Enabled, int Version);
+public sealed record EventFeedDefinition(Guid Id, int CreatedByUserId, string Name, string[] Providers, EventFeedFilter Filter, FeedSchedule Schedule, bool Enabled, int Version)
+{
+    public int CooldownHours { get; init; } = 5;
+}
 public sealed record SubscribeEventFeedRequest(string Provider = "Discord");
 public sealed record EventFeedSubscriptionView(Guid Id, string Name, string Provider, EventFeedFilter Filter, FeedSchedule Schedule,
     bool Enabled, DateTime? NextRunAtUtc, int Version, string ConnectionStatus, string? DiscordGuildId, string? DiscordChannelId)
 {
     public Guid FeedId { get; init; }
+    public int CooldownHours { get; init; } = 5;
 }
 public sealed class FeedConflictException(string message) : Exception(message);
 internal sealed class FeedRow
@@ -45,6 +50,7 @@ internal sealed class FeedRow
     public string? DestinationProtected { get; set; }
     public string Filters { get; set; } = "";
     public int FrequencyHours { get; set; }
+    public int CooldownHours { get; set; }
     public string ScheduleMode { get; set; } = "Interval";
     public TimeSpan? DailyAtUtc { get; set; }
     public string? DiscordGuildId { get; set; }

@@ -509,7 +509,7 @@
                 "deliveries"
               ]
             },
-            "description": "Reads owner-scoped history. Polls GET only for up to 75 seconds, looking for a Sent delivery after the workflow started. Normal delivery polling is 30 seconds; an existing subscription may be in its one-hour cooldown."
+            "description": "Reads owner-scoped history. Polls GET only for up to 75 seconds, looking for a Sent delivery after the workflow started. Normal delivery polling is 30 seconds; an existing subscription may be in its configured cooldown (default five hours)."
           },
           "response": [],
           "event": [

@@ -117,9 +117,13 @@ public sealed partial class EventFeedStore
             if (job != null)
             {
                 var due = await conn.ExecuteScalarAsync<DateTime?>(new CommandDefinition("""
-                    SELECT max(completed_at) + interval '5 hours' FROM event_feed_deliveries
-                    WHERE subscription_id=@subscriptionId AND status='Sent'
-                      AND completed_at > clock_timestamp() - interval '5 hours'
+                    SELECT max(d.completed_at) + make_interval(hours => f.cooldown_hours)
+                    FROM event_feed_deliveries d
+                    JOIN event_feed_subscriptions s ON s.id=d.subscription_id
+                    JOIN event_feeds f ON f.id=s.feed_id
+                    WHERE d.subscription_id=@subscriptionId AND d.status='Sent' AND f.cooldown_hours>0
+                      AND d.completed_at > clock_timestamp() - make_interval(hours => f.cooldown_hours)
+                    GROUP BY f.cooldown_hours
                     """, new { subscriptionId = job.FeedId }, tx, cancellationToken: ct));
                 if (due.HasValue)
                 {

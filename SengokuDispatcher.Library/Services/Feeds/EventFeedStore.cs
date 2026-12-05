@@ -12,7 +12,7 @@ namespace SengokuDispatcher.Library.Services.Feeds;
 public sealed partial class EventFeedStore(string connectionString, IDataProtectionProvider protection, ILogger<EventFeedStore>? logger = null) : IEventFeedStore, IEventFeedDispatcher
 {
     private readonly IDataProtector _protector = protection.CreateProtector("Sengoku.EventFeeds.Discord.v1");
-    private const string Columns = "id, feed_id AS FeedId, user_id AS UserId, name, provider, destination_protected AS DestinationProtected, filters::text AS Filters, frequency_hours AS FrequencyHours, enabled, next_run_at AS NextRunAtUtc, version, schedule_mode AS ScheduleMode, daily_at_utc AS DailyAtUtc, discord_guild_id AS DiscordGuildId, discord_channel_id AS DiscordChannelId";
+    private const string Columns = "id, feed_id AS FeedId, user_id AS UserId, name, provider, destination_protected AS DestinationProtected, filters::text AS Filters, frequency_hours AS FrequencyHours, cooldown_hours AS CooldownHours, enabled, next_run_at AS NextRunAtUtc, version, schedule_mode AS ScheduleMode, daily_at_utc AS DailyAtUtc, discord_guild_id AS DiscordGuildId, discord_channel_id AS DiscordChannelId";
     private static EventFeedSubscriptionView View(FeedRow row) => new(row.Id, row.Name, row.Provider,
         JsonSerializer.Deserialize<EventFeedFilter>(row.Filters)!, new FeedSchedule
         {
@@ -21,7 +21,7 @@ public sealed partial class EventFeedStore(string connectionString, IDataProtect
             UtcTime = row.DailyAtUtc.HasValue ? TimeOnly.FromTimeSpan(row.DailyAtUtc.Value).ToString("HH:mm", CultureInfo.InvariantCulture) : null
         }, row.Enabled, row.ScheduleMode == "OnInsert" || row.DestinationProtected == null ? null : row.NextRunAtUtc,
         row.Version, row.DestinationProtected == null ? "AwaitingDiscord" : "Connected", row.DiscordGuildId, row.DiscordChannelId)
-    { FeedId = row.FeedId };
+    { FeedId = row.FeedId, CooldownHours = row.CooldownHours };
 
     public Task<FeedCatalogue> Options(CancellationToken ct) => Database(async conn =>
     {
@@ -57,14 +57,14 @@ public sealed partial class EventFeedStore(string connectionString, IDataProtect
         }
     }
 
-    private const string DefinitionColumns = "id,user_id AS UserId,name,providers,filters::text AS Filters,frequency_hours AS FrequencyHours,schedule_mode AS ScheduleMode,daily_at_utc AS DailyAtUtc,enabled,version";
+    private const string DefinitionColumns = "id,user_id AS UserId,name,providers,filters::text AS Filters,frequency_hours AS FrequencyHours,cooldown_hours AS CooldownHours,schedule_mode AS ScheduleMode,daily_at_utc AS DailyAtUtc,enabled,version";
     private static EventFeedDefinition Definition(FeedRow r) => new(r.Id, r.UserId, r.Name, r.Providers,
         JsonSerializer.Deserialize<EventFeedFilter>(r.Filters)!, new FeedSchedule
         {
             Mode = r.ScheduleMode,
             IntervalHours = r.ScheduleMode == "Interval" ? r.FrequencyHours : null,
             UtcTime = r.DailyAtUtc.HasValue ? TimeOnly.FromTimeSpan(r.DailyAtUtc.Value).ToString("HH:mm", CultureInfo.InvariantCulture) : null
-        }, r.Enabled, r.Version);
+        }, r.Enabled, r.Version) { CooldownHours = r.CooldownHours };
     public Task<IReadOnlyList<EventFeedDefinition>> List(int userId, CancellationToken ct) => Database<IReadOnlyList<EventFeedDefinition>>(async conn =>
         (await conn.QueryAsync<FeedRow>(new CommandDefinition($"SELECT {DefinitionColumns} FROM event_feeds WHERE enabled OR event_feed_is_admin(@userId) ORDER BY name,id", new { userId }, cancellationToken: ct))).Select(Definition).ToArray(), ct);
     public Task<EventFeedDefinition?> Get(int userId, Guid id, CancellationToken ct) => Database(async conn =>
@@ -107,9 +107,13 @@ public sealed partial class EventFeedStore(string connectionString, IDataProtect
 
         var daily = request.Schedule.Validate();
         if (request.Providers == null || request.Providers.Length != 1 || request.Providers[0] != "Discord") throw new ArgumentException("Select supported providers: Discord.");
+        if (request.CooldownHours is < 0 or > 168) throw new ArgumentException("Use cooldownHours between 0 and 168 (0 disables the cooldown).");
 
         return Database(async conn =>
         {
+            // Keep the cooldown write under the existing function's admin/version checks and
+            // feed/subscription locks, so delivery cannot observe a partially saved definition.
+            await using var tx = await conn.BeginTransactionAsync(ct);
             var row = await conn.QuerySingleOrDefaultAsync<FeedRow>(new CommandDefinition(
                 $"SELECT {DefinitionColumns} FROM event_feed_save_v3(@userId,@id,@create,@name,CAST(@filters AS jsonb),@mode,CAST(@hours AS integer),CAST(@daily AS time),@enabled,@version,@providers)",
                 new
@@ -125,8 +129,15 @@ public sealed partial class EventFeedStore(string connectionString, IDataProtect
                     enabled = request.Enabled,
                     version = request.ExpectedVersion,
                     providers = request.Providers
-                }, cancellationToken: ct));
-            return row == null ? null : Definition(row);
+                }, tx, cancellationToken: ct));
+            if (row == null) return null;
+            if (request.CooldownHours.HasValue)
+                row.CooldownHours = await conn.ExecuteScalarAsync<int>(new CommandDefinition(
+                    "UPDATE event_feeds SET cooldown_hours=@cooldownHours WHERE id=@id RETURNING cooldown_hours",
+                    new { row.Id, request.CooldownHours }, tx, cancellationToken: ct));
+            await tx.CommitAsync(ct);
+            OperationLog.Event("Database.Committed", ("Committed", true));
+            return Definition(row);
         }, ct);
     }
     public Task<bool> Delete(int userId, Guid id, CancellationToken ct) => Database(conn =>

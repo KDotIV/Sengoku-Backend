@@ -18,7 +18,7 @@ Public IDs and concurrency versions are saved in the selected environment. Sessi
 4. Select Authentication, Health, Feed workflow and optionally Feed inspection, in that order. Optional league/bracket examples need extra data; Cleanup logs out.
 5. Inspect Delivery history and `GET https://localhost:7028/_local/messages`. The wait request polls up to 75 seconds and asserts a new `Sent` delivery.
 
-Each launcher run has a fresh database. Repeated runs within one instance leave feeds available for inspection. To remove a test feed, set `allowDeletes=true` and run explicit cleanup for its saved IDs. Delivery polls approximately every 30 seconds; existing subscriptions may have a one-hour cooldown.
+Each launcher run has a fresh database. Repeated runs within one instance leave feeds available for inspection. To remove a test feed, set `allowDeletes=true` and run explicit cleanup for its saved IDs. Delivery polls approximately every 30 seconds; existing subscriptions use the feed's configurable `cooldownHours` (default five hours).
 
 CLI alternative while the local server runs:
 

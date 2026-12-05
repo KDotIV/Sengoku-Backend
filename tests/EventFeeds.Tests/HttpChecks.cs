@@ -54,6 +54,7 @@ static class HttpChecks
             client.DefaultRequestHeaders.Add("X-Test-User","2");
             Check((await client.GetAsync($"/api/event-feeds/{feedId}")).StatusCode==HttpStatusCode.OK,"shared feed visible to subscribers");
             Check((await client.PostAsJsonAsync("/api/event-feeds/create",new {})).StatusCode==HttpStatusCode.Forbidden,"ordinary users cannot create feeds");
+            Check((await client.PutAsJsonAsync($"/api/event-feeds/{feedId}",new {cooldownHours=0})).StatusCode==HttpStatusCode.Forbidden,"ordinary users cannot edit cooldowns");
             Check((await client.GetAsync("/api/event-feeds/major-calendar")).StatusCode==HttpStatusCode.Forbidden,"calendar requires admin");
             client.DefaultRequestHeaders.Remove("X-Test-User"); client.DefaultRequestHeaders.Add("X-Test-User","1");
             Check((await client.GetAsync($"/api/event-feeds/{feedId}")).IsSuccessStatusCode,"owner reads feed");
@@ -63,7 +64,7 @@ static class HttpChecks
             Check(catalogue.RootElement.GetProperty("games").EnumerateArray().Any(g=>g.GetProperty("id").GetInt32()==1),"HTTP options uses live game catalogue");
             Check(catalogue.RootElement.GetProperty("schedules").EnumerateArray().Any(s=>s.GetProperty("id").GetString()=="OnInsert"),"HTTP options includes insert schedule");
             Check(!catalogue.RootElement.GetProperty("discordConnectionAvailable").GetBoolean(),"unconfigured Discord connection reported to UI");
-            var request=new { name="HTTP Feed",filter=new { gameIds=new[]{1},regionIds=new[]{"southeast"} },schedule=new { mode="Interval",intervalHours=6 } };
+            var request=new { name="HTTP Feed",filter=new { gameIds=new[]{1},regionIds=new[]{"southeast"} },schedule=new { mode="Interval",intervalHours=6 },cooldownHours=2 };
             using var noCsrf = await client.PostAsJsonAsync("/api/event-feeds/create",request);
             Check(noCsrf.StatusCode==HttpStatusCode.BadRequest,$"CSRF required on write (received {(int)noCsrf.StatusCode})");
             using var csrf=await client.GetAsync("/test-csrf");
@@ -76,6 +77,18 @@ static class HttpChecks
             Check(!body.Contains("webhook") && !body.Contains("abcdefghijklmnopqrstuvwxyz"),"response contains no destination secret");
             using var response=JsonDocument.Parse(body);
             var id=response.RootElement.GetProperty("id").GetGuid();
+            Check(response.RootElement.GetProperty("cooldownHours").GetInt32()==2,"create response exposes configured cooldown");
+            var edit=new {request.name,request.filter,request.schedule,cooldownHours=8,expectedVersion=response.RootElement.GetProperty("version").GetInt32()};
+            using var edited=await client.PutAsJsonAsync($"/api/event-feeds/{id}",edit);
+            Check(edited.IsSuccessStatusCode,"admin updates cooldown over HTTP");
+            using var editedBody=JsonDocument.Parse(await edited.Content.ReadAsStringAsync());
+            Check(editedBody.RootElement.GetProperty("cooldownHours").GetInt32()==8,"update response exposes configured cooldown");
+            Check((await client.PutAsJsonAsync($"/api/event-feeds/{id}",edit with {cooldownHours=-1})).StatusCode==HttpStatusCode.BadRequest,"negative cooldown rejected with 400");
+            Check((await client.PutAsJsonAsync($"/api/event-feeds/{id}",edit with {cooldownHours=169})).StatusCode==HttpStatusCode.BadRequest,"oversized cooldown rejected with 400");
+            Check((await client.PutAsJsonAsync($"/api/event-feeds/{id}",new {request.name,request.filter,request.schedule,cooldownHours=1.5,edit.expectedVersion})).StatusCode==HttpStatusCode.BadRequest,"fractional cooldown rejected with 400");
+            Check((await client.PutAsJsonAsync($"/api/event-feeds/{id}",edit)).StatusCode==HttpStatusCode.Conflict,"stale cooldown edit rejected with 409");
+            using var preserved=await client.PutAsJsonAsync($"/api/event-feeds/{id}",new {request.name,request.filter,request.schedule,expectedVersion=editedBody.RootElement.GetProperty("version").GetInt32()});
+            Check(preserved.IsSuccessStatusCode && (await store.Get(1,id,default))!.CooldownHours==8,"older clients preserve cooldown when omitted");
             Check((await client.DeleteAsync($"/api/event-feeds/{id}")).StatusCode==HttpStatusCode.NoContent,"authenticated delete");
             Console.WriteLine("PASS HTTP authentication, ownership, antiforgery, create/delete and secret redaction");
         }

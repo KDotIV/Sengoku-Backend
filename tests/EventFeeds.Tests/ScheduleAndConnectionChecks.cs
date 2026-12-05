@@ -53,16 +53,38 @@ static class ScheduleAndConnectionChecks
             await conn.ExecuteAsync((await File.ReadAllTextAsync("database/schema/event-feed-calendar-current.sql")).Replace("public.",schema+"."));
             Check(await conn.ExecuteScalarAsync<string>("SELECT destination_protected FROM event_feed_subscriptions WHERE id=@legacy",new{legacy})=="encrypted-value","migration preserves encrypted destination");
             Check(await conn.ExecuteScalarAsync<Guid>("SELECT subscription_id FROM event_feed_deliveries WHERE id=@legacyDelivery",new{legacyDelivery})==legacy,"migration preserves history");
+            Check(await conn.ExecuteScalarAsync<int>("SELECT cooldown_hours FROM event_feeds WHERE id=@legacy",new{legacy})==5,"existing feeds keep the five-hour default");
+            Check(await conn.ExecuteScalarAsync<bool>("SELECT data_type='integer' AND is_nullable='NO' FROM information_schema.columns WHERE table_schema=@schema AND table_name='event_feeds' AND column_name='cooldown_hours'",new{schema}),"cooldown stored as a non-null integer");
             Check(await conn.ExecuteScalarAsync<int>("SELECT count(*) FROM information_schema.columns WHERE table_schema=@schema AND table_name='event_feeds' AND column_name IN ('destination_protected','discord_guild_id','discord_channel_id','next_run_at')",new{schema})==0,"shared definition contains no destination or dispatch state");
             var protection=new EphemeralDataProtectionProvider();
             var store=new EventFeedStore(connection,protection);
             var request=new SaveEventFeedRequest {Name="Shared",Filter=new(){GameIds=[1],RegionIds=["southeast"]},Schedule=new(){Mode="Interval",IntervalHours=1},Enabled=true};
             await Reject<UnauthorizedAccessException>(()=>store.Save(2,null,request,default));
             var feed=(await store.Save(1,null,request,default))!;
+            Check(feed.CooldownHours==5,"omitted cooldown defaults to five hours on create");
+            await Reject<UnauthorizedAccessException>(()=>store.Save(2,feed.Id,request with {ExpectedVersion=feed.Version,CooldownHours=0},default));
+            foreach(var invalid in new[]{-1,169,int.MaxValue})
+            {
+                await Reject<ArgumentException>(()=>store.Save(1,feed.Id,request with {ExpectedVersion=feed.Version,CooldownHours=invalid},default));
+                try { await conn.ExecuteAsync("UPDATE event_feeds SET cooldown_hours=@invalid WHERE id=@id",new{invalid,feed.Id}); throw new Exception("Database accepted invalid cooldown"); }
+                catch(PostgresException ex) when(ex.SqlState=="23514") { }
+            }
+            feed=(await store.Save(1,feed.Id,request with {ExpectedVersion=feed.Version,CooldownHours=168},default))!;
+            Check(feed.CooldownHours==168 && (await store.Get(2,feed.Id,default))!.CooldownHours==168,"admin cooldown edit persists and is readable");
+            // Reapplying the standalone upgrade must preserve configured values and history.
+            var upgrade=(await File.ReadAllTextAsync("database/migrations/20261020_shared_event_feeds.sql")).Split("-- BEGIN CONFIGURABLE COOLDOWN UPGRADE")[1];
+            await conn.ExecuteAsync(upgrade.Replace("public.",schema+"."));
+            feed=(await store.Save(1,feed.Id,request with {ExpectedVersion=feed.Version},default))!;
+            Check(feed.CooldownHours==168,"omitted cooldown on update and migration replay preserve the configured value");
+            var version=feed.Version;
+            await Reject<FeedConflictException>(()=>store.Save(1,feed.Id,request with {ExpectedVersion=version-1,CooldownHours=0},default));
+            Check((await store.Get(1,feed.Id,default))!.CooldownHours==168,"stale edit cannot change cooldown");
+            feed=(await store.Save(1,feed.Id,request with {ExpectedVersion=feed.Version,CooldownHours=5},default))!;
             Check((await store.List(2,default)).Any(f=>f.Id==feed.Id),"subscribers browse shared catalogue");
             var a=(await store.Subscribe(2,feed.Id,"Discord",default))!;
             var b=(await store.Subscribe(3,feed.Id,"Discord",default))!;
             Check(a.Id!=b.Id && a.FeedId==feed.Id && b.FeedId==feed.Id,"independent subscriptions");
+            Check(a.CooldownHours==5 && b.CooldownHours==5 && (await store.List(2,default)).Single(f=>f.Id==feed.Id).CooldownHours==5,"catalogue and subscriptions expose the shared cooldown");
             Check((await store.Subscribe(2,feed.Id,"Discord",default))!.Id==a.Id,"subscribe is idempotent");
             Check(await store.GetSubscription(3,a.Id,default)==null && !await store.Unsubscribe(3,a.Id,default),"subscription owner isolation");
             const string webhook="https://discord.com/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyz0123456789";

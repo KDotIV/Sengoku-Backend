@@ -112,6 +112,83 @@ internal static class CalendarDeliveryChecks
         }
         await store.Delete(1,feed.Id,default);
         Console.WriteLine("PASS calendar authorization, pre-bracket matching, reconnect, edition deduplication, rolling horizon, five-hour delivery throttling and expiry");
+        await CheckConfiguredCooldowns(store,query,db,webhook);
+    }
+
+    private static async Task CheckConfiguredCooldowns(EventFeedStore store, EventQueryService query, NpgsqlConnection db, string webhook)
+    {
+        var eventId=8000;
+        foreach(var mode in new[]{"OnInsert","Interval","Daily"})
+        foreach(var hours in new[]{0,2,8})
+        {
+            var city="CooldownTown"+eventId;
+            async Task InsertEvent()
+            {
+                await db.ExecuteAsync("""
+                    INSERT INTO events(id,link_id,event_name,start_time,online_tournament,country_code,addr_state,city,registration_open)
+                    VALUES(@id,@id,@name,timezone('UTC',now())+interval '3 days',false,'US','GA',@city,true);
+                    INSERT INTO tournament_links(id,event_link,game_id,url_slug) VALUES(@id,@id,1,'tournament/cooldown-check');
+                    SELECT event_feed_accept_change(@id,clock_timestamp());
+                    """,new {id=eventId,name="Cooldown event "+eventId,city});
+                eventId++;
+            }
+            await InsertEvent();
+            var request=new SaveEventFeedRequest {
+                Name=$"Cooldown {mode} {hours}",Enabled=true,CooldownHours=hours,
+                Filter=new(){GameIds=[1],RegionIds=["southeast"],City=city},
+                Schedule=mode switch {"Interval"=>new(){Mode=mode,IntervalHours=1},"Daily"=>new(){Mode=mode,UtcTime="16:00"},_=>new(){Mode=mode}}
+            };
+            var feed=(await store.Save(1,null,request,default))!;
+            var sub=(await store.Subscribe(2,feed.Id,"Discord",default))!;
+            Check(sub.CooldownHours==hours,"subscription reflects its feed's custom cooldown");
+            await store.ConnectDiscord(2,sub.Id,sub.Version,webhook,"guild","channel",default);
+            var outlet=new Outlet();
+            await db.ExecuteAsync("UPDATE event_feed_subscriptions SET next_run_at=clock_timestamp()-interval '1 second' WHERE id=@id",new{sub.Id});
+            Check(await store.PrepareNext(query,default) && await store.DispatchNext(outlet,default),$"{mode}/{hours}: first digest sends immediately");
+            await InsertEvent();
+            await db.ExecuteAsync("""
+                UPDATE event_feed_subscriptions SET next_run_at=clock_timestamp()-interval '1 second' WHERE id=@id;
+                UPDATE event_feed_deliveries SET completed_at=clock_timestamp()-(@elapsed * interval '1 hour') WHERE subscription_id=@id AND status='Sent';
+                """,new{sub.Id,elapsed=hours==0 ? 0 : hours-0.5});
+            Check(await store.PrepareNext(query,default),$"{mode}/{hours}: next digest prepared");
+            if(hours==0)
+            {
+                Check(await store.DispatchNext(outlet,default) && outlet.Digests.Count==2,$"{mode}: zero disables the extra delay");
+            }
+            else
+            {
+                var results=await Task.WhenAll(Enumerable.Range(0,4).Select(_=>store.DispatchNext(outlet,default)));
+                Check(results.All(sent=>!sent) && outlet.Digests.Count==1,$"{mode}/{hours}: concurrent dispatch respects configured hours");
+                Check(await db.ExecuteScalarAsync<bool>("""
+                    SELECT attempts=0 AND sending_at IS NULL AND payload IS NOT NULL AND destination_protected IS NOT NULL
+                        AND next_attempt_at=(SELECT max(completed_at)+make_interval(hours=>@hours)
+                            FROM event_feed_deliveries WHERE subscription_id=@id AND status='Sent')
+                    FROM event_feed_deliveries WHERE subscription_id=@id AND status='Pending'
+                    """,new{sub.Id,hours}),$"{mode}/{hours}: exact remaining delay preserves attempt and snapshot");
+                await db.ExecuteAsync("""
+                    UPDATE event_feed_deliveries SET completed_at=completed_at-interval '30 minutes' WHERE subscription_id=@id AND status='Sent';
+                    UPDATE event_feed_deliveries SET next_attempt_at=next_attempt_at-interval '30 minutes' WHERE subscription_id=@id AND status='Pending';
+                    """,new{sub.Id});
+                Check(await store.DispatchNext(outlet,default) && outlet.Digests.Count==2,$"{mode}/{hours}: digest sends once configured hours elapse");
+            }
+            if(mode=="Interval" && hours==8)
+            {
+                // A longer admin setting must apply to the very next deliverable, including after reconnect.
+                feed=(await store.Save(1,feed.Id,request with {ExpectedVersion=feed.Version,CooldownHours=12},default))!;
+                sub=(await store.GetSubscription(2,sub.Id,default))!;
+                await store.ConnectDiscord(2,sub.Id,sub.Version,webhook,"guild","channel",default);
+                await db.ExecuteAsync("""
+                    UPDATE event_feed_subscriptions SET next_run_at=clock_timestamp()-interval '1 second' WHERE id=@id;
+                    UPDATE event_feed_deliveries SET completed_at=clock_timestamp()-interval '9 hours' WHERE subscription_id=@id AND status='Sent';
+                    """,new{sub.Id});
+                Check(await store.PrepareNext(query,default) && !await store.DispatchNext(outlet,default),"raised cooldown uses existing send history after reconnect");
+                feed=(await store.Save(1,feed.Id,request with {ExpectedVersion=feed.Version,CooldownHours=1},default))!;
+                await db.ExecuteAsync("UPDATE event_feed_subscriptions SET next_run_at=clock_timestamp()-interval '1 second' WHERE id=@id",new{sub.Id});
+                Check(await store.PrepareNext(query,default) && await store.DispatchNext(outlet,default),"lowered cooldown applies to replacement digest after admin edit");
+            }
+            await store.Delete(1,feed.Id,default);
+        }
+        Console.WriteLine("PASS configurable cooldowns (0, 2, 8 hours) across all schedules, concurrent workers, edits and reconnect history");
     }
 
     private static void Check(bool ok, string message) { if (!ok) throw new Exception(message); }

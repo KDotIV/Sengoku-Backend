@@ -6,7 +6,7 @@ Admins manage the feed catalogue. Signed-in users browse enabled feeds and subsc
 
 ## Storage and authorization
 
-- `event_feeds`: creator (`user_id`), name, filters, supported providers, schedule, enabled flag, version, and creation time. No webhook or Discord destination fields.
+- `event_feeds`: creator (`user_id`), name, filters, supported providers, schedule, integer `cooldown_hours` (default 5), enabled flag, version, and creation time. No webhook or Discord destination fields.
 - `event_feed_subscriptions`: GUID, feed/user foreign keys, selected provider, encrypted destination, Discord server/channel IDs, enabled flag, next-run time, and version. Unique `(feed_id,user_id,provider)` makes repeated subscribe requests idempotent.
 - Delivery jobs, insert notifications, and OAuth states reference subscriptions. `event_feed_delivery_targets` joins shared definitions with subscriptions for the worker. Filters and schedule definitions have one authoritative copy.
 - `user_permissions.id` references `users.id`; `user_type=0` is Admin, matching the existing C# enum. Session authentication loads the role on each request. No username or user ID is hardcoded in authorization. Missing permissions never grant admin access.
@@ -51,11 +51,14 @@ Admin create example (use game IDs from options):
     "maxEvents": 5
   },
   "schedule": { "mode": "OnInsert" },
+  "cooldownHours": 5,
   "enabled": true
 }
 ```
 
 Other schedules are `{"mode":"Interval","intervalHours":6}` or `{"mode":"Daily","utcTime":"16:05"}` (UTC). OnInsert must omit time fields. Definition edits use the definition version, invalidate stale snapshots/OAuth states, and advance subscription versions; reconnecting a subscription does not change the definition version.
+
+`cooldownHours` is an optional integer from 0 to 168, independent of the schedule. Zero disables the extra cooldown; positive values set the minimum hours between confirmed digests for each subscription. The upper bound matches the seven-day delivery expiry window. Omitting it (or sending null) uses 5 on create and preserves the current value on update, so older clients do not reset an admin's setting. Feed definitions and subscription responses expose the effective `cooldownHours`. Only the existing admin create/update endpoints can change it; edits still require `expectedVersion` and CSRF.
 
 An existing webhook can be attached using:
 
@@ -76,7 +79,7 @@ For OAuth, subscribe first, then use the returned subscription `id` in `/subscri
 
 Interval and Daily send current matching parent editions on their existing UTC schedules. New or edited Interval schedules accept 1–168 hours. OnInsert sends a matching edition once per subscription. Each digest counts distinct parent editions toward `MaxEvents`. A failed or ambiguous send pauses only its subscription. Ambiguous sends keep their edition reservations across reconnects.
 
-Dispatcher spaces confirmed Discord digest sends at least five hours apart per subscription across all three cadences. The connection acknowledgement does not start the timer. A new subscription can receive its first digest immediately. If the last digest was sent four hours and 37 minutes ago, Dispatcher keeps the next digest pending for the remaining 23 minutes and sends it on an eligible worker poll. Reconnecting preserves that subscription’s delivery history. Other subscriptions, including those in the same Discord channel, can continue sending independently.
+Dispatcher reads the feed's current `cooldown_hours` before dispatching a new digest, across all three cadences. Existing feeds default to five hours between confirmed sends per subscription. The connection acknowledgement does not start the timer. A new subscription can receive its first digest immediately. With a five-hour cooldown and the last digest sent four hours and 37 minutes ago, Dispatcher keeps the next digest pending for the remaining 23 minutes and sends it on an eligible worker poll. Deferral does not consume an attempt or discard the snapshot; Discord retry delays still apply when the cooldown is zero. Reconnecting preserves that subscription's delivery history. Other subscriptions, including those in the same Discord channel, can continue sending independently. Definition edits retain their existing behavior of cancelling pending snapshots and advancing subscription versions; the next deliverable uses the updated cooldown and the existing confirmed-send history.
 
 ### Major and circuit calendar
 
@@ -111,6 +114,19 @@ Database inserts and updates to events, bracket links, players, leagues, legends
 
 ## Migration and rollout
 
+### Configurable cooldown upgrade for existing shared feeds
+
+Before deploying this version of Provider and Dispatcher, stop feed workers and pause definition writes. Run **only** the `BEGIN CONFIGURABLE COOLDOWN UPGRADE` section at the end of the existing private `database/migrations/20261020_shared_event_feeds.sql` against an already-shared database. Do not rerun the earlier one-time migration statements. With the target connection supplied through your existing private PostgreSQL configuration:
+
+```powershell
+$feedMigration = Get-Content -Raw database/migrations/20261020_shared_event_feeds.sql
+($feedMigration -split '-- BEGIN CONFIGURABLE COOLDOWN UPGRADE')[1] | psql -v ON_ERROR_STOP=1
+```
+
+This transactional section adds `event_feeds.cooldown_hours integer NOT NULL DEFAULT 5`, enforces 0 through 168, and appends the value to `event_feed_delivery_targets`. Existing rows receive 5; reapplying the section preserves configured values. No delivery history or destination is reset. The local baseline also includes the column. These SQL files remain private and ignored by Git: distribute the updated fixture bundle and refresh `PRIVATE_DATABASE_FIXTURES_B64` as described in [local testing](local-testing.md#private-database-fixtures).
+
+### Original shared-feed cutover
+
 The recovered schema-only snapshots in `database/schema/event-feed-*-before.sql` document the database inspected on 2026-10-20. They contain no account records or destination credentials. They are test fixtures/reference material, not a fresh-install migration for the entire Sengoku database.
 
 1. Stop API/intake workers and back up the database.
@@ -138,7 +154,7 @@ dotnet run --project tests/EventFeeds.Tests/EventFeeds.Tests.csproj --no-build
 dotnet run --project tests/EventFeeds.Tests/EventFeeds.Tests.csproj --no-build -- SengokuProvider.API/appsettings.json
 ```
 
-Coverage includes migration preservation, admin enforcement and revocation, catalogue visibility, subscription ownership/idempotency, encryption, delivery fan-out, failure isolation, OAuth state ownership/replay, insert fan-out, HTTP authorization/CSRF, and unsubscribe/delete behavior. No real Discord messages are sent.
+Coverage includes migration preservation, admin enforcement and revocation, catalogue visibility, subscription ownership/idempotency, encryption, delivery fan-out, failure isolation, OAuth state ownership/replay, insert fan-out, HTTP authorization/CSRF, unsubscribe/delete behavior, integer cooldown persistence/defaults, rejected non-admin and invalid edits, and 0/2/8-hour delivery across all schedules with concurrent workers. No real Discord messages are sent.
 
 ## Dispatcher ownership and cutover (2026-10-22)
 
