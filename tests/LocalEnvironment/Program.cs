@@ -37,6 +37,7 @@ await db.OpenAsync();
 if (!await db.ExecuteScalarAsync<bool>("SELECT to_regclass('public.user_sessions') IS NOT NULL"))
     await db.ExecuteAsync(await File.ReadAllTextAsync("database/schema/local-baseline.sql"), commandTimeout: 60);
 await db.ExecuteAsync(await File.ReadAllTextAsync("database/schema/local-seed.sql"), new { password = AccountPassword.Hash("LocalOnly-12345!") });
+await db.ExecuteAsync(await File.ReadAllTextAsync("database/migrations/003_bracket_runner_snapshots.sql"));
 await db.ExecuteAsync("""
     INSERT INTO games(id,game_name) VALUES(33945,'Guilty Gear Strive'),(48548,'Granblue Fantasy Versus Rising'),(43868,'Street Fighter 6')
     ON CONFLICT DO NOTHING;
@@ -225,6 +226,45 @@ try
     await WaitFor(async () => (await client.GetAsync("/health/ready")).IsSuccessStatusCode, "Keys or worker readiness did not survive restart");
     (await client.GetAsync("/api/user/Session")).EnsureSuccessStatusCode();
     Check(external.Digests.Count == 1, "Restart duplicated a previously delivered edition");
+    // BracketRunner: analyst identity, public reads, cooldown, and the real automatic worker.
+    using (var publicClient=new HttpClient(new HttpClientHandler {
+        ServerCertificateCustomValidationCallback=(_,presented,_,_)=>presented?.Thumbprint==certificate.Thumbprint
+    }) {BaseAddress=client.BaseAddress})
+    {
+        var body=new {eventSlug="tournament/local-anime/event/strive",startggPlayerId=900502,forceRefresh=false};
+        Check((await publicClient.PostAsJsonAsync("/api/players/BracketRunner/Snapshots",body)).StatusCode==HttpStatusCode.Unauthorized,
+            "anonymous snapshot generation accepted");
+        client.DefaultRequestHeaders.Remove("X-CSRF-TOKEN");
+        Check((await client.PostAsJsonAsync("/api/players/BracketRunner/Snapshots",body)).StatusCode==HttpStatusCode.BadRequest,
+            "snapshot generation accepted without CSRF");
+        await Csrf();
+        using var events=await client.PostAsJsonAsync("/api/players/BracketRunner/Lookup",new {tournamentSlug="tournament/local-anime"});
+        events.EnsureSuccessStatusCode();
+        using var eventChoices=JsonDocument.Parse(await events.Content.ReadAsStringAsync());
+        Check(eventChoices.RootElement.GetProperty("events").GetArrayLength()==2,"multi-event tournament was not returned for explicit selection");
+        using var choices=await client.PostAsJsonAsync("/api/players/BracketRunner/Lookup",new {tournamentSlug=body.eventSlug,playerName="Mirror"});
+        choices.EnsureSuccessStatusCode();
+        using var playerChoices=JsonDocument.Parse(await choices.Content.ReadAsStringAsync());
+        Check(playerChoices.RootElement.GetProperty("players").GetArrayLength()==2,"duplicate gamerTags were silently merged");
+        using var snapshotResponse=await client.PostAsJsonAsync("/api/players/BracketRunner/Snapshots",body);
+        snapshotResponse.EnsureSuccessStatusCode();
+        using var initial=JsonDocument.Parse(await snapshotResponse.Content.ReadAsStringAsync());
+        var watch=initial.RootElement.GetProperty("watchId").GetGuid();
+        Check(initial.RootElement.GetProperty("snapshot").GetProperty("players").GetArrayLength()==2,"snapshot omitted player cards");
+        using var cooldown=await client.PostAsJsonAsync("/api/players/BracketRunner/Snapshots",new {body.eventSlug,body.startggPlayerId,forceRefresh=true});
+        Check(cooldown.StatusCode==HttpStatusCode.TooManyRequests && cooldown.Headers.RetryAfter!=null,"manual cooldown not enforced");
+        using var shared=await publicClient.GetAsync($"/api/players/BracketRunner/Snapshots/{watch}");shared.EnsureSuccessStatusCode();
+        external.BracketPhase=1;
+        await db.ExecuteAsync("UPDATE bracket_runner_watches SET next_check_at=now()-interval '1 second' WHERE id=@watch",new {watch});
+        await WaitFor(async ()=>await db.ExecuteScalarAsync<string>("SELECT payload->>'State' FROM bracket_runner_snapshots s JOIN bracket_runner_watches w ON w.current_snapshot_id=s.id WHERE w.id=@watch",new {watch})=="AwaitingNextRound",
+            "automatic worker did not recognize finished player in unfinished pool");
+        external.BracketPhase=2;
+        await db.ExecuteAsync("UPDATE bracket_runner_watches SET next_check_at=now()-interval '1 second' WHERE id=@watch",new {watch});
+        await WaitFor(async ()=>await db.ExecuteScalarAsync<int>("SELECT phase_group_id FROM bracket_runner_snapshots s JOIN bracket_runner_watches w ON w.current_snapshot_id=s.id WHERE w.id=@watch",new {watch})==900011,
+            "automatic worker did not follow confirmed next pool assignment");
+        Check(external.BracketHistoryQueries==2,"automatic refresh bypassed shared history cache");
+        Console.WriteLine("PASS BracketRunner HTTPS analyst generation, event/player ambiguity, auth/CSRF, anonymous reads, cooldown and automatic pool advancement with cached cards");
+    }
     await Csrf();
     (await client.DeleteAsync($"/api/event-feeds/{feedId}")).EnsureSuccessStatusCode();
     (await client.PostAsync("/api/user/Logout", null)).EnsureSuccessStatusCode();

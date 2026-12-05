@@ -10,6 +10,8 @@ public sealed class ExternalServices
     public ConcurrentQueue<JsonElement> Digests { get; } = new();
     public int Acknowledgements;
     public int GraphQlCalls;
+    public int BracketPhase;
+    public int BracketHistoryQueries;
     public DateTimeOffset BracketStart { get; } = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.AddDays(3).AddHours(1).ToUnixTimeSeconds());
     public HttpMessageHandler Handler() => new Transport(this);
 
@@ -44,7 +46,53 @@ public sealed class ExternalServices
                 Interlocked.Increment(ref state.GraphQlCalls);
                 var now = DateTimeOffset.UtcNow;
                 var query = await request.Content!.ReadAsStringAsync(ct);
-                if (query.Contains("UserQuery", StringComparison.Ordinal))
+                if (query.Contains("BracketEvents", StringComparison.Ordinal))
+                    payload=new {data=new {tournament=new {id=900001,events=new[] {
+                        new {id=900002,slug="tournament/local-anime/event/strive",name="Strive",type=1,teamRosterSize=(object?)null,videogame=new {name="Strive"}},
+                        new {id=900003,slug="tournament/local-anime/event/granblue",name="Granblue",type=1,teamRosterSize=(object?)null,videogame=new {name="Granblue"}}}}}};
+                else if (query.Contains("BracketEntrants",StringComparison.Ordinal))
+                    payload=new {data=new {@event=new {id=900002,type=1,teamRosterSize=(object?)null,entrants=new {
+                        pageInfo=new {total=2,totalPages=1,page=1},nodes=new[] {
+                            new {id=100,participants=new[] {new {player=new {id=900502,gamerTag="Mirror"}}}},
+                            new {id=200,participants=new[] {new {player=new {id=900503,gamerTag="Mirror"}}}}}}}}};
+                else if (query.Contains("BracketIdentity",StringComparison.Ordinal))
+                    payload=new {data=new {player=new {id=900502,user=new {id=900501}},@event=new {
+                        id=900002,slug="tournament/local-anime/event/strive",name="Local Strive",state="ACTIVE",type=1,
+                        startAt=now.AddHours(-1).ToUnixTimeSeconds(),teamRosterSize=(object?)null}}};
+                else if (query.Contains("BracketAssignment",StringComparison.Ordinal))
+                {
+                    object Seed(int id,int order) => new {id,phase=new {id=order,name="Round "+order,phaseOrder=order,state="ACTIVE"},
+                        phaseGroup=new {id,displayIdentifier="Pool "+order,bracketType="SINGLE_ELIMINATION",state=2,
+                            startAt=now.AddHours(-1).ToUnixTimeSeconds(),firstRoundTime=(long?)null,wave=(object?)null,
+                            phase=new {id=order,name="Round "+order,phaseOrder=order,state="ACTIVE"},progressionsOut=Array.Empty<object>()}};
+                    payload=new {data=new {@event=new {userEntrant=new {id=100,name="Mirror",isDisqualified=false,
+                        standing=new {placement=(int?)null,isFinal=false},participants=new[] {new {player=new {id=900502,gamerTag="Mirror"}}},
+                        seeds=state.BracketPhase==2 ? new[] {Seed(900010,1),Seed(900011,2)} : new[] {Seed(900010,1)}}}}};
+                }
+                else if (query.Contains("PhaseGroupSets",StringComparison.Ordinal))
+                {
+                    using var body=JsonDocument.Parse(query);
+                    int group=body.RootElement.GetProperty("variables").GetProperty("phaseGroupId").GetInt32();
+                    bool done=group==900010 && state.BracketPhase>0;
+                    payload=new {data=new {phaseGroup=new {id=group,displayIdentifier="Pool",bracketType="SINGLE_ELIMINATION",
+                        sets=new {pageInfo=new {total=1,totalPages=1,page=1,perPage=50},nodes=new[] {
+                            new {id="live-set",identifier="A",round=1,fullRoundText="Final",state=done?3:1,winnerId=done?(int?)100:null,
+                                slots=new[] {
+                                    new {id="a",entrant=new {id=100,name="Mirror",participants=new[] {new {player=new {id=900502,gamerTag="Mirror"}}}}},
+                                    new {id="b",entrant=new {id=200,name="Mirror",participants=new[] {new {player=new {id=900503,gamerTag="Mirror"}}}}}}}}}}}};
+                }
+                else if (query.Contains("BracketPlayerProfile",StringComparison.Ordinal))
+                {
+                    using var body=JsonDocument.Parse(query);
+                    int player=body.RootElement.GetProperty("variables").GetProperty("playerId").GetInt32();
+                    payload=new {data=new {player=new {id=player,gamerTag="Mirror",user=new {id=player+1000,images=Array.Empty<object>()}}}};
+                }
+                else if (query.Contains("BracketPlayerHistory",StringComparison.Ordinal))
+                {
+                    Interlocked.Increment(ref state.BracketHistoryQueries);
+                    payload=new {data=new {user=new {events=new {pageInfo=new {total=0,totalPages=0,page=1},nodes=Array.Empty<object>()}}}};
+                }
+                else if (query.Contains("UserQuery", StringComparison.Ordinal))
                     payload = new { data = new { user = new { id = 900501, name = "Local Newcomer", slug = "user/local-newcomer", player = new { id = 900502, gamerTag = "Local Newcomer" } } } };
                 else if (query.Contains("EventEntrants", StringComparison.Ordinal))
                     payload = new { data = new { @event = new { id = 900002, name = "Local Strive", numEntrants = 0,

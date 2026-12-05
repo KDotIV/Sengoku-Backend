@@ -34,7 +34,7 @@ The harness starts the actual Provider and Dispatcher bootstraps. PostgreSQL, SQ
 
 Only external transports are replaced: start.gg supplies a synthetic future tournament, Discord captures acknowledgements/digests, and Service Bus uses an in-process SDK double. Unexpected external HTTP destinations are rejected. This does not test AMQP, broker locks, Azure permissions, live OAuth or real Discord transport; QA readiness probes the actual broker. The Docker option containers PostgreSQL; the .NET hosts run locally.
 
-The fixture provides tournament `900001`, bracket `900002` and game `1`. The Local Postman environment supplies these IDs. Optional league/bracket examples need additional fixture data. The local upstream stub is tailored to tournament intake, not a complete start.gg emulator.
+The fixture provides tournament `900001`, game event `900002` and game `1`. The Local Postman environment supplies these IDs. BracketRunner's HTTP checks also provide synthetic players `900502`/`900503` and successive pools `900010`/`900011`. The local upstream stub covers those cases and tournament intake; it is not a complete Start.gg emulator.
 
 ## Run verification and exit
 
@@ -48,6 +48,8 @@ This builds the solution, runs six regression harnesses with isolated database s
 For an already running **disposable** local database, supply `-DatabaseSettings <private.json>` containing `ConnectionStrings:AlexandriaConnectionString`. Host must be loopback and database name must begin with `sengoku_local`. This adds synthetic seed records; use a dedicated test database. The runner does not stop a server it did not start. `-NoBuild` uses the previously built configuration.
 
 The .NET 10 configuration checks use the JSON provider to cover missing, null, empty and malformed values. They verify bearer selection/rotation, CORS restrictions, secure cookie defaults, worker enablement and integration prerequisites without contacting external services. Email checks reject consecutive dots before database access; PostgreSQL/HTTP checks also verify rejection leaves no user/player/session side effects, valid dotted/plus-tag addresses still register, and legacy addresses retain login access.
+
+BracketRunner checks cover incomplete downloads, correct current paths after a loss, full remaining round-robin matches, confirmed feeder results, unassigned seeds, and six-month player-card rankings with DQ exclusion. The real PostgreSQL tests exercise competing refresh claims, shared cooldowns, expired leases, stale writers, cache contention and pooled connection reuse. HTTP integration covers analyst generation, auth/CSRF, ambiguous player/event choices, public sharing and automatic advancement to a confirmed next pool. The private fixture bundle must include `migrations/003_bracket_runner_snapshots.sql`. See [the frontend handoff](registration-bracket-runner-integration.md) for API contracts.
 
 ## Private database fixtures
 

@@ -20,6 +20,76 @@ using SengokuDispatcher.Library.Models.Messaging;
 
 var tests = new (string Name, Func<Task> Run)[]
 {
+    ("snapshot configuration has bounded defaults and rejects malformed values", () =>
+    {
+        var defaults=BracketRunnerOptions.Read(new ConfigurationBuilder().Build());
+        Check(defaults.ActiveMinutes==5 && defaults.PrestartMinutes==15 && defaults.ManualSeconds==60 && defaults.HistoryHours==6,"accepted configurable defaults");
+        foreach (var invalid in new[] {"0","-1","bad","","61"})
+        {
+            var config=new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?> {["BracketRunner:ActiveMinutes"]=invalid}).Build();
+            try {BracketRunnerOptions.Read(config);throw new Exception("Expected invalid configuration rejection");} catch(InvalidOperationException) {}
+        }
+        return Task.CompletedTask;
+    }),
+    ("loss selects the unfinished losers path instead of replaying winners", async () =>
+    {
+        var f = new Fixture();
+        var lost = Fixture.Set("s1", 1, Fixture.Slot("a", 100, 10), Fixture.Slot("b", 200, 20));
+        lost.State = 3; lost.WinnerId = 200;
+        f.Bracket.PhaseGroup!.BracketType = "DOUBLE_ELIMINATION";
+        f.Bracket.PhaseGroup.Sets.Nodes = [lost,
+            Fixture.Set("w2", 2, new Slot { Id="c", PrereqType="set", PrereqId="s1", PrereqPlacement=1 }, Fixture.Slot("d",300,30)),
+            Fixture.Set("l1", -1, Fixture.Slot("e",100,10), Fixture.Slot("f",400,40))];
+        await f.Start();
+        Check(f.Store.Checkpoint!.ExpectedOpponents.Select(x => x.PlayerLink).SequenceEqual([40]), "only the actual remaining path is selected");
+        Check(f.Store.Checkpoint.ExpectedOpponents[0].PathSetId == "l1", "losers set identity retained");
+    }),
+    ("round robin includes every remaining scheduled match", async () =>
+    {
+        var f = new Fixture(); f.Bracket.PhaseGroup!.BracketType = "ROUND_ROBIN";
+        var done = Fixture.Set("rr0", 1, Fixture.Slot("a",100,10), Fixture.Slot("b",400,40));
+        done.State = 3; done.WinnerId = 100;
+        f.Bracket.PhaseGroup.Sets.Nodes = [done,
+            Fixture.Set("rr1",2,Fixture.Slot("c",100,10),Fixture.Slot("d",200,20)),
+            Fixture.Set("rr2",3,Fixture.Slot("e",300,30),Fixture.Slot("f",100,10))];
+        await f.Start();
+        Check(f.Store.Checkpoint!.ExpectedOpponents.Select(x => x.PlayerLink).SequenceEqual([20,30]), "completed matches excluded; both remaining opponents retained");
+    }),
+    ("confirmed winner reaches an unpopulated next slot within the same pool", async () =>
+    {
+        var f=new Fixture(); var done=f.Bracket.PhaseGroup!.Sets.Nodes![0];done.State=3;done.WinnerId=100;
+        await f.Start();
+        Check(f.Store.Checkpoint!.ExpectedOpponents.Select(x=>x.PlayerLink).SequenceEqual([30]),"confirmed feeder result selects the next path without replaying old opponents");
+    }),
+    ("an unassigned seed is not silently treated as a bye", async () =>
+    {
+        var f=new Fixture(); f.Bracket.PhaseGroup!.Sets.Nodes![0].Slots![1]=new Slot {Id="waiting",PrereqType="seed",PrereqId="123",Seed=new() {Id=123,IsBye=false}};
+        try {await f.Start();throw new Exception("Expected incomplete seeding rejection");} catch(IncompleteBracketException) {}
+        Check(f.Saves==0,"unpublished opponent must not produce a completed partial snapshot");
+    }),
+    ("completed feeder narrows candidates to its confirmed winner", async () =>
+    {
+        var f = new Fixture();
+        var feeder = Fixture.Set("other",1,Fixture.Slot("e",300,30),Fixture.Slot("f",400,40));
+        feeder.State=3; feeder.WinnerId=400;
+        f.Bracket.PhaseGroup!.Sets.Nodes![1].Slots![1] = new Slot { Id="d",PrereqType="set",PrereqId="other",PrereqPlacement=1 };
+        f.Bracket.PhaseGroup.Sets.Nodes.Add(feeder);
+        await f.Start();
+        Check(f.Store.Checkpoint!.ExpectedOpponents.Select(x => x.PlayerLink).SequenceEqual([20,40]), "eliminated feeder opponent must not be shown");
+    }),
+    ("finished run does not recreate completed matches", async () =>
+    {
+        var f = new Fixture(); var done = Fixture.Set("s1",1,Fixture.Slot("a",100,10),Fixture.Slot("b",200,20));
+        done.State=3; done.WinnerId=200; f.Bracket.PhaseGroup!.Sets.Nodes=[done];
+        await f.Start();
+        Check(f.Store.Checkpoint!.ExpectedOpponents.Count == 0, "finished run has no future matches in this group");
+    }),
+    ("unsupported format fails without saving misleading opponents", async () =>
+    {
+        var f = new Fixture(); f.Bracket.PhaseGroup!.BracketType="SWISS";
+        try { await f.Start(); throw new Exception("Expected rejection"); } catch (ArgumentException) { }
+        Check(f.Saves == 0 && f.Store.Checkpoint == null, "unsupported graph is not saved");
+    }),
     ("stored snapshot resumes all four opponents without refetching bracket", async () =>
     {
         var checkpoint = Fixture.StoredCheckpoint();
@@ -185,6 +255,14 @@ var tests = new (string Name, Func<Task> Run)[]
     {
         var f = new Fixture(); Check(await f.Operations.ResumeBracketProcessing(Guid.NewGuid()) == null, "late duplicate ignored");
     }),
+    ("application service enforces operation ownership before reads and retries", async () =>
+    {
+        var f=new Fixture();var result=await f.Start();var id=result.OperationId!.Value;
+        Check(await f.Operations.GetBracketProcessingStatus(id,999)==null,"foreign operation hidden by service");
+        f.Store.Checkpoint!.Result.Status="Failed";
+        Check(await f.Operations.RetryBracketProcessing(id,999)==null && f.Store.Checkpoint.Result.Status=="Failed","foreign retry cannot mutate checkpoint");
+        Check(await f.Operations.GetBracketProcessingStatus(id,1)!=null,"owner still has access");
+    }),
     ("outbox error does not retain half-created checkpoint", async () =>
     {
         var f = new Fixture(); f.Store.FailEnqueue = true;
@@ -224,7 +302,7 @@ sealed class Fixture
     public bool HasStandings = true;
     public bool HasOwnLegend = true;
     public PlayerData Player = new() { Id = 1, PlayerLinkID = 10, PlayerName = "Player", UserLink = 1, LastUpdate = DateTime.UtcNow };
-    public PhaseGroupGraphQL Bracket = new() { PhaseGroup = new() { Id = 7, DisplayIdentifier = "Pool A", Sets = new() { Nodes =
+    public PhaseGroupGraphQL Bracket = new() { PhaseGroup = new() { Id = 7, DisplayIdentifier = "Pool A", BracketType="SINGLE_ELIMINATION", Sets = new() { Nodes =
         [Set("s1", 1, Slot("a", 100, 10), Slot("b", 200, 20)),
          Set("s2", 2, new Slot { Id = "c", PrereqType = "set", PrereqId = "s1", PrereqPlacement = 1 }, Slot("d", 300, 30))] } } };
     public PlayerOperations Operations { get; }
@@ -256,7 +334,11 @@ sealed class Fixture
         Operations = new("", config, Stub.For<ICommonDatabaseService>((_, _) => "Test event"), players, legends, events,
             Stub.For<IAzureBusApiService>((_, _) => throw new Exception("Direct bus send bypassed outbox")), intake, Store);
     }
-    Task<PhaseGroupGraphQL> BracketQuery() { BracketQueries++; return Task.FromResult(Bracket); }
+    Task<PhaseGroupGraphQL> BracketQuery()
+    {
+        if(Store.InsideTransaction) throw new Exception("Upstream bracket download held a database transaction");
+        BracketQueries++; return Task.FromResult(Bracket);
+    }
     public Task<PlayerOnboardResult> Start() => Operations.OnboardBracketPathByBracketSlug("https://start.gg/tournament/test/event/test/brackets/6/7", 1);
     static TournamentData Tournament() => new() { Id = 5, EventId = 4, UrlSlug = "test", LastUpdated = DateTime.UtcNow };
     public static LegendData Legend(int link, int player) => new() { Id = player + 100, PlayerLinkId = link, PlayerId = player };
@@ -277,17 +359,21 @@ sealed class MemoryStore : IBracketCheckpointStore
 {
     public BracketProcessingCheckpoint? Checkpoint;
     public bool FailEnqueue;
+    public bool InsideTransaction;
     public List<(object Message, DateTime AvailableAt)> Messages = [];
     public Task<BracketProcessingCheckpoint?> GetAsync(Guid id) => Task.FromResult(Checkpoint?.OperationId == id ? Copy(Checkpoint) : null);
+    public Task<BracketProcessingCheckpoint?> FindAsync(string key) => Task.FromResult(Checkpoint?.RequestKey == key ? Copy(Checkpoint) : null);
     public async Task<BracketProcessingCheckpoint> ExecuteAsync(string key, Func<BracketProcessingCheckpoint?, NpgsqlConnection, NpgsqlTransaction, Task<BracketProcessingCheckpoint>> action)
     {
         var count = Messages.Count;
         try
         {
+            InsideTransaction=true;
             var result = await action(Checkpoint == null ? null : Copy(Checkpoint), null!, null!);
             result.Result.OperationId = result.OperationId; Checkpoint = Copy(result); return result;
         }
         catch { Messages.RemoveRange(count, Messages.Count - count); throw; }
+        finally { InsideTransaction=false; }
     }
     public Task EnqueueAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid id, string queue, object message, DateTime availableAt)
     { if (FailEnqueue) throw new InvalidOperationException("Simulated outbox failure"); Messages.Add((message, availableAt)); return Task.CompletedTask; }

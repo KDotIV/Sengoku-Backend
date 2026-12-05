@@ -21,4 +21,69 @@
         public int? PathStep { get; init; }
         public string PathSetId { get; init; } = string.Empty;
     }
+
+    public sealed class BracketLookupRequest
+    {
+        public string TournamentSlug { get; set; } = "";
+        public string? PlayerName { get; set; }
+        public int? StartggPlayerId { get; set; }
+    }
+    public sealed record BracketEventChoice(int EventId, string EventSlug, string Name, string? Game);
+    public sealed record BracketPlayerChoice(int StartggPlayerId, int EntrantId, string GamerTag);
+    public sealed class BracketLookupResult
+    {
+        public List<BracketEventChoice> Events { get; set; } = [];
+        public List<BracketPlayerChoice> Players { get; set; } = [];
+    }
+    public sealed class BracketSnapshotRequest
+    {
+        public string EventSlug { get; set; } = "";
+        public int StartggPlayerId { get; set; }
+        public bool ForceRefresh { get; set; }
+    }
+    public sealed class BracketSnapshot
+    {
+        public Guid SnapshotId { get; set; } = Guid.NewGuid();
+        public Guid WatchId { get; set; }
+        public int EventId { get; set; }
+        public string EventSlug { get; set; } = "";
+        public string EventName { get; set; } = "";
+        public int StartggPlayerId { get; set; }
+        public int EntrantId { get; set; }
+        public int? PhaseId { get; set; }
+        public int? PhaseGroupId { get; set; }
+        public string? PhaseName { get; set; }
+        public string? PoolName { get; set; }
+        public string? BracketType { get; set; }
+        public DateTimeOffset? StartTime { get; set; }
+        public DateTimeOffset CapturedAt { get; set; }
+        public string State { get; set; } = "AwaitingAssignment";
+        public List<ExpectedOpponent> Path { get; set; } = [];
+        public List<BracketPlayerCard> Players { get; set; } = [];
+    }
+    public sealed class BracketPlayerCard
+    {
+        public int StartggPlayerId { get; set; }
+        public string GamerTag { get; set; } = "";
+        public string? ProfileImageUrl { get; set; }
+        public DateTimeOffset AsOf { get; set; }
+        public DateTimeOffset WindowStart { get; set; }
+        public string HistoryStatus { get; set; } = "Complete";
+        public List<BracketGameActivity> TopGames { get; set; } = [];
+        public List<BracketPlacement> BestPlacements { get; set; } = [];
+    }
+    public sealed record BracketGameActivity(int GameId, string Name, int EnteredEvents);
+    public sealed record BracketPlacement(int TournamentId, string TournamentName, int EventId, string EventSlug,
+        string EventName, int GameId, string GameName, int Placement, int Entrants, DateTimeOffset StartTime);
+    public sealed class BracketWatchResult
+    {
+        public Guid WatchId { get; set; }
+        public string Outcome { get; set; } = "Cached";
+        public DateTimeOffset? LastCheckedAt { get; set; }
+        public DateTimeOffset? NextCheckAt { get; set; }
+        public DateTimeOffset? RefreshAllowedAt { get; set; }
+        public string? LastError { get; set; }
+        public BracketSnapshot? Snapshot { get; set; }
+        public List<BracketSnapshot> Rounds { get; set; } = [];
+    }
 }

@@ -5,6 +5,7 @@ $files = @(
  'schema/local-baseline.sql','schema/local-seed.sql','schema/event-feed-calendar-current.sql',
  'schema/event-feed-tables-before.sql','schema/event-feed-functions-before.sql',
  'migrations/001_bracket_processing.sql','migrations/002_bracket_matchup_keys.sql',
+ 'migrations/003_bracket_runner_snapshots.sql',
  'migrations/20261006_user_startgg_profile.sql','migrations/20261009_user_authentication.sql',
  'migrations/20261010_registration_bracket_e2e.sql','migrations/20261020_shared_event_feeds.sql'
 )

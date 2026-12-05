@@ -1,6 +1,82 @@
 # Registration and bracket runner: backend completion and frontend handoff
 
-Updated 2026-10-09. This supersedes the backend-gap observations in the frontend's original `registration-bracket-runner-integration.md`. All URLs below include `/api`. Frontend application code was not changed.
+Updated 2026-12-05. All URLs below include `/api`. The current-round contract below supersedes the legacy bracket import instructions for the new BracketRunner UI. The account and legacy import material remains for compatibility; do not rebuild account flows already present in the frontend. Frontend application code was not changed in this backend work.
+
+## Current-round snapshots: frontend implementation handoff
+
+Use the same experience for a player and an analyst/commentator. Generation and refresh require a signed-in Sengoku account and CSRF; they do not require ownership of the selected Start.gg player or a verified OAuth link. Local account/player IDs are never used as Start.gg player IDs. Reading an existing snapshot is public.
+
+| Action | API | Authentication |
+| --- | --- | --- |
+| Select a game event | `POST /api/players/BracketRunner/Lookup` with `{ "tournamentSlug": "tournament/example" }` | Session + CSRF |
+| Find a player in that event | Same route with `{ "tournamentSlug": "tournament/example/event/singles", "playerName": "Example" }`; `startggPlayerId` can replace the name | Session + CSRF |
+| Generate or retrieve | `POST /api/players/BracketRunner/Snapshots` with `{ "eventSlug": "tournament/example/event/singles", "startggPlayerId": 123, "forceRefresh": false }` | Session + CSRF |
+| Force a new current-round snapshot | Same route/body with `forceRefresh: true` | Session + CSRF |
+| Read and poll | `GET /api/players/BracketRunner/Snapshots/{watchId}` | Public; never triggers upstream calls |
+
+Lookup returns `{ events: [], players: [] }`. Event choices contain `eventId`, `eventSlug`, `name`, `game`. Player choices contain `startggPlayerId`, `entrantId`, `gamerTag`. Require the user to select a game event when multiple singles events exist. GamerTags are not unique: preserve all returned matches and use the selected Start.gg ID. Name matching is exact and case-insensitive against current gamerTags; supplying an ID avoids name ambiguity. Empty matches are an empty state. Full Start.gg URLs and parent tournament slugs are accepted by lookup; snapshot creation requires a game event slug/URL.
+
+Generation returns a `BracketWatchResult`:
+
+```ts
+interface BracketWatchResult {
+  watchId: string; // stable share URL identity for one event + Start.gg player
+  outcome: 'Cached' | 'Refreshing' | 'Cooldown';
+  lastCheckedAt: string | null;
+  nextCheckAt: string | null;
+  refreshAllowedAt: string | null;
+  lastError: string | null;
+  snapshot: BracketSnapshot | null;
+  rounds: BracketSnapshot[]; // latest successful capture per visited pool
+}
+interface BracketSnapshot {
+  snapshotId: string; watchId: string;
+  eventId: number; eventSlug: string; eventName: string;
+  startggPlayerId: number; entrantId: number;
+  phaseId: number | null; phaseGroupId: number | null;
+  phaseName: string | null; poolName: string | null;
+  bracketType: string | null;
+  startTime: string | null; capturedAt: string;
+  state: 'AwaitingAssignment' | 'AwaitingSeeding' | 'Scheduled' | 'Active'
+       | 'AwaitingNextRound' | 'Completed' | 'Eliminated' | 'Disqualified';
+  path: Array<{
+    entrantId: number; playerLink: number; gamerTag: string;
+    pathStep: number | null; pathSetId: string;
+    pathSetIdentifier: string; sourceSetIdentifier: string;
+  }>;
+  players: BracketPlayerCard[]; // selected player plus every distinct path opponent
+}
+interface BracketPlayerCard {
+  startggPlayerId: number; gamerTag: string; profileImageUrl: string | null;
+  asOf: string; windowStart: string;
+  historyStatus: 'Complete' | 'Unavailable';
+  topGames: Array<{ gameId: number; name: string; enteredEvents: number }>;
+  bestPlacements: Array<{
+    tournamentId: number; tournamentName: string;
+    eventId: number; eventSlug: string; eventName: string;
+    gameId: number; gameName: string;
+    placement: number; entrants: number; startTime: string;
+  }>;
+}
+```
+
+Use `watchId` for sharing/polling, `phaseGroupId` for pool grouping, and `snapshotId`/`capturedAt` to notice a refreshed capture. Bind a path entry to its card through `playerLink === startggPlayerId`. Entries with the same `pathStep` are alternative candidates, not sequential confirmed opponents. The same player can appear at multiple steps; reuse their card data. Round robin includes each remaining scheduled match. Single/double elimination and singles round robin are supported; other formats and team entrants are explicitly rejected.
+
+Display `phaseName` + `poolName` prominently. A tournament round means this pool/phase group, not an individual set and not the entire tournament. In double elimination, show the current win-through path; after a confirmed loss, the next refresh selects the losers path. Do not draw both hypothetical branches. `AwaitingNextRound` means the player has finished this pool but no next assignment is confirmed; do not draw a speculative next pool. The worker keeps checking and switches only when the entrant's published seeds confirm the next group. `AwaitingSeeding` covers an assigned pool without published player sets; an unresolved opponent seed retains the last good snapshot and retries. Completed/eliminated/disqualified runs stop automatic checks. Empty paths are valid in waiting and finished states.
+
+Present a “Snapshot captured …” timestamp separately from the bracket start time. Automatic checks default to five minutes while active and 15 minutes before the scheduled start. `nextCheckAt` is the earliest due time, not a guaranteed delivery deadline. Manual refresh defaults to a one-minute shared cooldown for that event/player, including requests from other signed-in viewers. Refresh fetches current assignment and sets; player history has a separate six-hour cache, so retain its `asOf` label.
+
+HTTP 202 means another refresh owns the watch: retain the last snapshot and poll the public GET without overlapping requests. HTTP 429 from the shared refresh cooldown includes `Retry-After`, `refreshAllowedAt`, and the current result; a general request rate limit can also return 429 without that body. HTTP 503 on an initial failed capture can include a watch ID and `lastError`; retain it for polling/retry. A later failed refresh returns the previous good snapshot with `lastError`: show a stale-data message without clearing cards. HTTP 401 requires sign-in; CSRF failures are 400. Stop polling on navigation; a 404 read means the watch is unavailable. Do not automatically repeat a force POST after an ambiguous network failure—read the watch first.
+
+For the supplied visual reference, each vertical player card needs only the public profile image, gamerTag, up to three games and up to five placement rows. Use a neutral avatar when the image is missing or fails to load. Keep names/tournament labels readable and provide ordinary text links to Start.gg events. No HP/MP, level, weapon stats, or inferred skill score is supplied. Use responsive layouts and accessible text labels for placement and field size.
+
+Top games count entered singles events in the preceding six calendar months (UTC), not playtime or sets. DQs are excluded from both games and placements. Placements require a final positive standing, rank by lowest placement, then largest field, then newest event, and use each parent tournament once across games. Future and older events are excluded. Return fewer than three/five when appropriate; do not pad with repeated tournaments. A missing public Start.gg user has `historyStatus: Unavailable`; distinguish this from a public profile with no qualifying results.
+
+Frontend acceptance checks: duplicate gamerTag choices; multiple game events; missing avatar/private profile; fewer than five results; alternative opponents in one step; player finishes before pool completes; delayed next assignment; manual cooldown; a failed refresh retaining the old snapshot; anonymous sharing; expired session/CSRF; and recovery after navigating away during a refresh.
+
+## Backend deployment prerequisite
+
+Apply the private, repeatable `database/migrations/003_bracket_runner_snapshots.sql` before deploying Provider and Dispatcher together. Regenerate/import the private fixture bundle for CI. The migration adds isolated watch/snapshot/card-cache tables and functions; it does not replace legacy bracket paths or Azure key storage. No new Service Bus queue is needed. `BracketSnapshotWorker` performs automatic checks independently of outbox publishing. Readiness now checks this worker and the snapshot SQL functions. See [bracket-processing.md](bracket-processing.md) for configuration, concurrency and validation details.
 
 ## Comparison with the original gap report
 

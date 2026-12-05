@@ -8,6 +8,34 @@ using Sengoku.Observability;
 
 namespace SengokuDispatcher.Library.Handlers;
 
+// Kept separate from outbox publishing so slow upstream history downloads never delay queue delivery.
+public sealed class BracketSnapshotWorker(IBracketRunnerService brackets,
+    SengokuDispatcher.Library.Services.Diagnostics.WorkerActivity activity,
+    ILogger<BracketSnapshotWorker> logger, OperationLogger operations) : BackgroundService
+{
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            using var operation=operations.Begin("BracketRunner.RefreshDue");
+            try
+            {
+                await brackets.RefreshNext(stoppingToken);
+                activity.Success("bracket-snapshots");
+                operation.Complete();
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { operation.Cancel(); break; }
+            catch (Exception ex)
+            {
+                activity.Failure("bracket-snapshots"); operation.Fail(ex);
+                logger.LogError(ex,"Automatic bracket snapshot check failed");
+            }
+            try { await Task.Delay(TimeSpan.FromSeconds(5),stoppingToken); }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
+        }
+    }
+}
+
 /// <summary>Publishes committed workflow commands. A crash after send may replay a
 /// message; consumers must remain idempotent even if broker deduplication is enabled.</summary>
 public sealed class BracketOutboxWorker(IConfiguration configuration, ServiceBusClient bus,

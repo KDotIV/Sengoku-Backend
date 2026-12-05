@@ -20,6 +20,130 @@ using System.Text;
 
 namespace SengokuDispatcher.Library.Workflows.Players
 {
+    public sealed class BracketRunnerService(IPlayerQueryService query, IBracketRunnerStore store,
+        BracketRunnerOptions options, Microsoft.Extensions.Logging.ILogger<BracketRunnerService> logger) : IBracketRunnerService
+    {
+        public async Task<BracketLookupResult> Lookup(BracketLookupRequest request, CancellationToken ct)
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(options.TimeoutSeconds));
+            return await query.LookupBracketPlayers(request, timeout.Token);
+        }
+        public Task<BracketWatchResult?> Get(Guid watchId, CancellationToken ct) => store.Read(watchId, options.ManualSeconds, ct);
+        public async Task<BracketWatchResult> Refresh(BracketSnapshotRequest request, CancellationToken ct)
+        {
+            request.EventSlug = StartggNormalization.BracketSlug(request.EventSlug, requireEvent: true);
+            if (request.StartggPlayerId <= 0) throw new ArgumentException("A positive Start.gg player ID is required.");
+            var claim = await store.Request(request, options.ManualSeconds, options.LeaseSeconds, ct);
+            if (claim.Lease == null) return claim.Result;
+            await Capture(claim.Lease, ct);
+            return await Get(claim.Lease.WatchId, ct) ?? throw new InvalidOperationException("Snapshot watch was not found.");
+        }
+        public async Task<bool> RefreshNext(CancellationToken ct)
+        {
+            var lease = await store.ClaimDue(options.LeaseSeconds, ct);
+            if (lease == null) return false;
+            await Capture(lease, ct);
+            return true;
+        }
+        private async Task Capture(BracketRefreshLease lease, CancellationToken cancellationToken)
+        {
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadline.CancelAfter(TimeSpan.FromSeconds(options.TimeoutSeconds));
+            var ct = deadline.Token;
+            try
+            {
+                var ev = await query.QueryBracketEvent(lease.EventSlug, lease.StartggPlayerId, ct);
+                var entrant = ev.UserEntrant ?? throw new ArgumentException("No confirmed entrant is available.");
+                var snapshot = new BracketSnapshot { WatchId=lease.WatchId, EventId=ev.Id, EventSlug=lease.EventSlug,
+                    EventName=ev.Name ?? "Unknown", StartggPlayerId=lease.StartggPlayerId, EntrantId=entrant.Id,
+                    CapturedAt=DateTimeOffset.UtcNow, StartTime=Timestamp(ev.StartAt) };
+                bool final = entrant.IsDisqualified == true || entrant.Standing?.IsFinal == true || ev.State == "COMPLETED";
+                var seeds = (entrant.Seeds ?? []).Where(s => s.PhaseGroup?.Id > 0).DistinctBy(s => s.PhaseGroup!.Id).ToList();
+                if (seeds.Count > 1 && seeds.Any(s => s.Phase?.PhaseOrder == null && s.PhaseGroup?.Phase?.PhaseOrder == null))
+                    throw new ApplicationException("Start.gg has not provided an unambiguous phase order.");
+                seeds = seeds.OrderBy(s => s.Phase?.PhaseOrder ?? s.PhaseGroup?.Phase?.PhaseOrder ?? 0).ToList();
+                PhaseGroup? selected = null;
+                bool active = false;
+                bool waitingForSeeding = false;
+                foreach (var seed in seeds)
+                {
+                    selected = seed.PhaseGroup!;
+                    selected.Phase ??= seed.Phase;
+                    if (final) continue;
+                    var downloaded = await query.QueryBracketSnapshotGroup(selected.Id, ct);
+                    selected.Sets = downloaded.PhaseGroup?.Sets ?? throw new ApplicationException("Incomplete pool download.");
+                    if (downloaded.PhaseGroup?.BracketType != selected.BracketType)
+                        throw new ApplicationException("The pool format changed while downloading.");
+                    var played = selected.Sets.Nodes!.Where(s => s.Slots?.Any(x => x.Entrant?.Id == entrant.Id) == true).ToList();
+                    active = BracketCardBuilder.HasRemainingSets(selected, entrant.Id);
+                    waitingForSeeding = played.Count == 0 && selected.State != 3;
+                    if (active || waitingForSeeding) break;
+                }
+                if (selected != null)
+                {
+                    snapshot.PhaseGroupId=selected.Id; snapshot.PhaseId=selected.Phase?.Id;
+                    snapshot.PhaseName=selected.Phase?.Name; snapshot.PoolName=selected.DisplayIdentifier;
+                    snapshot.BracketType=selected.BracketType;
+                    snapshot.StartTime=new[] {selected.FirstRoundTime,selected.StartAt,selected.Wave?.StartAt,ev.StartAt}.Select(Timestamp).FirstOrDefault(t=>t!=null);
+                    if (active && !final) snapshot.Path=BracketCardBuilder.BuildPath(selected, entrant.Id);
+                }
+                snapshot.State = entrant.IsDisqualified == true ? "Disqualified" : final
+                    ? entrant.Standing?.Placement == 1 ? "Completed" : "Eliminated"
+                    : selected == null ? "AwaitingAssignment" : waitingForSeeding ? "AwaitingSeeding"
+                    : active ? selected?.State != 2 && snapshot.StartTime > DateTimeOffset.UtcNow ? "Scheduled" : "Active" : "AwaitingNextRound";
+                var players = snapshot.Path.Select(p => p.PlayerLink).Prepend(lease.StartggPlayerId).Distinct().ToArray();
+                if (players.Length > 256) throw new ArgumentException("This pool exceeds the supported snapshot size of 256 players.");
+                foreach (var playerId in players) snapshot.Players.Add(await PlayerCard(playerId, ct));
+                // A full snapshot replaces the last successful one atomically, only while this lease is owned.
+                snapshot.CapturedAt=DateTimeOffset.UtcNow;
+                int delay = snapshot.State != "Active" && snapshot.StartTime > snapshot.CapturedAt ? options.PrestartMinutes*60 : options.ActiveMinutes*60;
+                if (!await store.Complete(lease, snapshot, delay, final, ct))
+                    throw new ApplicationException("A newer refresh owns this snapshot; the stale result was discarded.");
+                Sengoku.Observability.OperationLog.Event("BracketRunner.SnapshotSaved", ("WatchId",lease.WatchId),
+                    ("PhaseGroupId",snapshot.PhaseGroupId), ("State",snapshot.State), ("PlayerCount",players.Length));
+            }
+            catch (Exception ex)
+            {
+                // Cleanup has its own short deadline so request/host cancellation cannot strand a lease.
+                using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                try { await store.Fail(lease, ex is ArgumentException ? ex.Message : "Refresh unavailable; the previous snapshot is retained.",
+                    options.ActiveMinutes*60, ex is ArgumentException and not IncompleteBracketException, cleanup.Token); }
+                catch (Exception cleanupError) { Microsoft.Extensions.Logging.LoggerExtensions.LogWarning(logger, cleanupError, "Could not release snapshot lease {WatchId}",lease.WatchId); }
+                if (ex is OperationCanceledException && cancellationToken.IsCancellationRequested) throw;
+                Microsoft.Extensions.Logging.LoggerExtensions.LogWarning(logger, ex, "Bracket snapshot refresh failed for {WatchId}",lease.WatchId);
+                Sengoku.Observability.OperationLog.Failure(ex);
+            }
+        }
+        private async Task<BracketPlayerCard> PlayerCard(int playerId, CancellationToken ct)
+        {
+            var token=Guid.NewGuid();
+            for (int wait=0; wait<20; wait++)
+            {
+                var claim=await store.ClaimCard(playerId,token,options.LeaseSeconds,ct);
+                if (claim.Card != null) return claim.Card;
+                if (claim.Outcome == "Claimed")
+                {
+                    try
+                    {
+                        var card=await query.QueryBracketPlayerCard(playerId,DateTimeOffset.UtcNow,ct);
+                        if (!await store.CompleteCard(playerId,token,card,options.HistoryHours*3600,ct))
+                            throw new ApplicationException("The player history cache lease expired.");
+                        return card;
+                    }
+                    finally
+                    {
+                        using var cleanup=new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                        await store.ReleaseCard(playerId,token,cleanup.Token);
+                    }
+                }
+                await Task.Delay(250,ct);
+            }
+            throw new ApplicationException("Player history is being refreshed by another request.");
+        }
+        private static DateTimeOffset? Timestamp(long? value) => value is > 0 ? DateTimeOffset.FromUnixTimeSeconds(value.Value) : null;
+    }
+
     public class PlayerOperations : IPlayerOperations
     {
         private readonly ICommonDatabaseService _commonDatabaseService;
@@ -167,22 +291,26 @@ namespace SengokuDispatcher.Library.Workflows.Players
             int tempTournamentId = Convert.ToInt32(returnedSlug[3]);
             var requestKey = $"{tempTournamentId}:{tempBracketId}:{playerId}";
 
+            var saved=await _checkpoints.FindAsync(requestKey);
+            if (saved!=null) return ExpireIfNeeded(saved).Result;
+            var player = await _queryService.GetPlayerDataById(playerId);
+            if (player == null || player.Id <= 0 || player.PlayerLinkID <= 0)
+                throw new ArgumentException("Player was not found or has no start.gg link.");
+            // Upstream HTTP must finish before taking a database connection/transaction lock.
+            var bracket = await _queryService.QueryBracketDataFromStartggByBracketId(tempBracketId);
+            var prepared = await ProcessNewBracketData(bracket, player, tempTournamentId, requestKey);
             var checkpoint = await _checkpoints.ExecuteAsync(requestKey, async (existing, connection, transaction) =>
             {
+                // Another caller may have committed while we were downloading; its checkpoint wins.
                 if (existing != null) return ExpireIfNeeded(existing);
-                var player = await _queryService.GetPlayerDataById(playerId);
-                if (player == null || player.Id <= 0 || player.PlayerLinkID <= 0)
-                    throw new ArgumentException("Player was not found or has no start.gg link.");
-
-                var bracket = await _queryService.QueryBracketDataFromStartggByBracketId(tempBracketId);
-                var prepared = await ProcessNewBracketData(bracket, player, tempTournamentId, requestKey);
                 return await AdvanceBracketAsync(prepared, connection, transaction);
             });
             return checkpoint.Result;
         }
-        public async Task<PlayerOnboardResult?> GetBracketProcessingStatus(Guid operationId)
+        public async Task<PlayerOnboardResult?> GetBracketProcessingStatus(Guid operationId, int? ownerPlayerId = null)
         {
             var checkpoint = await _checkpoints.GetAsync(operationId);
+            if (ownerPlayerId.HasValue && checkpoint?.Data.PlayerTournamentCard.PlayerID != ownerPlayerId) return null;
             return checkpoint == null ? null : ExpireIfNeeded(checkpoint).Result;
         }
         public async Task<PlayerOnboardResult?> ResumeBracketProcessing(Guid operationId)
@@ -207,10 +335,10 @@ namespace SengokuDispatcher.Library.Workflows.Players
             });
             return resumed.Result;
         }
-        public async Task<PlayerOnboardResult?> RetryBracketProcessing(Guid operationId)
+        public async Task<PlayerOnboardResult?> RetryBracketProcessing(Guid operationId, int? ownerPlayerId = null)
         {
             var checkpoint = await _checkpoints.GetAsync(operationId);
-            if (checkpoint == null) return null;
+            if (checkpoint == null || (ownerPlayerId.HasValue && checkpoint.Data.PlayerTournamentCard.PlayerID != ownerPlayerId)) return null;
             var retried = await _checkpoints.ExecuteAsync(checkpoint.RequestKey, async (current, conn, tx) =>
             {
                 if (current == null) throw new KeyNotFoundException("Operation no longer exists.");
@@ -380,14 +508,7 @@ namespace SengokuDispatcher.Library.Workflows.Players
                 if (result.PlayerTournamentCard.EntrantID == 0)
                     throw new ArgumentException("The player is not present in this bracket.");
 
-                //Pathfinder using found EntrantId
-                SetNode? startingSet = FindStartingSet(bracketData.PhaseGroup.Sets.Nodes, result.PlayerTournamentCard.EntrantID);
-                if (startingSet == null) { throw new ApplicationException("Unable to find starting set for the provided PlayerId"); }
-
-                var playerPath = FindPath(bracketData.PhaseGroup.Sets.Nodes, startingSet.Id);
-                playerPath.Insert(0, startingSet);
-
-                var expectedOpponents = GetExpectedOpponents(bracketData.PhaseGroup.Sets.Nodes, playerPath, result.PlayerTournamentCard.EntrantID);
+                var expectedOpponents = BracketCardBuilder.BuildPath(bracketData.PhaseGroup, result.PlayerTournamentCard.EntrantID);
 
                 return new BracketProcessingCheckpoint
                 {
@@ -404,134 +525,6 @@ namespace SengokuDispatcher.Library.Workflows.Players
                 Console.WriteLine($"BracketRunner error occurred: {ex.Message}");
                 throw;
             }
-        }
-        private List<SetNode> FindPath(IReadOnlyCollection<SetNode> nodes, string startingSetId, int requiredPlacement = 1)
-        {
-            var destinationsBySource = nodes
-                .SelectMany(destination => (destination.Slots ?? [])
-                    .Where(slot => !string.IsNullOrEmpty(slot.PrereqId))
-                    .Select(slot => new
-                    {
-                        SourceSetId = slot.PrereqId!,
-                        Destination = destination,
-                        DestinationSlot = slot
-                    }))
-                .ToLookup(x => x.SourceSetId);
-
-            var path = new List<SetNode>();
-            var visited = new HashSet<string>();
-            var currentSetId = startingSetId;
-
-            while (visited.Add(currentSetId))
-            {
-                // Placement 1 means the winner of currentSetId feeds this slot.
-                var edge = destinationsBySource[currentSetId]
-                    .FirstOrDefault(x =>
-                        x.DestinationSlot.PrereqPlacement == requiredPlacement);
-
-                if (edge == null)
-                    break;
-
-                path.Add(edge.Destination);
-                if (visited.Contains(edge.Destination.Id))
-                    throw new ArgumentException("The bracket contains a cycle in its winner path.");
-                currentSetId = edge.Destination.Id;
-            }
-
-            return path;
-        }
-        private SetNode? FindStartingSet(IEnumerable<SetNode> nodes, int entrantId)
-        {
-            return nodes.Where(set => set.Slots?.Any(slot => slot.Entrant?.Id == entrantId) == true)
-                        .OrderBy(set => set.Round > 0 ? set.Round : int.MaxValue)
-                        .FirstOrDefault();
-        }
-        private List<ExpectedOpponent> GetExpectedOpponents(IReadOnlyCollection<SetNode> nodes, IReadOnlyList<SetNode> playerPath, int playerEntrantId)
-        {
-            // Duplicate set records can occur at page boundaries or in cached
-            // upstream data. They represent the same bracket vertex, so retain
-            // one record per non-empty set ID
-
-            var setsById = nodes
-                .Where(set => !string.IsNullOrWhiteSpace(set.Id))
-                .GroupBy(set => set.Id, StringComparer.Ordinal)
-                .ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
-            var opponents = new List<ExpectedOpponent>();
-            string? previousPathSetId = null;
-
-            int pathStep = 0;
-            foreach (var pathSet in playerPath)
-            {
-                pathStep++;
-                var slots = pathSet.Slots ?? [];
-                Slot? playerSideSlot;
-
-                if (previousPathSetId == null)
-                {
-                    //Starting set: user may have been seeded here with free bye
-                    playerSideSlot = slots.FirstOrDefault(slot => slot.Entrant?.Id == playerEntrantId);
-                }
-                else
-                {
-                    // Later set: this slot is sfed by preceding set in path
-                    playerSideSlot = slots.FirstOrDefault(slot => slot.PrereqType == "set" && slot.PrereqId == previousPathSetId && slot.PrereqPlacement == 1);
-                }
-
-                if (playerSideSlot == null)
-                { previousPathSetId = pathSet.Id; continue; }
-
-                var opponentSlot = slots.FirstOrDefault(slot => slot.Id != playerSideSlot.Id);
-
-                if (opponentSlot != null)
-                {
-                    var immediateSSsourceIdentifier = opponentSlot.PrereqId != null && setsById.TryGetValue(opponentSlot.PrereqId, out var immediatesource) ? immediatesource.Identifier : "Direct";
-
-                    foreach (var candidate in GetPossibleEntrants(opponentSlot, setsById))
-                    {
-                        var particcipant = candidate.Entrant.Participants?.FirstOrDefault(x => x.Player != null);
-
-                        if (candidate.Entrant.Participants?.Count(x => x.Player != null) > 1)
-                            throw new ArgumentException("Bracket runner currently supports singles entrants only.");
-
-                        if (particcipant?.Player == null || particcipant.Player.Id <= 0)
-                            throw new ArgumentException("An opponent entrant has no valid start.gg player link.");
-
-                        opponents.Add(new ExpectedOpponent(candidate.Entrant.Id, particcipant.Player.Id, particcipant.Player.GamerTag ?? "Unknown", pathSet.Identifier, candidate.SourcceIdentifier) { PathSetId = pathSet.Id, PathStep = pathStep });
-                    }
-                }
-                previousPathSetId = pathSet.Id;
-            }
-            return opponents.Where(x => x.EntrantId != playerEntrantId).DistinctBy(x => (x.PathSetId, x.EntrantId)).ToList();
-        }
-        private IEnumerable<(Entrant Entrant, string SourcceIdentifier)> GetPossibleEntrants(Slot slot, IReadOnlyDictionary<string, SetNode> setsById, HashSet<string>? visited = null)
-        {
-            //If slot is already populated, its entrant is authoritative
-            if (slot.Entrant != null)
-            {
-                yield return (slot.Entrant, "Direct");
-                yield break;
-            }
-            if (slot.PrereqType != "set" || string.IsNullOrWhiteSpace(slot.PrereqId))
-            {
-                yield break;
-            }
-            if (!setsById.TryGetValue(slot.PrereqId, out var feederSet))
-                throw new ArgumentException("The bracket is missing an opponent's prerequisite set.");
-
-            visited ??= new HashSet<string>();
-
-            if (!visited.Add(feederSet.Id))
-                throw new ArgumentException("The bracket contains a cycle in its prerequisite sets.");
-
-            foreach (var feederSlot in feederSet.Slots ?? [])
-            {
-                foreach (var candidate in GetPossibleEntrants(feederSlot, setsById, visited))
-                {
-                    yield return (candidate.Entrant, feederSet.Identifier);
-                }
-            }
-
-            visited.Remove(feederSet.Id);
         }
         private async Task<(bool flowControl, PlayerOnboardResult value, string[] returnedSlug)> VerifyBracketSlug(string bracketSlug, PlayerOnboardResult onboardResult)
         {

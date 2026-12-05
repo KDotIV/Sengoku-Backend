@@ -14,8 +14,16 @@ namespace SengokuProvider.Library.Models.Events
         public int Id { get; set; }
         [JsonProperty("displayIdentifier")]
         public string? DisplayIdentifier { get; set; }
+        [JsonProperty("bracketType")]
+        public string? BracketType { get; set; }
+        public long? StartAt { get; set; }
+        public long? FirstRoundTime { get; set; }
+        public int? State { get; set; }
+        public BracketPhase? Phase { get; set; }
+        public BracketWave? Wave { get; set; }
+        public List<BracketProgression>? ProgressionsOut { get; set; }
         [JsonProperty("sets")]
-        public Sets Sets { get; set; }
+        public Sets Sets { get; set; } = new();
     }
 
     public class Sets
@@ -62,6 +70,7 @@ namespace SengokuProvider.Library.Models.Events
         public int? PrereqPlacement { get; set; }
         [JsonProperty("entrant")]
         public Entrant? Entrant { get; set; }
+        public BracketSeed? Seed { get; set; }
     }
 
     public class Entrant
@@ -74,9 +83,13 @@ namespace SengokuProvider.Library.Models.Events
         public Standing? Standing { get; set; }
         [JsonProperty("participants")]
         public List<Participant>? Participants { get; set; } = new List<Participant>();
+        public bool? IsDisqualified { get; set; }
+        public List<BracketSeed>? Seeds { get; set; }
     }
     public class Standing
     {
+        public int? Placement { get; set; }
+        public bool? IsFinal { get; set; }
         [JsonProperty("player")]
         public Player? Player { get; set; }
     }
@@ -94,4 +107,35 @@ namespace SengokuProvider.Library.Models.Events
         [JsonProperty("player")]
         public Player? Player { get; set; }
     }
+
+    // The upstream fields below are nullable in the documented Start.gg schema.
+    public sealed class BracketPhase
+    {
+        public int Id { get; set; }
+        public string? Name { get; set; }
+        public int? PhaseOrder { get; set; }
+        public string? State { get; set; }
+    }
+    public sealed class BracketWave { public long? StartAt { get; set; } }
+    public sealed class BracketProgression { public int? OriginPlacement { get; set; } }
+    public sealed class BracketSeed
+    {
+        public int Id { get; set; }
+        public bool? IsBye { get; set; }
+        public BracketPhase? Phase { get; set; }
+        public PhaseGroup? PhaseGroup { get; set; }
+    }
+    public sealed class BracketEventContext
+    {
+        public int Id { get; set; }
+        public string? Slug { get; set; }
+        public string? Name { get; set; }
+        public string? State { get; set; }
+        public int? Type { get; set; }
+        public long? StartAt { get; set; }
+        public BracketRosterSize? TeamRosterSize { get; set; }
+        public Entrant? UserEntrant { get; set; }
+    }
+    public sealed class BracketRosterSize { public int? MaxPlayers { get; set; } }
+    public sealed class IncompleteBracketException(string message) : ArgumentException(message);
 }

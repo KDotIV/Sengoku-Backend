@@ -29,6 +29,7 @@ public sealed class DispatcherReadiness(IConfiguration config, IDataProtectionPr
             && config["Dispatcher:ApiKey"] is { Length: >= 32 };
         checks["feedWorker"] = workers.Healthy("feeds");
         checks["outboxWorker"] = workers.Healthy("comms");
+        checks["bracketSnapshotWorker"] = workers.Healthy("bracket-snapshots");
         checks["database"] = checks["schema"] = checks["destinationKeys"] = checks["subscriptions"] = false;
         var protector = protection.CreateProtector("Sengoku.EventFeeds.Discord.v1");
         try
@@ -38,7 +39,9 @@ public sealed class DispatcherReadiness(IConfiguration config, IDataProtectionPr
             checks["database"] = true;
             string[] signatures = ["event_feed_claim_current()", "event_feed_edition_maintenance()",
                 "event_feed_next_edition_due()", "event_feed_accept_change(integer,timestamp with time zone)",
-                "event_feed_complete(uuid,text,text,integer)", "event_feed_recover()"];
+                "event_feed_complete(uuid,text,text,integer)", "event_feed_recover()",
+                "bracket_runner_claim(uuid,integer)", "bracket_runner_complete(uuid,uuid,jsonb,integer,boolean)",
+                "bracket_runner_card_claim(integer,uuid,integer)"];
             checks["schema"] = await db.ExecuteScalarAsync<int>(new CommandDefinition(
                 "SELECT count(*) FROM unnest(@signatures) signature WHERE to_regprocedure(signature) IS NULL",
                 new { signatures }, cancellationToken: ct)) == 0;

@@ -1,5 +1,43 @@
 # Resumable bracket processing
 
+## Current-round BracketRunner (December 2026)
+
+The new snapshot API and `BracketRunnerService` support authenticated player/analyst generation and public reads. The frontend contract is in [registration-bracket-runner-integration.md](registration-bracket-runner-integration.md). Legacy checkpoint/Legend imports remain compatible and use the same corrected path builder.
+
+Apply the private `database/migrations/003_bracket_runner_snapshots.sql` before deploying both hosts. SQL stays in the existing private fixture distribution. Run `scripts/Export-PrivateDatabaseFixtures.ps1` to regenerate the ZIP and CI secret value; update the trusted repository fixture secret before running deployment integration checks. These are deployment prerequisites, not automatic production migrations.
+
+| Configuration key | Default | Accepted range |
+| --- | --- | --- |
+| `BracketRunner:ActiveMinutes` | 5 | 1–60 |
+| `BracketRunner:PrestartMinutes` | 15 | 1–1440 |
+| `BracketRunner:ManualSeconds` | 60 | 1–3600 |
+| `BracketRunner:HistoryHours` | 6 | 1–24 |
+| `BracketRunner:TimeoutSeconds` | 90 | 1–90 |
+
+Missing/null settings use defaults; empty, malformed and out-of-range integers fail startup. Leases last the refresh timeout plus 30 seconds. `BracketSnapshotWorker` checks for due work every five seconds; it runs separately from legacy outbox delivery. A published final standing/DQ or completed event stops automatic checks. Manual force refresh can recheck terminal results after an organizer correction. Readiness requires a recent healthy snapshot worker cycle and the new SQL functions.
+
+Controllers depend on application services, including the ownership checks for legacy processing operations. The snapshot repository owns parameterized database calls and delegates multi-step SQL to PostgreSQL functions. A container-owned keyed `NpgsqlDataSource` caps the dedicated pool at ten connections (or a lower configured maximum). Connections use `await using` and are returned before GraphQL work. No transaction or connection is held during a history download.
+
+Watch identity is unique by game-event slug and Start.gg player ID. Manual requests lock the watch row briefly, enforce a shared cooldown, and claim an expiring UUID lease. Automatic requests use `FOR UPDATE SKIP LOCKED`. Completion checks lease ownership and expiry before atomically replacing the current snapshot; late results and late cleanup from an expired worker cannot change newer work. Successful refreshes retain the latest capture for each visited phase group. Failed downloads keep the previous snapshot and record a safe public error. The shared player-card cache has its own per-player lease and stale-writer checks. A concurrent cache miss waits briefly, then defers the snapshot instead of building competing results. Request cancellation/shutdown use bounded cleanup; abandoned work becomes claimable after lease expiry.
+
+Both event and set pagination must finish, agree on totals and contain every unique record. Null/partial GraphQL responses, missing metadata, conflicting duplicate records, exhausted rate limits and bounded-page overflow fail the download. Completed feeder results narrow opponent candidates; loss transitions select the actual unfinished losers path; unassigned seeds do not become fake byes. Round robin includes every remaining scheduled match. Unsupported formats and team entrants are rejected. Snapshots are bounded to 256 distinct cards; collections are bounded to 500 pages and a per-refresh time budget. Exceeding a bound reports a failure and retains existing data, never a silently truncated successful result.
+
+Round discovery uses the entrant's confirmed seeds, phase order and phase-group identity. It stays in a group with unfinished sets before considering a later published assignment. When a player finishes early, it reports `AwaitingNextRound` until the next seed/group is known; it does not require the entire prior pool to finish. Start time prefers the group's first-round time, then its scheduled time, wave time and event time. Waiting/unknown assignment states remain eligible for periodic checks.
+
+The public GraphQL schema was read before implementing the new selections. All eight query documents were also validated on 2026-12-05 against a read-only introspection download from the live Start.gg API (no mutation). Relevant contracts:
+
+| Schema contract | Implementation consequence |
+| --- | --- |
+| [Query](https://smashgg-schema.netlify.app/reference/query.doc.html), [Event](https://smashgg-schema.netlify.app/reference/event.doc) | Root IDs use `ID`; event selection uses a qualified slug; `userEntrant(userId: ID)` matches identity without gamerTag assumptions. |
+| [Entrant](https://smashgg-schema.netlify.app/reference/entrant.doc), [Seed](https://smashgg-schema.netlify.app/reference/seed.doc), [Phase](https://smashgg-schema.netlify.app/reference/phase.doc), [PhaseGroup](https://smashgg-schema.netlify.app/reference/phasegroup.doc) | Confirmed entrant seeds supply pool assignment; `phaseOrder` supplies ordering; sets are paginated. Nullable assignments are not guessed. |
+| [UserEventsPaginationFilter](https://smashgg-schema.netlify.app/reference/usereventspaginationfilter.doc), [Player](https://smashgg-schema.netlify.app/reference/player.doc) | User event history has no date-range filter; `recentStandings` is capped at 20. Download complete history and filter six calendar months locally. |
+| [Standing](https://smashgg-schema.netlify.app/reference/standing.doc), [Image](https://smashgg-schema.netlify.app/reference/image.doc) | Placements use `isFinal` and `placement`; images live on the user and dimensions are floating-point. Missing public users/images are supported. |
+| [EventEntrantPageQueryFilter](https://smashgg-schema.netlify.app/reference/evententrantpagequeryfilter.doc) | No player-ID filter exists. Lookup enumerates the complete event connection, matches stable IDs/current gamerTags, and preserves duplicate names. |
+
+Regression coverage includes incomplete pagination/rate-limit exhaustion, incorrect path selection, completed feeders, round robin, unassigned seeds, six-month ranking/DQ/deduplication rules, nullable/private profiles, configuration bounds and service-layer ownership. PostgreSQL checks exercise concurrent manual/automatic claims, lease expiry, stale writers, card-cache races, small-pool connection reuse, last-good retention and actual phase progression. The local HTTPS integration harness also exercises sign-in/CSRF, analyst generation, public reading, event/name ambiguity, cooldown and the real automatic snapshot worker with synthetic Start.gg responses. Live schema validation does not substitute for a QA smoke check against an actual tournament before release.
+
+## Legacy checkpoint imports
+
 Onboarding now requires an authenticated session and CSRF header; status polling checks the session's local player ownership. See [account-authentication.md](account-authentication.md) for the frontend contract.
 
 Apply `database/migrations/001_bracket_processing.sql` to the Alexandria database
