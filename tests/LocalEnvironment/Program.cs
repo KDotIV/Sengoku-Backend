@@ -18,6 +18,7 @@ using SengokuDispatcher.Library.Services.Diagnostics;
 using SengokuDispatcher.Library.Services.Feeds;
 using SengokuProvider.API;
 using SengokuProvider.Library.Services.Users;
+using SengokuProvider.Library.Services.Broadcasts;
 
 if (args.Length == 0) throw new ArgumentException("Supply a local settings JSON path, optionally followed by --serve.");
 var root = new DirectoryInfo(AppContext.BaseDirectory);
@@ -81,6 +82,7 @@ using var generatedCertificate = certificateRequest.CreateSelfSigned(DateTimeOff
 // Schannel requires an imported key handle; do not install a trusted certificate or weaken HTTPS cookies.
 using var certificate = X509CertificateLoader.LoadPkcs12(generatedCertificate.Export(X509ContentType.Pfx), (string?)null, X509KeyStorageFlags.Exportable);
 var external = new ExternalServices();
+var vip = new VipSessionChecks();
 var graphQlEndpoint = liveToken == null ? "https://startgg.local.test/graphql" : "https://api.start.gg/gql/alpha";
 var liveFailureFile = Path.Combine(runtime, "startgg-unavailable");
 var bus = new MemoryBus();
@@ -96,6 +98,8 @@ WebApplicationBuilder Builder(bool dispatcher, int port)
     builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?> {
         ["ConnectionStrings:AlexandriaConnectionString"] = connection,
         ["Dispatcher:ApiKey"] = serviceKey,
+        ["Junes:VipAdmin:BaseUrl"] = "https://junes.example.test",
+        ["Junes:VipAdmin:GatewayKey"] = VipSessionChecks.GatewayKey,
         ["Dispatcher:ServiceBusEnabled"] = "true", ["Dispatcher:SchedulingEnabled"] = "false", ["Dispatcher:DiscordEnabled"] = "false",
         ["EventFeeds:DeliveryEnabled"] = "true", ["EventFeeds:CommsDeliverablesEnabled"] = "true",
         ["EventFeeds:AssetsBaseUrl"] = artworkHost,
@@ -117,6 +121,7 @@ WebApplicationBuilder Builder(bool dispatcher, int port)
 }
 void ExternalOverrides(IServiceCollection services)
 {
+    services.AddHttpClient<JunesVipClient>().ConfigurePrimaryHttpMessageHandler(() => vip);
     services.AddSingleton<ServiceBusClient>(bus);
     services.AddKeyedSingleton<ServiceBusClient>("comms", bus);
     services.AddHttpClient("StartggOAuth").ConfigurePrimaryHttpMessageHandler(external.Handler).RemoveAllLoggers();
@@ -162,6 +167,7 @@ try
         do { if (await condition()) return; await Task.Delay(1000); } while (DateTimeOffset.UtcNow < until);
         throw new Exception(message);
     }
+    await vip.Run(new Uri(Address(provider)), certificate);
     var cookies = new CookieContainer();
     using var client = new HttpClient(new HttpClientHandler {
         CookieContainer = cookies,

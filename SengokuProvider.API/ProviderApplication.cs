@@ -15,6 +15,7 @@ public static class ProviderApplication
         var connectionString = builder.Configuration.GetConnectionString("AlexandriaConnectionString")
             ?? throw new InvalidOperationException("Alexandria database connection is required.");
         builder.AddAccountAuthentication(connectionString);
+        builder.AddJunesVipAdmin();
         builder.AddLeagueRegistration(connectionString);
         builder.AddDispatcher(backgroundHost: false);
         // Provider manages feed definitions/subscriptions; Dispatcher alone performs delivery.

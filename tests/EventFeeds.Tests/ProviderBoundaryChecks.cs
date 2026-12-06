@@ -122,6 +122,7 @@ static class ProviderBoundaryChecks
         Check(!typeof(SengokuDispatcher.API.Controllers.CommunicationController).Assembly.GetTypes().Any(t => t.Name == "EventFeedsController" || t.Name == "PlayerController"), "Dispatcher has no frontend feed/player controllers");
         Console.WriteLine("PASS Provider frontend ownership, remote communications, private authentication and no automatic send retries");
         await CheckHttpSecurity();
+        await VipAdminProxyChecks.Run();
     }
 
     private static async Task CheckHttpSecurity()
@@ -296,7 +297,7 @@ static class ProviderBoundaryChecks
             var anonymous = action.EndpointMetadata.OfType<IAllowAnonymous>().Any();
             if (methods.Any(m => m is not ("GET" or "HEAD" or "OPTIONS" or "TRACE")) && !publicPosts.Contains(id))
                 Check(auth.Length > 0 && !anonymous, "Unreviewed public write action: " + id);
-            if (bulkActions.Contains(id) || action.ControllerName == "ExclusiveInsights")
+            if (bulkActions.Contains(id) || action.ControllerName is "ExclusiveInsights" or "VipSources")
                 Check(auth.Any(a => a.Roles?.Split(',').Contains("Admin") == true) && !anonymous, "Admin protection missing: " + id);
         }
     }

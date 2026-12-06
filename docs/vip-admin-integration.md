@@ -1,0 +1,140 @@
+# BattleLedger VIP administration: backend and frontend handoff
+
+Provider implements the browser-facing VIP proxy using the existing BattleLedger account
+session. The server-derived `Admin` role (the `sengoku_admin` permission) and a valid account
+ID are required before MVC binds request data. Junes remains the registry owner. The frontend
+form is deferred; this change does not activate polling, deploy either service or migrate QA.
+
+## Browser contract
+
+| Method and route on Provider | Result |
+| --- | --- |
+| `GET /api/admin/vip-sources` | Array of at most 100 complete definitions, including edit versions |
+| `PUT /api/admin/vip-sources/{key}` | Create or replace one definition; returns its new version |
+
+GET is read-only. Use PUT with `enabled=false` to disable an entry; no DELETE route exists.
+The route key must exactly match the body key. Keys are lowercase letters, digits and hyphens,
+1–80 characters. Treat them as stable identifiers.
+
+```json
+{
+  "key": "synthetic-weekly",
+  "name": "Synthetic weekly local",
+  "kind": "twitch",
+  "externalId": "syntheticlocal",
+  "timeZone": "America/New_York",
+  "enabled": true,
+  "windows": [
+    { "dayOfWeek": 3, "startsAt": "19:00", "durationMinutes": 240, "gameId": 43868 }
+  ],
+  "version": 0
+}
+```
+
+This is a synthetic example, not an approved broadcaster. `kind` is `twitch`,
+`youtube_channel` or `youtube_video`. Supply a canonical Twitch login or YouTube channel/video
+ID, never a URL. Names contain 1–200 characters. Use an IANA timezone, including `UTC`.
+There may be 0–21 weekly windows: Sunday=0 through Saturday=6, local `HH:mm` start,
+1–1440 minute duration, and a positive enabled Junes game ID or `null` for unknown game.
+The Junes service checks enabled game IDs and owns scheduling, DST handling and persistence.
+Expected windows influence polling; they cannot by themselves establish that a stream is live.
+
+Create with version 0. Save the returned version and send it on the next edit, including
+disable. A stale version or reserved key returns 409; reload and reconcile instead of silently
+overwriting. The source document is replaced in full, so retain unchanged fields and windows.
+
+## Session and CSRF flow for the future form
+
+1. Use the existing Provider account login. Send `credentials: "include"` on browser requests.
+   The session cookie stays HttpOnly; do not copy it into local storage or request bodies.
+2. Fetch `GET /api/user/Csrf` with credentials. It returns `{ "requestToken": "..." }` and sets
+   the HttpOnly antiforgery cookie. Refresh the request token after login or a change of identity.
+   Login itself continues to require CSRF through the existing account flow.
+3. List sources with the GET route above. Send the current request token as `X-CSRF-TOKEN`
+   plus `Content-Type: application/json` on PUT. Keep the request token in memory.
+4. Show administrator-only navigation using the existing session response. Hiding a control
+   is presentation only; Provider independently checks authorization for every request.
+5. Use the enabled Junes channel catalog for game options and explicitly offer “Unknown game.”
+   Provide fields for provider identity, name, timezone, enabled state and weekly windows.
+   Show version conflicts and let the administrator reload before resubmitting.
+6. Do not automatically retry a save. After a timeout/network error or ambiguous server
+   failure, fetch the list and compare the saved version and fields before offering another save.
+
+Browser calls target Provider, never the internal Junes gateway. Never request, store or send
+`X-Junes-Admin-Key`, user IDs or role headers from the form. The future feature belongs in
+BattleLedger at `https://battleledger.io` / its approved Azure Static Web Apps deployment.
+Keep explicit HTTPS origins in `Authentication__AllowedOrigins`; no wildcard credentials.
+Use the existing cookie SameSite deployment policy and Data Protection ring. Cross-site
+hosting may require the existing `None` setting with Secure cookies; test the actual browser
+deployment and third-party-cookie behavior before release.
+
+| Status | UI behavior |
+| --- | --- |
+| 200 | Use the returned registry or saved definition/version |
+| 400 | Invalid body, source fields or CSRF; show a safe validation message and allow correction |
+| 401 | Missing, invalid or revoked session; use the existing sign-in flow |
+| 403 | Authenticated account lacks administrator permission |
+| 409 | Stale edit/reserved key; reload and reconcile |
+| 413 | Request exceeds the 32 KiB body limit |
+| 502 | Invalid/oversized upstream response; read the current state before another save |
+| 503 | Proxy disabled, upstream unavailable or service credential rejected; no browser key prompt |
+| 504 | Upstream timeout; the write outcome may be unknown, so reconcile first |
+
+Application errors use Problem Details; MVC validation and antiforgery can return different
+400 bodies. Provide a safe fallback when a body is empty or cannot be parsed. Do not display
+raw HTML or arbitrary upstream text. Successful/admin action responses are marked no-store.
+
+## Service configuration and operation
+
+Supply these through deployment configuration/secret references, not tracked appsettings:
+
+| Setting | Purpose |
+| --- | --- |
+| Provider `Junes__VipAdmin__BaseUrl` | HTTPS Junes origin only, without a path, user info, query or fragment |
+| Provider `Junes__VipAdmin__GatewayKey` | Server-only random credential, 32–512 printable ASCII characters |
+| Junes `VipAdmin__GatewayKey` | The same credential, distinct from account, Dispatcher, database and feed credentials |
+
+Both Provider settings absent means disabled: authorized requests return 503 without any
+outbound call. Partial/invalid configuration fails startup validation. Redirects are disabled;
+the client uses only `/internal/v1/vip-sources/` and the validated, encoded key child.
+Browser cookies, CSRF tokens and role headers are never forwarded. HTTP client logging is
+disabled for this client, and upstream response bodies/credentials are not included in errors.
+
+Each request has a ten-second deadline including body reading, a 1 MiB response limit and a
+single send with no automatic retry. Caller cancellation propagates. Upstream 400 and 409 keep
+their meaning; service authentication failures and other failure statuses become safe 503s.
+Invalid responses become 502; deadline expiration becomes 504. A failed acknowledgement is
+not proof that Junes failed to commit.
+
+Provider emits structured `VipSourceSaved` event 8401 after a confirmed save: authenticated
+administrator ID, source key, accepted version, request ID and trace ID. Retain these information
+logs in the normal operational sink with appropriate access controls. Junes separately audits
+the gateway identity and persisted definition/version. A lost acknowledgement may leave only
+the Junes audit, which must be reconciled when investigating ambiguous writes.
+
+Before activation, deploy the reviewed Backend change and Junes API, apply Junes private
+migration 004 and runtime grants through the migration identity, verify readiness/TLS and supply
+the matching secret. This proxy needs no Backend SQL migration or additional package dependency.
+Junes's database assets remain `Sengoku.Junes.DatabaseAssets 1.0.0-rc.2`; the proxy adds no SQL.
+Keep discovery opt-in and provider credentials/source review as separate rollout gates.
+Restrict the internal gateway's network exposure where deployment permits. No live verification,
+production key continuity, QA migration or deployed compatibility is claimed by local tests.
+
+## Verification
+
+`VipAdminProxyChecks` runs through HTTP middleware and MVC with production CSRF registration.
+It covers anonymous/non-admin/malformed identities before body validation, missing/invalid/
+identity-mismatched CSRF, zero denied upstream calls, fixed forwarding, versioned results,
+safe upstream errors, response bounds, cancellation, disabled configuration and single sends.
+The Provider security inventory requires the new controller's explicit Admin role.
+
+`VipSessionChecks` uses the production Provider bootstrap, real login/session storage in
+disposable PostgreSQL and HTTPS with a pinned synthetic certificate. It covers anonymous,
+ordinary-user, revoked and forged sessions with empty/null/malformed/valid bodies; missing
+and invalid CSRF; create/list/conflict/disable; and no denied upstream effects. Only the Junes
+transport is synthetic. Existing external service substitutes remain isolated.
+
+Run the six regression harnesses and PostgreSQL/HTTPS integration through
+`tests/Run-LocalTests.ps1`, then package/consumer checks through
+`scripts/Build-LibraryPackages.ps1`. See [local testing](local-testing.md).
+CodeQL, deployment and real Junes connectivity are separate checks.
