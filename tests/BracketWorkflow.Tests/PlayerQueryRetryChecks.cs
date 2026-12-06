@@ -14,6 +14,8 @@ static class PlayerQueryRetryChecks
     public static async Task Run()
     {
         await BracketValidation();
+        await PrefixedLookup();
+        await CompletedHistory();
         await BracketDownloads();
         await PlayerCards();
         await Failure("null data without errors", (_, _) => Reply("{\"data\":null}"), [1, 1, 1], "null player data");
@@ -78,6 +80,103 @@ static class PlayerQueryRetryChecks
         var hidden=await Service(privateClient).QueryBracketPlayerCard(10,asOf,default);
         Assert(hidden.HistoryStatus=="Unavailable" && hidden.ProfileImageUrl==null && hidden.BestPlacements.Count==0,"missing public user is explicit unavailable history");
         Console.WriteLine("PASS player cards: six-month window, complete pagination, stable identity, DQ exclusion, top games, unique best placements and private profiles");
+    }
+
+    private static async Task CompletedHistory()
+    {
+        const string slug="tournament/test/event/singles";
+        var opponents=new[] {20,30,40,50,60,70,40,40};
+        var rows=Enumerable.Range(0,8).Select(i => {
+            var set=Fixture.Set((100+i).ToString(),i+1,Fixture.Slot("a",10,10),Fixture.Slot("b",opponents[i],opponents[i]));
+            set.State=3; set.WinnerId=i==2 ? 40 : 10; set.CompletedAt=1000+i;
+            set.FullRoundText=i==7 ? "Grand Final Reset" : "Round "+i;
+            set.PhaseGroup=new() {Id=i<2 ? 1 : 2, BracketType="DOUBLE_ELIMINATION",DisplayIdentifier="A",
+                Phase=new() {Id=i<2 ? 1 : 2,Name=i<2 ? "Pools" : "Top 8",PhaseOrder=i<2 ? 1 : 2}};
+            if (i!=0 && i!=2) {set.Slots![0].PrereqId=(99+i).ToString();set.Slots[0].PrereqType="set";}
+            if (i<4) {set.Slots![0].Standing=new() {Stats=new() {Score=new() {Value=i==2?0:2}}};
+                set.Slots[1].Standing=new() {Stats=new() {Score=new() {Value=i==2?2:0}}};set.DisplayScore=i==2?"0 - 2":"2 - 0";}
+            else set.DisplayScore=" - ";
+            return set;
+        }).ToList();
+        var history=BracketCardBuilder.BuildPlayedHistory(rows.AsEnumerable().Reverse().ToList(),10,slug);
+        Assert(history.Sets.Count==8 && history.Sets.Count(set=>set.Result=="Win")==7 && history.Sets.Count(set=>set.Result=="Loss")==1,"all completed matches survive across phases");
+        Assert(history.Sets.Select(set=>set.OpponentStartggPlayerId).Distinct().Count()==6 && history.Sets.Count(set=>set.OpponentStartggPlayerId==40)==3,"repeated opponents remain separate sets");
+        Assert(history.Sets.Last().RoundLabel=="Grand Final Reset" && history.Sets.Last().SetUrl.EndsWith("/set/107"),"reset identity and actual set link survive");
+        Assert(history.Sets.Skip(4).All(set=>set.PlayerScore==null && set.OpponentScore==null && set.DisplayScore==null),"winner-only results never invent numeric scores");
+        rows[7].CompletedAt=null;
+        history=BracketCardBuilder.BuildPlayedHistory(rows,10,slug);
+        Assert(history.Order=="PhaseProgressionFallback" && history.Sets.Last().CompletedAt==null,"missing timestamps remain missing with explicit ordering fallback");
+        rows[7].Slots![0].Standing=new() {Stats=new() {Score=new() {Value=-1,DisplayValue="DQ"}}};rows[7].DisplayScore="DQ - 0";
+        Assert(BracketCardBuilder.BuildPlayedHistory(rows,10,slug).Sets.Last().DisplayScore=="DQ - 0" &&
+            BracketCardBuilder.BuildPlayedHistory(rows,10,slug).Sets.Last().PlayerScore==null,"published DQ text survives without a negative fabricated game score");
+        rows[7].WinnerId=null;
+        Assert(BracketCardBuilder.BuildPlayedHistory(rows,10,slug).Sets.Last().Result=="Unresolved","completed but unresolved outcome is not guessed");
+        var bye=Fixture.Set("200",1,Fixture.Slot("a",10,10),new SengokuProvider.Library.Models.Events.Slot {Seed=new() {IsBye=true}});
+        bye.State=3;bye.WinnerId=10;bye.PhaseGroup=rows[0].PhaseGroup;
+        var byeHistory=BracketCardBuilder.BuildPlayedHistory([bye],10,slug);
+        Assert(byeHistory.Sets.Count==0 && byeHistory.Byes==1,"byes are counted separately from actual opponents");
+        bye.Slots![1].Seed=null;bye.Slots[1].PrereqType="bye";
+        Assert(BracketCardBuilder.BuildPlayedHistory([bye],10,slug).Byes==1,"published bye prerequisite is authoritative without a seed");
+        bye.WinnerId=null;
+        try {BracketCardBuilder.BuildPlayedHistory([bye],10,slug);throw new Exception("Unresolved bye accepted");}
+        catch (SengokuProvider.Library.Models.Events.IncompleteBracketException) { }
+        bye.WinnerId=10;bye.Slots[1].PrereqType=null;
+        try {BracketCardBuilder.BuildPlayedHistory([bye],10,slug);throw new Exception("Missing opponent guessed as a bye");}
+        catch (SengokuProvider.Library.Models.Events.IncompleteBracketException) { }
+        Assert(BracketCardBuilder.BuildPlayedHistory([],10,slug).Sets.Count==0,"verified empty entrant history is valid");
+        var old=Newtonsoft.Json.JsonConvert.DeserializeObject<BracketSnapshot>("{\"State\":\"Completed\"}")!;
+        Assert(old.PlayedSets==null && old.PlayedSetsStatus=="NotCaptured" && old.FinalPlacement==null,"old snapshots never masquerade as verified empty history");
+        try {BracketCardBuilder.BuildPlayedHistory([rows[0],rows[0]],10,slug);throw new Exception("Duplicate history accepted");}
+        catch (SengokuProvider.Library.Models.Events.IncompleteBracketException) { }
+        rows[0].PhaseGroup!.BracketType="SWISS";
+        try {BracketCardBuilder.BuildPlayedHistory([rows[0]],10,slug);throw new Exception("Unsupported completed history accepted");}
+        catch (ArgumentException) { }
+
+        var pages=new List<int>(); bool failSecond=false;
+        using var handler=new QueryResponses(body => {
+            Assert(body["query"]!.Value<string>()!.Contains("filters: {state: [3], showByes: true}"),"history explicitly includes completed byes and excludes unplayed previews");
+            int page=(int)body["variables"]!["page"]!;pages.Add(page);
+            if (failSecond && page==2) return Reply("{\"data\":null}");
+            return Reply(new JObject {["data"]=new JObject {["entrant"]=new JObject {
+                ["id"]=10,["event"]=new JObject {["id"]=1},["paginatedSets"]=new JObject {
+                    ["pageInfo"]=new JObject {["total"]=2,["totalPages"]=2,["page"]=page},
+                    ["nodes"]=new JArray(new JObject {["id"]=page,["event"]=new JObject {["id"]=1}})}}}}.ToString());
+        });
+        using var client=Client(handler);
+        Assert((await Service(client).QueryBracketPlayedSets(10,1,default)).Count==2 && pages.SequenceEqual([1,2]),"entrant history downloads all pages");
+        pages.Clear();failSecond=true;
+        try {await Service(client).QueryBracketPlayedSets(10,1,default);throw new Exception("Partial history accepted");}
+        catch (ApplicationException) { }
+        Assert(pages.SequenceEqual([1,2,2,2]),"failed later history page aborts after bounded retries");
+        Console.WriteLine("PASS completed history across pools, repeated opponents, reset, scores, DQs, byes, missing times/results, legacy captures and incomplete pagination");
+    }
+
+    private static async Task PrefixedLookup()
+    {
+        const string slug="tournament/test/event/singles";
+        using var handler=new QueryResponses(body => {
+            string query=(string)body["query"]!;
+            if (query.Contains("BracketEventDiscovery"))
+                return Reply("{\"data\":{\"event\":{\"id\":1,\"slug\":\"tournament/test/event/singles\",\"name\":\"Singles\",\"type\":1}}}");
+            return Reply("""
+                {"data":{"event":{"id":1,"type":1,"entrants":{"pageInfo":{"total":2,"totalPages":1,"page":1},"nodes":[
+                  {"id":10,"participants":[{"player":{"id":100,"gamerTag":"Lucky","prefix":"ONi"}}]},
+                  {"id":20,"participants":[{"player":{"id":200,"gamerTag":"Lucky","prefix":"Other"}}]}
+                ]}}}}
+                """);
+        });
+        using var client=Client(handler);var service=Service(client);
+        var discovery=await service.LookupBracketPlayers(new() {TournamentSlug="https://www.start.gg/"+slug},default);
+        Assert(discovery.Events.Single().EventSlug==slug && discovery.Players.Count==0,"full event URL supports discovery without a player filter");
+        foreach (var name in new[] {"ONi Lucky","oni | lucky"," ONi Lucky "})
+        {
+            var lookup=await service.LookupBracketPlayers(new() {TournamentSlug=slug,PlayerName=name},default);
+            Assert(lookup.Players.Single().StartggPlayerId==100 && lookup.Players[0].Prefix=="ONi","documented prefix forms match the separate sponsor field");
+        }
+        Assert((await service.LookupBracketPlayers(new() {TournamentSlug=slug,PlayerName="lucky"},default)).Players.Count==2,"duplicate gamerTags remain ambiguous");
+        Assert((await service.LookupBracketPlayers(new() {TournamentSlug=slug,PlayerName="Unknown Lucky"},default)).Players.Count==0,"unknown prefixes are never stripped heuristically");
+        Assert((await service.LookupBracketPlayers(new() {TournamentSlug=slug,StartggPlayerId=200},default)).Players.Single().EntrantId==20,"stable external ID selects the intended entrant");
+        Console.WriteLine("PASS sponsor-prefixed/exact/ambiguous/empty player matching and event URL discovery");
     }
 
     private static async Task BracketValidation()

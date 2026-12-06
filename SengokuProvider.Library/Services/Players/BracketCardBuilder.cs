@@ -6,6 +6,81 @@ namespace SengokuProvider.Library.Services.Players;
 
 public static class BracketCardBuilder
 {
+    public static (List<BracketPlayedSet> Sets, int Byes, string Order) BuildPlayedHistory(
+        IReadOnlyCollection<SetNode> downloaded, int entrantId, string eventSlug)
+    {
+        var completed = downloaded.Where(set => set.State == 3).ToList();
+        if (completed.Any(set => string.IsNullOrWhiteSpace(set.Id)) || completed.Select(set => set.Id).Distinct().Count() != completed.Count)
+            throw new IncompleteBracketException("Completed set identities are missing or duplicated.");
+        var played = new List<SetNode>();
+        int byes = 0;
+        foreach (var set in completed)
+        {
+            var group = set.PhaseGroup;
+            if (group?.Id is not > 0 || group.Phase?.Id is not > 0 || group.Phase.PhaseOrder == null)
+                throw new IncompleteBracketException("Completed sets are missing their phase or pool identity.");
+            if (group.BracketType is not ("SINGLE_ELIMINATION" or "DOUBLE_ELIMINATION" or "ROUND_ROBIN"))
+                throw new ArgumentException("This singles bracket format is not supported.");
+            var slots = set.Slots;
+            if (slots?.Count != 2 || slots.Any(slot => slot == null) || slots.Count(slot => slot.Entrant?.Id == entrantId) != 1)
+                throw new IncompleteBracketException("A completed set does not identify the selected entrant and opponent slots.");
+            var opponent = slots.Single(slot => slot.Entrant?.Id != entrantId);
+            if (opponent.Entrant == null && (opponent.Seed?.IsBye == true || opponent.PrereqType == "bye"))
+            {
+                if (set.WinnerId != entrantId)
+                    throw new IncompleteBracketException("A completed bye does not identify the advancing entrant.");
+                byes++;
+                continue;
+            }
+            if (slots.Any(slot => slot.Entrant?.Id is not > 0 || slot.Entrant.Participants?.Count != 1 ||
+                slot.Entrant.Participants[0].Player?.Id is not > 0))
+                throw new IncompleteBracketException("A completed singles set is missing a confirmed player identity.");
+            if (set.WinnerId is > 0 && !slots.Any(slot => slot.Entrant!.Id == set.WinnerId))
+                throw new IncompleteBracketException("A completed set winner does not match either entrant.");
+            played.Add(set);
+        }
+        var result = new List<BracketPlayedSet>();
+        foreach (var pool in played.GroupBy(set => set.PhaseGroup!.Id)
+            .OrderBy(group => group.First().PhaseGroup!.Phase!.PhaseOrder).ThenBy(group => group.Key))
+        {
+            var remaining = pool.ToDictionary(set => set.Id, StringComparer.Ordinal);
+            while (remaining.Count > 0)
+            {
+                // Published progression is authoritative. Timestamps order independent rows;
+                // missing/tied times use a stable ID, never an invented played-at timestamp.
+                var next = remaining.Values.Where(set => !set.Slots!.Any(slot =>
+                    slot.PrereqType == "set" && slot.PrereqId != null && remaining.ContainsKey(slot.PrereqId)))
+                    .OrderBy(set => set.CompletedAt is > 0 ? set.CompletedAt : long.MaxValue)
+                    .ThenBy(set => set.Id, StringComparer.Ordinal).FirstOrDefault()
+                    ?? throw new IncompleteBracketException("Completed set progression contains a cycle.");
+                remaining.Remove(next.Id);
+                var own = next.Slots!.Single(slot => slot.Entrant!.Id == entrantId);
+                var other = next.Slots!.Single(slot => slot.Entrant!.Id != entrantId);
+                var opponent = other.Entrant!;
+                var player = opponent.Participants![0].Player!;
+                var group = next.PhaseGroup!;
+                result.Add(new BracketPlayedSet {
+                    SetId=next.Id, SetUrl=$"https://www.start.gg/{eventSlug}/set/{Uri.EscapeDataString(next.Id)}",
+                    Sequence=result.Count+1, PhaseId=group.Phase!.Id, PhaseGroupId=group.Id,
+                    PhaseName=group.Phase.Name, PoolName=group.DisplayIdentifier,
+                    RoundLabel=next.FullRoundText, Round=next.Round,
+                    OpponentEntrantId=opponent.Id, OpponentStartggPlayerId=player.Id,
+                    OpponentName=opponent.Name ?? player.GamerTag,
+                    Result=next.WinnerId is not > 0 ? "Unresolved" : next.WinnerId == entrantId ? "Win" : "Loss",
+                    PlayerScore=PublishedScore(own), OpponentScore=PublishedScore(other),
+                    DisplayScore=next.DisplayScore?.Any(char.IsLetterOrDigit) == true ? next.DisplayScore : null,
+                    CompletedAt=PublishedTime(next.CompletedAt), StartedAt=PublishedTime(next.StartedAt)
+                });
+            }
+        }
+        return (result, byes, played.Any(set => PublishedTime(set.CompletedAt) == null)
+            ? "PhaseProgressionFallback" : "PhaseProgressionCompletion");
+    }
+    private static double? PublishedScore(Slot slot) => slot.Standing?.Stats?.Score?.Value is double value &&
+        double.IsFinite(value) && value >= 0 ? value : null;
+    private static DateTimeOffset? PublishedTime(long? value) => value is > 0 and <= 253402300799
+        ? DateTimeOffset.FromUnixTimeSeconds(value.Value) : null;
+
     public static List<ExpectedOpponent> BuildPath(PhaseGroup group, int entrantId)
     {
         var nodes = group.Sets?.Nodes ?? throw new ArgumentException("No bracket sets are available.");

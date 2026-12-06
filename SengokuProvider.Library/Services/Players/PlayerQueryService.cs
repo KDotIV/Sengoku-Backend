@@ -865,14 +865,28 @@ namespace SengokuProvider.Library.Services.Players
                     (string?)e["name"] ?? "Unknown", (string?)e.SelectToken("videogame.name"))).ToList();
                 return result; // The caller chooses the game event explicitly.
             }
-            if (request.StartggPlayerId is <= 0 || request.PlayerName?.Length > 100 ||
-                (request.StartggPlayerId == null && string.IsNullOrWhiteSpace(request.PlayerName)))
-                throw new ArgumentException("Supply a player ID or gamerTag with the game event URL.");
+            if (request.StartggPlayerId is <= 0 || request.PlayerName?.Length > 100)
+                throw new ArgumentException("Supply a positive player ID or a player name of at most 100 characters.");
+            if (request.StartggPlayerId == null && string.IsNullOrWhiteSpace(request.PlayerName))
+            {
+                var ev = await ReadBracketQuery(new GraphQLRequest { Query = """
+                    query BracketEventDiscovery($slug: String!) {
+                      event(slug: $slug) { id slug name type teamRosterSize {maxPlayers} videogame {name} }
+                    }
+                    """, Variables = new { slug } }, data => {
+                        if (data["event"] is not JObject value || !IsSinglesEvent(value))
+                            throw new ArgumentException("A public singles event is required.");
+                        return value;
+                    }, ct);
+                result.Events.Add(new(RequiredId(ev), (string?)ev["slug"] ?? slug,
+                    (string?)ev["name"] ?? "Unknown", (string?)ev.SelectToken("videogame.name")));
+                return result;
+            }
             var entrants = await ReadBracketPages(page => new GraphQL.GraphQLRequest { Query = """
                 query BracketEntrants($slug: String!, $page: Int!) {
                   event(slug: $slug) { id type teamRosterSize { maxPlayers }
                     entrants(query: {page: $page, perPage: 50}) {
-                      pageInfo {total totalPages page} nodes {id participants {player {id gamerTag}}} } } }
+                      pageInfo {total totalPages page} nodes {id participants {player {id gamerTag prefix}}} } } }
                 """, Variables = new { slug, page } }, data =>
                 {
                     var ev = data["event"];
@@ -885,8 +899,14 @@ namespace SengokuProvider.Library.Services.Players
                 if (participants?.Count != 1 || participants[0]["player"] is not JObject player) continue;
                 int id = RequiredId(player);
                 string tag = (string?)player["gamerTag"] ?? "Unknown";
-                if (request.StartggPlayerId.HasValue ? id == request.StartggPlayerId : string.Equals(tag, request.PlayerName?.Trim(), StringComparison.OrdinalIgnoreCase))
-                    result.Players.Add(new(id, RequiredId(entrant), tag));
+                string? prefix = ((string?)player["prefix"])?.Trim();
+                string? name = request.PlayerName?.Trim();
+                bool matchesName = string.Equals(tag, name, StringComparison.OrdinalIgnoreCase) ||
+                    (!string.IsNullOrWhiteSpace(prefix) &&
+                        (string.Equals($"{prefix} {tag}", name, StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals($"{prefix} | {tag}", name, StringComparison.OrdinalIgnoreCase)));
+                if (request.StartggPlayerId.HasValue ? id == request.StartggPlayerId : matchesName)
+                    result.Players.Add(new(id, RequiredId(entrant), tag) { Prefix = prefix });
             }
             result.Players = result.Players.DistinctBy(x => (x.StartggPlayerId, x.EntrantId)).ToList();
             return result;
@@ -896,7 +916,7 @@ namespace SengokuProvider.Library.Services.Players
             var identity = await ReadBracketQuery(new GraphQL.GraphQLRequest { Query = """
                 query BracketIdentity($playerId: ID!, $slug: String!) {
                   player(id: $playerId) { id user { id } }
-                  event(slug: $slug) { id slug name state type startAt teamRosterSize { maxPlayers } } }
+                  event(slug: $slug) { id slug name state type startAt numEntrants teamRosterSize { maxPlayers } } }
                 """, Variables = new { playerId, slug = eventSlug } }, data =>
                 {
                     if ((int?)data.SelectToken("player.id") != playerId || data["event"] is not JObject ev || !IsSinglesEvent(ev))
@@ -920,6 +940,35 @@ namespace SengokuProvider.Library.Services.Players
                 throw new ArgumentException("No confirmed singles assignment is available for this player in the event.");
             identity.Event.UserEntrant = entrant;
             return identity.Event;
+        }
+        public async Task<List<SetNode>> QueryBracketPlayedSets(int entrantId, int eventId, CancellationToken ct)
+        {
+            if (entrantId <= 0 || eventId <= 0) throw new ArgumentException("Positive entrant and event IDs are required.");
+            var rows = await ReadBracketPages(page => new GraphQLRequest { Query = """
+                query BracketPlayedSets($entrantId: ID!, $page: Int!) {
+                  entrant(id: $entrantId) { id event {id}
+                    paginatedSets(page: $page, perPage: 50, sortType: STANDARD, filters: {state: [3], showByes: true}) {
+                      pageInfo {total totalPages page}
+                      nodes { id identifier state round fullRoundText winnerId completedAt startedAt
+                        displayScore(mainEntrantId: $entrantId) event {id}
+                        phaseGroup {id displayIdentifier bracketType phase {id name phaseOrder}}
+                        slots(includeByes: true) {id prereqId prereqType prereqPlacement seed {isBye}
+                          entrant {id name participants {player {id gamerTag}}}
+                          standing {stats {score {value displayValue}}} }
+                      }
+                    }
+                  }
+                }
+                """, Variables = new { entrantId, page } }, data => {
+                    if (data["entrant"] is not JObject entrant || (int?)entrant["id"] != entrantId ||
+                        (int?)entrant.SelectToken("event.id") != eventId)
+                        throw new ApplicationException("Start.gg returned inconsistent entrant history identity.");
+                    return entrant["paginatedSets"];
+                }, ct);
+            var sets = rows.Select(row => row.ToObject<SetNode>()!).ToList();
+            if (sets.Any(set => set.Event?.Id != eventId))
+                throw new ApplicationException("Start.gg returned sets from another event.");
+            return sets;
         }
         public async Task<BracketPlayerCard> QueryBracketPlayerCard(int playerId, DateTimeOffset asOf, CancellationToken ct)
         {

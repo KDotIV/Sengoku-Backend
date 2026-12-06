@@ -1,4 +1,4 @@
-﻿namespace SengokuProvider.Library.Models.Players
+namespace SengokuProvider.Library.Models.Players
 {
     public class BracketVictoryPathData
     {
@@ -29,7 +29,10 @@
         public int? StartggPlayerId { get; set; }
     }
     public sealed record BracketEventChoice(int EventId, string EventSlug, string Name, string? Game);
-    public sealed record BracketPlayerChoice(int StartggPlayerId, int EntrantId, string GamerTag);
+    public sealed record BracketPlayerChoice(int StartggPlayerId, int EntrantId, string GamerTag)
+    {
+        public string? Prefix { get; init; }
+    }
     public sealed class BracketLookupResult
     {
         public List<BracketEventChoice> Events { get; set; } = [];
@@ -60,6 +63,34 @@
         public string State { get; set; } = "AwaitingAssignment";
         public List<ExpectedOpponent> Path { get; set; } = [];
         public List<BracketPlayerCard> Players { get; set; } = [];
+        public int? FinalPlacement { get; set; }
+        public int? EntrantCount { get; set; }
+        // Old persisted captures deliberately remain NotCaptured/null until an explicit refresh.
+        public string PlayedSetsStatus { get; set; } = "NotCaptured";
+        public string? PlayedSetsOrder { get; set; }
+        public int? ByeCount { get; set; }
+        public List<BracketPlayedSet>? PlayedSets { get; set; }
+    }
+    public sealed class BracketPlayedSet
+    {
+        public string SetId { get; set; } = "";
+        public string SetUrl { get; set; } = "";
+        public int Sequence { get; set; }
+        public int PhaseId { get; set; }
+        public int PhaseGroupId { get; set; }
+        public string? PhaseName { get; set; }
+        public string? PoolName { get; set; }
+        public string RoundLabel { get; set; } = "";
+        public int Round { get; set; }
+        public int OpponentEntrantId { get; set; }
+        public int OpponentStartggPlayerId { get; set; }
+        public string OpponentName { get; set; } = "";
+        public string Result { get; set; } = "Unresolved";
+        public double? PlayerScore { get; set; }
+        public double? OpponentScore { get; set; }
+        public string? DisplayScore { get; set; }
+        public DateTimeOffset? CompletedAt { get; set; }
+        public DateTimeOffset? StartedAt { get; set; }
     }
     public sealed class BracketPlayerCard
     {
