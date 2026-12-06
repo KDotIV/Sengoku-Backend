@@ -1,10 +1,8 @@
 # Private library release operations
 
-Status, December 5, 2026 Eastern: the private feed and identities already exist.
-The three `1.0.0-rc.1` packages build and pass content inspection and independent
-consumer startup tests locally. **No package has been published by this change.**
-The new workflow is on a feature branch; existing federation permits publishing only
-from reviewed Backend `master`. No federation or feed grants were broadened.
+Status, December 5, 2026 Eastern: the three **`1.0.0-rc.1`** packages are published
+and promoted to the private Prerelease view. Hosted publisher, reader and negative-access
+checks passed. The temporary test identity was removed. See the release record below.
 
 ## Existing artifact repository
 
@@ -39,8 +37,9 @@ proved reader OIDC/feed-index access, not an actual package restore.
 
 ## Deliberate release
 
-After review/merge, dispatch **Publish private libraries** on `master`, version
-`1.0.0-rc.1`, `publish: true`, with release notes. Dispatch with `publish: false` to
+For a future release, dispatch **Publish private libraries** on `master` with a new
+unique coordinated version, `publish: true`, and release notes. Version `1.0.0-rc.1`
+is already published and must not be reused. Dispatch with `publish: false` to
 validate only. Nothing is published on pushes or pull requests. The existing required
 `Regression and security boundaries` PR job also verifies package contents/consumers.
 
@@ -92,27 +91,59 @@ Junes has no application project yet: do not invent one or add both library refe
 just to satisfy packaging. When its catalog adapter is implemented, choose only the
 needed package, pin the approved release, commit its lock file, and use locked restore.
 
-Before promoting this candidate, record the following actual hosted-runner results:
+## Completed first release — December 5, 2026 Eastern
 
-| Check | Current evidence / remaining gate |
+All three packages are published at **`1.0.0-rc.1`** from Backend source
+`d15ea5995146e62b78d7934a23fb457f502a0c74` and promoted to the **private Prerelease view**.
+The publisher and reader downloaded identical package bytes; SHA-256 values below
+were compared across the two hosted runners. Local, Prerelease and Release views
+remain private. The real Reader and Publisher roles and federation bindings are unchanged.
+
+| Package | SHA-256 |
 | --- | --- |
-| Package contents / graph / hashes | Local validator passed; only intended DLL/README/NuGet metadata. |
-| Minimal hosts / runtime credential separation | Both isolated consumers passed; no source references or unintended hosted services. |
-| Reader authorized NuGet restore | Pending first publication and Junes federated reader run; feed-index success alone is insufficient. |
-| Publisher upload and fresh download | Pending master workflow execution; local administrator credentials are not a substitute. |
-| Anonymous package downloads | Workflow enforces 401/403 for each package after publication; existing feed-index denial is separate evidence. |
-| Reader attempts publish | Pending real reader token and a valid package upload request; require authorization denial, not a duplicate-version error. |
-| Unrelated identity | Pending authenticated identity with no feed/view grant, fresh caches and a real package request. |
-| Wrong repository / subject | Exact bindings read back; pending attempted token exchanges from a nonmatching GitHub context. |
-| Revoked access | Pending coordinated temporary test grant/revocation, fresh token/cache and propagation check; do not revoke an active consumer casually. |
-| Independent deployment | Workflow has no host deploy or consumer-upgrade step; no deployment performed. |
+| `Sengoku.Observability` | `568063f07ef6f7bce8090bd73671035481357aba9b06d6072af2444a2223f007` |
+| `SengokuProvider.Library` | `6ad40866b9f73dfff7b5352736ecedd4f5eac4b30d5a3f18ea3d43e6c6b67279` |
+| `SengokuDispatcher.Library` | `ad7400809558a1285fb7722e63ce524d1c8c8844e336fdde93e6b5e062535bc3` |
 
-After these gates pass, promote the three versions together to the private Prerelease
-view (stable releases use Release). Use the Azure Artifacts UI or authenticated
-`PATCH .../Sengoku/_apis/packaging/feeds/sengoku-private/nuget/packages/{id}/versions/{version}?api-version=7.1`
-with `{"views":{"op":"add","path":"/views/-","value":"Prerelease"}}`.
-Read back each view membership and record the validating run URLs. Promotion is
-intentionally separate from upload until reader/access acceptance is available.
+| Acceptance check | Observed result |
+| --- | --- |
+| Publisher federation and release | [Backend run 47605342780](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47605342780) passed: six regression harnesses, package inspection, clean consumers, upload and fresh private-feed restore. |
+| Reader restore and runtime separation | [Junes run 47606107242](https://github.com/KDotIV/Sengoku-Junes/actions/runs/47606107242) passed: fresh isolated Provider and Dispatcher restores, internal dependency graph, locked restore, publish and minimal host startup with feed credentials removed. No unintended hosted workers started. |
+| Anonymous downloads | Actual requests for all three packages returned HTTP 401. |
+| Reader publish | Real Reader upload was denied with HTTP 403; a duplicate-version conflict was not accepted as proof. |
+| Unrelated identity | [Initial denial](https://github.com/KDotIV/Sengoku-Junes/actions/runs/47605873438): authenticated temporary identity, project-view permission only, package GET HTTP 403. |
+| Temporary Reader grant | [Granted access](https://github.com/KDotIV/Sengoku-Junes/actions/runs/47605989042): fresh federation and uncached package GET HTTP 200. |
+| Revoked access | [Revocation check](https://github.com/KDotIV/Sengoku-Junes/actions/runs/47606104779): new hosted runner/token and uncached package GET HTTP 403 after the grant was removed. |
+| Wrong repository and subject | Junes attempting publisher federation, and [non-main Junes attempting reader federation](https://github.com/KDotIV/Sengoku-Junes/actions/runs/47606109661), both returned HTTP 401 / AADSTS700213 with no access token. |
+| Cleanup | Temporary application, federation, service principal, Azure DevOps enrollment and project permission removed; no probe feed grant remains. Read-back verified 2026-12-06T04:03:57.5619732+00:00. |
+| Independent release | Package workflow contains no application deployment or consumer-upgrade step. Backend QA remains on the separately deployed reviewed source; Junes still has no application host to deploy. |
+
+Temporary test identity: client `206b2465-845c-4740-a539-48f7940a1fa2`, service
+principal `0d5db22c-a74c-4147-986e-4e32476bf776`, Azure DevOps identity
+`95abae13-2e66-6974-bf13-477f782e39ca`. These identifiers describe the **removed**
+probe and must not be reused as configuration. The real reader identity is
+`5e946633-f4b2-6a90-95b4-2b6fc0f0df03`; publisher is
+`55ddc94a-4d13-65a4-a7e0-bd1a019e1c8a`.
+
+Hosted run artifacts retain sanitized manifests, dependency lock files, test results
+and release notes for 90 days. Private `.nupkg` files remain only in Azure Artifacts.
+The checksums and run links above are the durable release record. Earlier verification
+runs rejected Entra's HTTP 401 because the test expected 400; the corrected test still
+requires an exact missing-federation error and no token. The successful runs above
+supersede those test-harness failures.
+
+Junes's manual `Verify private package release` workflow defaults to the approved
+`1.0.0-rc.1` and pins the Backend verification source above. Future versions require
+an explicit source/version update and new acceptance evidence. Do not republish this
+immutable version. Application implementation, selective adapter registration and
+committed application lock files remain the next Junes work package; no application
+was invented to satisfy this package handoff.
+
+## Future promotion
+
+After a future candidate passes the same gates, promote its three versions together
+to the private Prerelease view (stable releases use Release). Read back every view
+membership and retain the validating run URLs. Promotion remains separate from upload.
 
 ## References
 
