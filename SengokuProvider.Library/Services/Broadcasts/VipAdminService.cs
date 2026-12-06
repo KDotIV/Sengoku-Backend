@@ -36,9 +36,11 @@ public sealed class VipAdminService(JunesVipClient client, ILogger<VipAdminServi
         if (!VipSourceValidation.ValidKey(key) || source!.Key != key || source.Version == int.MaxValue)
             throw new ArgumentException("The source key must match the route and its version must be editable.");
         var saved = await client.SaveAsync(key, source, ct);
+        // Keep audit fields on one line even if a future caller relaxes input validation.
         logger.LogInformation(SavedEvent,
             "VIP source edit accepted: AdministratorUserId={AdministratorUserId} SourceKey={SourceKey} Version={Version} RequestId={RequestId} TraceId={TraceId}",
-            userId, key, saved.Version, requestId, Activity.Current?.TraceId.ToString());
+            userId, key.ReplaceLineEndings(string.Empty), saved.Version,
+            requestId.ReplaceLineEndings(string.Empty), Activity.Current?.TraceId.ToString());
         return saved;
     }
 }

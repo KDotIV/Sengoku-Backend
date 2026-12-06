@@ -107,7 +107,9 @@ Invalid responses become 502; deadline expiration becomes 504. A failed acknowle
 not proof that Junes failed to commit.
 
 Provider emits structured `VipSourceSaved` event 8401 after a confirmed save: authenticated
-administrator ID, source key, accepted version, request ID and trace ID. Retain these information
+administrator ID, source key, accepted version, request ID and trace ID. String audit fields
+normalize line endings before logging; invalid source keys are still rejected before any call.
+Retain these information
 logs in the normal operational sink with appropriate access controls. Junes separately audits
 the gateway identity and persisted definition/version. A lost acknowledgement may leave only
 the Junes audit, which must be reconciled when investigating ambiguous writes.
@@ -127,6 +129,10 @@ It covers anonymous/non-admin/malformed identities before body validation, missi
 identity-mismatched CSRF, zero denied upstream calls, fixed forwarding, versioned results,
 safe upstream errors, response bounds, cancellation, disabled configuration and single sends.
 The Provider security inventory requires the new controller's explicit Admin role.
+Audit tests reject invalid keys without logging accepted changes and verify that CR/LF and
+Unicode line separators cannot forge multiline correlation fields. The initial scan of
+commit `912466a` traced a route key to the structured log (`cs/log-forging`). The fix sanitizes
+at the log boundary as well as retaining canonical input validation; no rule is suppressed.
 
 `VipSessionChecks` uses the production Provider bootstrap, real login/session storage in
 disposable PostgreSQL and HTTPS with a pinned synthetic certificate. It covers anonymous,

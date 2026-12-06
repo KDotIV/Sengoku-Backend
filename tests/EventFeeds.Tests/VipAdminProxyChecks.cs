@@ -93,6 +93,7 @@ static class VipAdminProxyChecks
             Check(response.StatusCode == HttpStatusCode.BadRequest, "Authorized invalid input rejected");
         }
         Check(transport.Calls == 0, "Validation failures cause zero upstream calls");
+        Check(audit.Entries.Count == 0, "Denied or invalid input cannot forge accepted audit entries");
         using (var response = await Send(HttpMethod.Put, "Admin", adminCsrf, json))
         {
             Check(response.StatusCode == HttpStatusCode.OK, "Authorized write succeeds");
@@ -143,6 +144,12 @@ static class VipAdminProxyChecks
             using var cancelled = new CancellationTokenSource(); cancelled.Cancel();
             try { await scope.ServiceProvider.GetRequiredService<JunesVipClient>().ListAsync(cancelled.Token); throw new Exception("Cancellation ignored"); }
             catch (OperationCanceledException) { }
+            var administrator = new ClaimsPrincipal(new ClaimsIdentity([
+                new Claim(ClaimTypes.NameIdentifier, "9"), new Claim(ClaimTypes.Role, "Admin")
+            ], "SyntheticServiceCaller"));
+            await service.SaveAsync(administrator, Source.Key, Source, "request\r\nforged\u0085next\u2028third\u2029fourth", default);
+            Check(Equals(audit.Entries.Last()["RequestId"], "requestforgednextthirdfourth"),
+                "Audit fields cannot introduce forged lines, including Unicode line separators");
         }
         Check(!new JunesVipOptions { BaseUrl = "http://unsafe.test", GatewayKey = Key }.IsValid(), "HTTPS required");
         Check(!new JunesVipOptions { BaseUrl = "https://host.test/path", GatewayKey = Key }.IsValid(), "Base URL must be an origin");
