@@ -1,7 +1,7 @@
 #requires -Version 7.4
 param(
-    [Parameter(Mandatory)][ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?$')][string] $Version,
-    [Parameter(Mandatory)][string] $PackageDirectory
+    [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?$')][string] $Version,
+    [string] $PackageDirectory
 )
 $ErrorActionPreference = 'Stop'
 $repositoryRoot = Split-Path $PSScriptRoot -Parent
@@ -19,10 +19,24 @@ function Get-PublisherToken {
     Write-Host "::add-mask::$token"
     return $token
 }
-if ($env:GITHUB_ACTIONS -ne 'true' -or $env:GITHUB_REPOSITORY -ne 'KDotIV/Sengoku-Backend' -or
-    $env:GITHUB_REF -ne 'refs/heads/master' -or $env:GITHUB_EVENT_NAME -ne 'workflow_dispatch') {
-    throw 'Publication is restricted to deliberate Backend master-branch GitHub releases.'
+function Get-PackagePublicationPlan([object[]] $Manifest, [hashtable] $PublishedPackages) {
+    $upload = @(); $verified = @()
+    foreach ($entry in $Manifest) {
+        if (!$PublishedPackages.ContainsKey($entry.id)) { $upload += $entry.id; continue }
+        $existing = $PublishedPackages[$entry.id]
+        if ($existing.deleted -or !$existing.sha256 -or $existing.sha256 -cne $entry.sha256) {
+            throw "Existing immutable package differs or was deleted: $($entry.id). No package may be overwritten."
+        }
+        $verified += $entry.id
+    }
+    return @{uploadIds=$upload;verifiedExistingIds=$verified}
 }
+
+if ($MyInvocation.InvocationName -eq '.') { return }
+if (!$Version -or !$PackageDirectory) { throw 'Version and package directory are required.' }
+. (Join-Path $PSScriptRoot 'Resolve-LibraryRelease.ps1')
+$release = Get-CurrentLibraryReleasePlan $Version $true
+if (!$release.ready -or !$release.publish -or $release.version -cne $Version) { throw "Release gate denied publication: $($release.reason)" }
 Push-Location $repositoryRoot
 $environmentNames = @('ARTIFACTS_CREDENTIALPROVIDER_EXTERNAL_FEED_ENDPOINTS',
     'ARTIFACTS_CREDENTIALPROVIDER_SESSIONTOKENCACHE_ENABLED','ARTIFACTS_CREDENTIALPROVIDER_MSAL_FILECACHE_ENABLED')
@@ -31,7 +45,7 @@ foreach ($name in $environmentNames) { $oldEnvironment[$name] = [Environment]::G
 try {
     if (@(git status --porcelain).Count) { throw 'Release checkout must be clean.' }
     $commit = (git rev-parse HEAD).Trim()
-    if ($LASTEXITCODE -ne 0 -or $commit -ne $env:GITHUB_SHA) { throw 'Release source does not match the workflow commit.' }
+    if ($LASTEXITCODE -ne 0 -or $commit -cne $release.sourceCommit) { throw 'Release source does not match the verified deployment commit.' }
     $PackageDirectory = (Resolve-Path -LiteralPath $PackageDirectory).Path
     $manifestPath = Join-Path $PackageDirectory 'evidence/package-manifest.json'
     $manifest = @(Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json)
@@ -46,35 +60,49 @@ try {
             throw "Package checksum, version or source mismatch: $id."
         }
     }
+    $release | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $PackageDirectory 'evidence/deployment-verification.json')
     $token = Get-PublisherToken
     $headers = @{ Authorization = 'Bearer ' + $token }
     $identity = Request-Json 'https://dev.azure.com/BattleLedger/_apis/connectionData' $headers
     if ($identity.authenticatedUser.id -ne $publisherIdentity) { throw 'The authenticated identity is not the designated package publisher.' }
-    # Check all three before uploading any; still fail on a server-side collision/race.
+    $index = Request-Json $feed $headers
+    $flat = ($index.resources | Where-Object { $_.'@type' -eq 'PackageBaseAddress/3.0.0' } | Select-Object -First 1).'@id'
+    if (!$flat -or ([Uri]$flat).Scheme -ne 'https' -or ([Uri]$flat).Host -ne 'pkgs.dev.azure.com') { throw 'Unexpected package download endpoint.' }
+    # Validate all existing bytes before uploading anything. This safely resumes a partial upload
+    # and turns duplicate completion events into verified no-ops, without --skip-duplicate.
+    $publishedPackages = @{}
     $isRelease = if ($Version.Contains('-')) { 'false' } else { 'true' }
     foreach ($id in $ids) {
         $existing = Request-Json ($feedApi + "/packages?packageNameQuery=$id&includeAllVersions=true&includeDeleted=true&isRelease=$isRelease&`$top=1000&api-version=7.1") $headers
-        if ($existing.count -ge 1000) { throw 'Package inventory is too large for a safe collision check.' }
-        if (@($existing.value | Where-Object name -EQ $id | ForEach-Object versions | Where-Object version -EQ $Version).Count) {
-            throw "Immutable package version already exists: $id $Version. Choose a new coordinated release version."
+        if ($null -eq $existing.count -or $existing.count -ge 1000 -or @($existing.value).Count -ne $existing.count) { throw 'Incomplete package inventory; collision checks must fail closed.' }
+        $versions = @($existing.value | Where-Object name -EQ $id | ForEach-Object versions | Where-Object version -EQ $Version)
+        if ($versions.Count -gt 1) { throw 'Ambiguous immutable package version.' }
+        if ($versions.Count -eq 1) {
+            if ($versions[0].isDeleted) { throw "Immutable version was deleted and cannot be reused: $id $Version." }
+            $lower = $id.ToLowerInvariant(); $normalizedVersion = $Version.ToLowerInvariant()
+            $url = $flat.TrimEnd('/') + "/$lower/$normalizedVersion/$lower.$normalizedVersion.nupkg"
+            $download = Join-Path $PackageDirectory "$id.existing.nupkg"
+            try {
+                try { Invoke-WebRequest -Uri $url -Headers $headers -OutFile $download -TimeoutSec 60 -MaximumRedirection 5 }
+                catch { throw "Existing package verification failed: $id; response suppressed." }
+                $publishedPackages[$id] = @{deleted=$false;sha256=(Get-FileHash -LiteralPath $download -Algorithm SHA256).Hash.ToLowerInvariant()}
+            } finally { if (Test-Path -LiteralPath $download) { Remove-Item -LiteralPath $download -Force } }
         }
     }
+    $publication = Get-PackagePublicationPlan $manifest $publishedPackages
     $env:ARTIFACTS_CREDENTIALPROVIDER_SESSIONTOKENCACHE_ENABLED = 'false'
     $env:ARTIFACTS_CREDENTIALPROVIDER_MSAL_FILECACHE_ENABLED = 'false'
     $env:ARTIFACTS_CREDENTIALPROVIDER_EXTERNAL_FEED_ENDPOINTS = @{endpointCredentials=@(@{endpoint=$feed;username='sengoku-packages-publisher';password=$token})} | ConvertTo-Json -Compress -Depth 4
-    foreach ($id in $ids) {
-        # No --skip-duplicate: partial releases and collisions remain visible failures.
+    foreach ($id in $ids | Where-Object { $_ -in $publication.uploadIds }) {
+        # Server-side collisions still fail: never suppress a conflicting upload.
         dotnet nuget push (Join-Path $PackageDirectory "$id.$Version.nupkg") --source $feed --api-key AzureArtifacts --timeout 120
-        if ($LASTEXITCODE -ne 0) { throw "Publishing $id failed. Inspect the partial release; never overwrite or hide a collision." }
+        if ($LASTEXITCODE -ne 0) { throw "Publishing $id failed. Rerun to verify existing bytes and complete the partial release; never overwrite a collision." }
     }
     $token = Get-PublisherToken
     $headers = @{ Authorization = 'Bearer ' + $token }
     $env:ARTIFACTS_CREDENTIALPROVIDER_EXTERNAL_FEED_ENDPOINTS = @{endpointCredentials=@(@{endpoint=$feed;username='sengoku-packages-publisher';password=$token})} | ConvertTo-Json -Compress -Depth 4
     & ./tests/Test-LibraryPackages.ps1 -Version $Version -PackageSource $feed -EvidenceDirectory (Join-Path $PackageDirectory 'evidence/private-feed')
     if ($LASTEXITCODE -ne 0) { throw 'Post-publish clean restore failed.' }
-    $index = Request-Json $feed $headers
-    $flat = ($index.resources | Where-Object { $_.'@type' -eq 'PackageBaseAddress/3.0.0' } | Select-Object -First 1).'@id'
-    if (!$flat -or ([Uri]$flat).Host -ne 'pkgs.dev.azure.com') { throw 'Unexpected package download endpoint.' }
     $anonymousResults = @()
     foreach ($id in $ids) {
         $lower = $id.ToLowerInvariant()
@@ -84,10 +112,11 @@ try {
         $anonymousResults += @{package=$id;status=[int]$anonymous.StatusCode}
     }
     @{version=$Version;sourceCommit=$commit;publisherIdentityId=$publisherIdentity;workflowRun=$env:GITHUB_RUN_ID;
-        publishedAtUtc=[DateTimeOffset]::UtcNow;publisherCleanRestore='passed';anonymousDownloads=$anonymousResults;
+        verifiedAtUtc=[DateTimeOffset]::UtcNow;publisherCleanRestore='passed';anonymousDownloads=$anonymousResults;
+        uploadedPackages=@($publication.uploadIds);verifiedExistingPackages=@($publication.verifiedExistingIds);deployments=$release.deployments;
         readerCleanRestore='pending separate Junes validation';promotion='pending reader and negative-access acceptance'} |
         ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $PackageDirectory 'evidence/publish-verification.json')
-    Write-Output 'Published all three packages and verified clean publisher restore and anonymous denial. Reader/negative checks and promotion remain separate gates.'
+    Write-Output "Verified release: $($publication.uploadIds.Count) uploaded, $($publication.verifiedExistingIds.Count) identical existing packages. Clean restore and anonymous denial passed; consumer upgrades and promotion remain separate."
 } finally {
     foreach ($name in $environmentNames) { [Environment]::SetEnvironmentVariable($name,$oldEnvironment[$name]) }
     $headers=$null; $token=$null

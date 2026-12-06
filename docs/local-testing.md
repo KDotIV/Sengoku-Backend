@@ -31,7 +31,8 @@ The test executable constructs configuration without inheriting developer appset
 ## Coverage and limits
 
 Repository working agreements live in [AGENTS.md](../AGENTS.md). Pull requests to `master`
-run the six regression executables in the `Regression and security boundaries` job without
+run the six regression executables and `tests/Test-LibraryReleaseAutomation.ps1` in
+the `Regression and security boundaries` job without
 private fixtures or deployment credentials. Configure that job and code scanning as required
 checks in the repository ruleset to enforce merge blocking; adding the workflow does not
 change repository rules. Private database/HTTP integration remains in the existing trusted

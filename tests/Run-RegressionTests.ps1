@@ -38,7 +38,8 @@ try {
     if ($failedSuites.Count -gt 0) {
         throw "Regression suites failed: $($failedSuites -join ', ')"
     }
-    Write-Host 'All six regression harnesses passed.'
+    & ./tests/Test-LibraryReleaseAutomation.ps1
+    Write-Host 'All six regression harnesses and library release automation checks passed.'
 }
 finally {
     $env:BRACKET_TEST_POSTGRES = $previousBracketConnection
