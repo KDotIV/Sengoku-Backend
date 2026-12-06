@@ -1,8 +1,12 @@
-# Sengoku-API
+# Sengoku Backend
 
-Sengoku-API is an open-source API developed by Flow Theory. This API provides various functionalities and can be served locally over HTTPS. This README provides setup instructions, configuration details, and other important information to get you started.
+Sengoku Backend contains the browser-facing Provider API, the Dispatcher background host,
+and shared .NET libraries. Start with the [current context and handoff map](docs/current-context.md)
+and [working agreements](AGENTS.md) before making changes. The map distinguishes implemented
+contracts from proposed Frontend/Junes work and recorded deployment evidence.
 
 ## Table of Contents
+
 - [Prerequisites](#prerequisites)
 - [Installation](#installation)
 - [Configuration](#configuration)
@@ -13,84 +17,85 @@ Sengoku-API is an open-source API developed by Flow Theory. This API provides va
 - [Contributing](#contributing)
 
 ## Prerequisites
-- [.NET 8.0 SDK](https://dotnet.microsoft.com/download/dotnet/8.0)
-- [PostgreSQL](https://www.postgresql.org/download/)
+
+- .NET 10 SDK pinned in [global.json](global.json) (`10.0.404`, allowing newer servicing patches in the same feature band)
+- PowerShell 7.4 or newer for repository scripts
+- PostgreSQL 18 server tools or Docker for the isolated local environment
 - [start.gg Developer Account](https://developer.start.gg/)
 
 ## Installation
+
 1. Clone the repository:
 ```bash
-git clone https://github.com/KDotIV/Sengoku-API.git
-cd Sengoku-API
+git clone https://github.com/KDotIV/Sengoku-Backend.git
+cd Sengoku-Backend
 ```
 
 2. Restore the .NET packages:
 ```bash
-    dotnet restore
+    dotnet restore SengokuProvider.API/SengokuProvider.API.sln
 ```
 
 ## Configuration
-The `appsettings.json` file contains the necessary configuration settings for the API. Here is an example configuration:
 
-```json
-{
-  "Logging": {
-    "LogLevel": {
-      "Default": "Information",
-      "Microsoft.AspNetCore": "Warning"
-    }
-  },
-  "AllowedHosts": "*",
-  "ConnectionStrings": {
-    "AlexandriaConnectionString": ""
-  },
-  "GraphQLSettings": {
-    "Endpoint": "https://api.start.gg/gql/alpha",
-    "Bearer": ""
-  },
-  "ServiceBusSettings": {
-    "AzureWebJobServiceBus": ""
-  }
-}
-```
+Provider and Dispatcher have separate host configuration and credentials. Supply deployment
+settings through environment configuration/secret references; keep local settings private.
+Use the [deployment guide](.github/DEPLOYMENT.md) for the exact setting names and host flags,
+and [account authentication](docs/account-authentication.md) for sessions, CSRF and origins.
+The isolated launcher supplies synthetic configuration without inheriting developer secrets.
 
 ## Database Setup
-The AlexandriaConnectionString is used to connect to your PostgreSQL database. You need to follow the schema provided in the source code to create the necessary tables.
 
-Set up PostgreSQL and create a database.
-Update the AlexandriaConnectionString in appsettings.json with your PostgreSQL connection string.
-Run the database migrations or create the tables manually based on the schema in the source code.
+Database definitions and synthetic fixtures are distributed privately, not in public Git.
+Follow [local testing and fixture import](docs/local-testing.md) to start disposable,
+loopback-only PostgreSQL with the Provider and Dispatcher. Do not point local harnesses
+at QA or production, or commit imported SQL, configuration or credentials.
 
-For resumable bracket processing, apply
-[`001_bracket_processing.sql`](database/migrations/001_bracket_processing.sql)
-before deploying the API and worker. See [the workflow guide](docs/bracket-processing.md)
-for queue configuration, pending responses, recovery, and regression checks.
+The current BracketRunner requires the private snapshot migration in addition to legacy
+bracket prerequisites. Configurable feed cooldowns have their own upgrade section.
+See [bracket processing](docs/bracket-processing.md), [event feeds](docs/event-feeds.md)
+and [coordinated deployment](.github/DEPLOYMENT.md) before a release. Local fixture import
+does not apply deployment migrations.
+
 ## GraphQL Setup
 
 For grouped Application Insights operation tracking, App Service settings, privacy rules,
 and Kusto queries, see [operation logging](docs/operation-logging.md).
-To use the GraphQL functionality, you need to create a developer account on start.gg and obtain an API key.
-
-Sign up or log in to start.gg.
-Create an API key.
-Update the Bearer token in appsettings.json with your start.gg API key.
+Real Start.gg access requires a server-side API token supplied through private configuration.
+The ordinary isolated workflow uses synthetic responses. Follow the opt-in live Start.gg
+instructions in [local testing](docs/local-testing.md) when real-data acceptance is required;
+do not add tokens to tracked files or browser requests.
 
 ## Running the API
-Set up the port for SengokuProvider.API.http:
 
-@SengokuProvider.API_HostAddress = https://localhost:5150
+For the integrated local workflow, import the private fixtures as described in
+[local testing](docs/local-testing.md), then start the isolated hosts/database:
 
-GET {{SengokuProvider.API_HostAddress}}/api/core/Pulse
-Accept: application/json
-Run the API:
-
-```bash
-dotnet run --project SengokuProvider.API
+```powershell
+pwsh ./scripts/Start-LocalEnvironment.ps1
 ```
-Access the API at https://localhost:5150.
+
+Provider is available at `https://localhost:7028`; Dispatcher uses the test-only internal
+boundary at `http://127.0.0.1:7081`. The default environment uses synthetic external
+transports. See the local guide for HTTPS/browser proxy setup and the separately opt-in
+live Start.gg mode. Ctrl+C stops the resources owned by the launcher.
+
+## Packages
+
+The three shared libraries publish to a private feed independently of application artifacts.
+See [consumer requirements](docs/library-packages.md) and
+[release operations](docs/library-package-release.md). Automatic publication follows both
+verified Backend deployments; it does not upgrade Junes or other consumer pins.
 
 ## Contributing
-If you would like to contribute to the development of Sengoku-API, please follow these steps:
+
+For current contracts, use [accounts](docs/account-authentication.md),
+[registration and BracketRunner](docs/registration-bracket-runner-integration.md),
+[VIP administration](docs/vip-admin-integration.md), and
+[private library release operations](docs/library-package-release.md).
+
+The current maintainer workflow uses `master` directly; see [working agreements](AGENTS.md).
+External contributors should use the fork-and-PR workflow below:
 
 1. Fork the repository.
 2. Create a new branch (git checkout -b feature-branch).
