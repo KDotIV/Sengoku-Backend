@@ -45,6 +45,13 @@ co-op ownership, and that rejected requests never reach the Dispatcher transport
 inventory check rejects new unreviewed public writes, missing admin policies and CSRF
 opt-outs. Direct controller checks remain useful for error handling but are not security tests.
 
+VIP administration also has HTTP policy/CSRF tests and real HTTPS session integration.
+Anonymous, ordinary-user, malformed-identity, revoked and forged sessions cannot reach the
+Junes transport. Valid administrators can create, list, resolve version conflicts and disable
+sources. Upstream failures are bounded and writes are never automatically retried. See the
+[VIP frontend handoff and service configuration](vip-admin-integration.md). Junes HTTP is
+synthetic in these checks; no provider polling or QA migration is performed.
+
 The PostgreSQL co-op check uses a one-connection pool and a deterministic allocation-race
 trigger: creation must reuse its connection, reject another owner, and leave an incumbent
 row untouched if its generated ID is claimed before insertion.
