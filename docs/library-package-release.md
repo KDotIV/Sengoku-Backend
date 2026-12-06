@@ -61,6 +61,10 @@ events and all retries derive the same version; different commits remain distinc
 even when their timestamps match. These are development prereleases, not stable
 releases or automatic upgrades of the existing `1.0.0-rc.1` consumer pins.
 
+The pack step explicitly sets NuGet `DeterministicTimestamp` to the source commit's
+Unix timestamp and validates every ZIP entry timestamp. The pinned .NET 10 SDK
+otherwise retains variable ZIP timestamps even with deterministic assemblies.
+
 Publication is serialized per commit and per package version. The feed's immutable
 versions are the final collision boundary. Before uploading any package, the script
 checks all three IDs and downloads every existing matching version to compare its

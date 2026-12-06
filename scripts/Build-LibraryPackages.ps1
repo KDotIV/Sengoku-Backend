@@ -14,11 +14,13 @@ try {
     New-Item -ItemType Directory -Path $OutputDirectory | Out-Null
     $commit = (git rev-parse HEAD).Trim()
     if ($LASTEXITCODE -ne 0) { throw 'Source commit is required.' }
+    $commitTimestamp = (git show -s --format=%ct $commit).Trim()
+    if ($LASTEXITCODE -ne 0 -or $commitTimestamp -notmatch '^[0-9]+$') { throw 'Source commit timestamp is required.' }
     foreach ($id in @('Sengoku.Observability','SengokuProvider.Library','SengokuDispatcher.Library')) {
-        dotnet pack "$id/$id.csproj" -c Release "-p:SengokuPackageVersion=$Version" "-p:RepositoryCommit=$commit" -p:ContinuousIntegrationBuild=true -o $OutputDirectory
+        dotnet pack "$id/$id.csproj" -c Release "-p:SengokuPackageVersion=$Version" "-p:RepositoryCommit=$commit" "-p:DeterministicTimestamp=$commitTimestamp" -p:ContinuousIntegrationBuild=true -o $OutputDirectory
         if ($LASTEXITCODE -ne 0) { throw "Packing $id failed." }
     }
-    & ./tests/Test-LibraryPackages.ps1 -Version $Version -PackageSource $OutputDirectory -PackageDirectory $OutputDirectory -EvidenceDirectory (Join-Path $OutputDirectory 'evidence')
+    & ./tests/Test-LibraryPackages.ps1 -Version $Version -PackageSource $OutputDirectory -PackageDirectory $OutputDirectory -EvidenceDirectory (Join-Path $OutputDirectory 'evidence') -ExpectedPackageTimestamp ([long]$commitTimestamp)
     if ($LASTEXITCODE -ne 0) { throw 'Package consumer verification failed.' }
     Write-Output "Validated private packages: $OutputDirectory"
 } finally { Pop-Location }

@@ -3,7 +3,8 @@ param(
     [Parameter(Mandatory)][ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?$')][string] $Version,
     [Parameter(Mandatory)][string] $PackageSource,
     [string] $PackageDirectory,
-    [Parameter(Mandatory)][string] $EvidenceDirectory
+    [Parameter(Mandatory)][string] $EvidenceDirectory,
+    [Nullable[long]] $ExpectedPackageTimestamp
 )
 $ErrorActionPreference = 'Stop'
 $repositoryRoot = Split-Path $PSScriptRoot -Parent
@@ -26,6 +27,10 @@ if ($PackageDirectory) {
         try {
             $allowed = @('[Content_Types].xml','_rels/.rels',"$id.nuspec","lib/net10.0/$id.dll",'README.md')
             foreach ($entry in $zip.Entries) {
+                if ($null -ne $ExpectedPackageTimestamp) {
+                    $expectedTime = [DateTimeOffset]::FromUnixTimeSeconds($ExpectedPackageTimestamp - ($ExpectedPackageTimestamp % 2)).UtcDateTime
+                    if ($entry.LastWriteTime.DateTime.Ticks -ne $expectedTime.Ticks) { throw "Nondeterministic ZIP timestamp in ${id}: $($entry.FullName)" }
+                }
                 if ($entry.FullName -notin $allowed -and $entry.FullName -notmatch '^package/services/metadata/core-properties/(?:[a-f0-9]+|nuget)\.psmdcp$') {
                     throw "Unexpected package content in ${id}: $($entry.FullName)"
                 }
