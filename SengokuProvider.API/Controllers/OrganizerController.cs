@@ -38,6 +38,10 @@ namespace SengokuProvider.API.Controllers
         [Authorize, ValidateAntiForgeryToken]
         public async Task<IActionResult> CreateTravelCoOp([FromBody] CreateTravelCoOpCommand command)
         {
+            if (User.Identity?.IsAuthenticated != true ||
+                !int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var ownerUserId) || ownerUserId <= 0)
+                return Unauthorized();
+
             if (command == null)
             {
                 _log.LogError("Command is null");
@@ -52,8 +56,6 @@ namespace SengokuProvider.API.Controllers
             }
             try
             {
-                if (!int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var ownerUserId) || ownerUserId <= 0)
-                    return Unauthorized();
                 bool result = await _orgIntakeService.CreateTravelCoOp(command, ownerUserId);
                 if (!result) return Conflict("The co-op could not be created. Please retry.");
                 return new OkObjectResult($"Travel CoOp Successfully Created");

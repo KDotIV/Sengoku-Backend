@@ -12,6 +12,7 @@ public sealed class ExternalServices
     public int GraphQlCalls;
     public int BracketPhase;
     public int BracketHistoryQueries;
+    public ConcurrentDictionary<string, int> BracketValidationQueries { get; } = new();
     public DateTimeOffset BracketStart { get; } = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.AddDays(3).AddHours(1).ToUnixTimeSeconds());
     public HttpMessageHandler Handler() => new Transport(this);
 
@@ -46,7 +47,20 @@ public sealed class ExternalServices
                 Interlocked.Increment(ref state.GraphQlCalls);
                 var now = DateTimeOffset.UtcNow;
                 var query = await request.Content!.ReadAsStringAsync(ct);
-                if (query.Contains("BracketEvents", StringComparison.Ordinal))
+                using var queryRequest = JsonDocument.Parse(query);
+                var querySlug = queryRequest.RootElement.TryGetProperty("variables", out var queryVariables) &&
+                    queryVariables.ValueKind == JsonValueKind.Object && queryVariables.TryGetProperty("slug", out var slugValue)
+                    ? slugValue.GetString() : null;
+                if (querySlug?.StartsWith("tournament/invalid-", StringComparison.Ordinal) == true)
+                {
+                    state.BracketValidationQueries.AddOrUpdate(querySlug, 1, (_, count) => count + 1);
+                    payload = querySlug.Contains("invalid-download", StringComparison.Ordinal)
+                        ? new { data = (object?)null }
+                        : query.Contains("BracketEvents", StringComparison.Ordinal)
+                            ? new { data = new { tournament = (object?)null } }
+                            : new { data = new { player = new { id = 900502 }, @event = new { id = 900002, type = 1, teamRosterSize = new { maxPlayers = 2 } } } };
+                }
+                else if (query.Contains("BracketEvents", StringComparison.Ordinal))
                     payload=new {data=new {tournament=new {id=900001,events=new[] {
                         new {id=900002,slug="tournament/local-anime/event/strive",name="Strive",type=1,teamRosterSize=(object?)null,videogame=new {name="Strive"}},
                         new {id=900003,slug="tournament/local-anime/event/granblue",name="Granblue",type=1,teamRosterSize=(object?)null,videogame=new {name="Granblue"}}}}}};

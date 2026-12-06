@@ -39,6 +39,14 @@ static class ControllerBoundaryChecks
         organizers.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext {
             User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "1")], "test"))
         } };
+        var signedInOwner = organizers.User;
+        // Direct invocation additionally checks the defensive guard; HTTP middleware
+        // tests separately prove that unauthenticated requests never enter the action.
+        organizers.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "1")]));
+        foreach (var body in new[] { null, CoOp(0), CoOp(1) })
+            Check(await organizers.CreateTravelCoOp(body!) is UnauthorizedResult && calls == 0,
+                "a claimed account ID without an authenticated identity cannot reach the workflow");
+        organizers.HttpContext.User = signedInOwner;
         var manager = new EventListenerManager(NullLogger<EventListenerManager>.Instance, Failing<ISocketEngine>(), Failing<IDiscordRegistry>());
         var insights = new DispatcherInsights(dispatcherLog, manager, Failing<ICustomerReportService>(), commands) {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }

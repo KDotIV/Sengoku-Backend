@@ -143,8 +143,10 @@ static class ProviderBoundaryChecks
         builder.Services.AddSingleton(new DispatcherClient(remoteHttp, builder.Configuration, builder.Environment));
         builder.Services.AddScoped<SengokuProvider.Library.Services.Common.CommandProcessor>();
         var coOpCalls = 0;
+        var coOpServiceCalls = 0;
         var ownership = new OrganizerOperations("", null!, null!, null!, null!);
         builder.Services.AddSingleton(BoundaryServiceProxy.For<IOrganizerIntakeService>((_, args) => {
+            coOpServiceCalls++;
             var command = (CreateTravelCoOpCommand)args![0]!;
             var ownerId = (int)args[1]!;
             if (ownerId != command.UserId) return ownership.CreateTravelCoOp(command, ownerId);
@@ -167,7 +169,7 @@ static class ProviderBoundaryChecks
         };
 
         async Task<HttpResponseMessage> Send(HttpMethod method, string path, string? role = null,
-            (string Cookie, string Token)? csrf = null, object? body = null)
+            (string Cookie, string Token)? csrf = null, object? body = null, string? rawJson = null)
         {
             using var request = new HttpRequestMessage(method, path);
             if (role != null) request.Headers.Add("X-Test-Role", role);
@@ -176,6 +178,7 @@ static class ProviderBoundaryChecks
                 request.Headers.Add("X-CSRF-TOKEN", pair.Token);
             }
             if (body != null) request.Content = JsonContent.Create(body);
+            if (rawJson != null) request.Content = new StringContent(rawJson, System.Text.Encoding.UTF8, "application/json");
             return await client.SendAsync(request);
         }
         async Task<(string Cookie, string Token)> Csrf(string? role)
@@ -186,10 +189,10 @@ static class ProviderBoundaryChecks
                 (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("requestToken").GetString()!);
         }
         async Task Status(HttpMethod method, string path, HttpStatusCode expected, string? role = null,
-            (string Cookie, string Token)? csrf = null, object? body = null)
+            (string Cookie, string Token)? csrf = null, object? body = null, string? rawJson = null)
         {
-            using var response = await Send(method, path, role, csrf, body);
-            Check(response.StatusCode == expected, $"{method} {path}: expected {expected}, got {response.StatusCode}");
+            using var response = await Send(method, path, role, csrf, body, rawJson);
+            Check(response.StatusCode == expected, $"{method} {path} ({role ?? "anonymous"}): expected {expected}, got {response.StatusCode}");
         }
         var anonymousCsrf = await Csrf(null);
         var userCsrf = await Csrf("User");
@@ -230,6 +233,25 @@ static class ProviderBoundaryChecks
         await Status(HttpMethod.Post, "/api/user/GetSearchedUsers", HttpStatusCode.BadRequest, csrf: (anonymousCsrf.Cookie, "invalid"));
         await Status(HttpMethod.Post, "/api/user/GetSearchedUsers", HttpStatusCode.OK, csrf: anonymousCsrf);
         var coOp = new CreateTravelCoOpCommand { UserId = 7, UserName = "test", OperationName = "test", FundingGoal = 1, CurrentItems = [], CollabUserIds = [] };
+        var payloads = new[] { "", "null", "{", "{}", JsonSerializer.Serialize(coOp) };
+        foreach (var payload in payloads)
+        {
+            await Status(HttpMethod.Post, "/api/orgs/CreateTravelCoOp", HttpStatusCode.Unauthorized,
+                csrf: anonymousCsrf, rawJson: payload);
+        }
+        foreach (var role in new[] { "MissingId", "MalformedId", "ZeroId", "NegativeId", "OverflowId" })
+        {
+            var invalidPrincipalCsrf = await Csrf(role);
+            foreach (var payload in payloads)
+                await Status(HttpMethod.Post, "/api/orgs/CreateTravelCoOp", HttpStatusCode.Unauthorized,
+                    role, invalidPrincipalCsrf, rawJson: payload);
+        }
+        foreach (var payload in payloads.Take(4))
+            await Status(HttpMethod.Post, "/api/orgs/CreateTravelCoOp", HttpStatusCode.BadRequest,
+                "User", userCsrf, rawJson: payload);
+        var invalidCommand = new CreateTravelCoOpCommand { UserId = 7, UserName = "test", OperationName = "", FundingGoal = 1, CurrentItems = [], CollabUserIds = [] };
+        await Status(HttpMethod.Post, "/api/orgs/CreateTravelCoOp", HttpStatusCode.BadRequest, "User", userCsrf, invalidCommand);
+        Check(coOpServiceCalls == 0, "body variations cannot bypass identity validation or reach the co-op service");
         await Status(HttpMethod.Post, "/api/orgs/CreateTravelCoOp", HttpStatusCode.Unauthorized, csrf: anonymousCsrf, body: coOp);
         await Status(HttpMethod.Post, "/api/orgs/CreateTravelCoOp", HttpStatusCode.BadRequest, "User", body: coOp);
         coOp.UserId = 8;
@@ -243,7 +265,7 @@ static class ProviderBoundaryChecks
             catch (UnauthorizedAccessException) { }
         }
         await app.StopAsync();
-        Console.WriteLine("PASS HTTP CSRF defaults, admin-only Discord controls, no report GET side effects and co-op ownership");
+        Console.WriteLine("PASS HTTP CSRF defaults, admin-only Discord controls, no report GET side effects, identity-before-input validation and co-op ownership");
     }
 
     private static void CheckEndpointPolicies(IServiceProvider services)
@@ -313,8 +335,13 @@ public sealed class BoundaryAuthentication(IOptionsMonitor<AuthenticationSchemeO
     protected override Task<AuthenticateResult> HandleAuthenticateAsync()
     {
         var role = Request.Headers["X-Test-Role"].ToString();
-        if (role is not ("User" or "Admin")) return Task.FromResult(AuthenticateResult.NoResult());
-        var identity = new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, role == "Admin" ? "9" : "7"), new Claim(ClaimTypes.Role, role)], Scheme.Name);
+        if (role is not ("User" or "Admin" or "MissingId" or "MalformedId" or "ZeroId" or "NegativeId" or "OverflowId"))
+            return Task.FromResult(AuthenticateResult.NoResult());
+        var claims = new List<Claim> { new(ClaimTypes.Name, "boundary-" + role), new(ClaimTypes.Role, role == "Admin" ? "Admin" : "User") };
+        if (role != "MissingId") claims.Add(new Claim(ClaimTypes.NameIdentifier, role switch {
+            "Admin" => "9", "MalformedId" => "invalid", "ZeroId" => "0", "NegativeId" => "-1", "OverflowId" => "2147483648", _ => "7"
+        }));
+        var identity = new ClaimsIdentity(claims, Scheme.Name);
         return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(identity), Scheme.Name)));
     }
 }

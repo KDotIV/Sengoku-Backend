@@ -7,11 +7,13 @@ using Newtonsoft.Json.Linq;
 using SengokuProvider.Library.Services.Common;
 using SengokuProvider.Library.Services.Players;
 using SengokuProvider.Library.Models.Common;
+using SengokuProvider.Library.Models.Players;
 
 static class PlayerQueryRetryChecks
 {
     public static async Task Run()
     {
+        await BracketValidation();
         await BracketDownloads();
         await PlayerCards();
         await Failure("null data without errors", (_, _) => Reply("{\"data\":null}"), [1, 1, 1], "null player data");
@@ -78,6 +80,55 @@ static class PlayerQueryRetryChecks
         Console.WriteLine("PASS player cards: six-month window, complete pagination, stable identity, DQ exclusion, top games, unique best placements and private profiles");
     }
 
+    private static async Task BracketValidation()
+    {
+        const string eventSlug = "tournament/test/event/singles";
+        async Task Reject(string name, string json, Func<PlayerQueryService, Task> query, string message)
+        {
+            var calls = 0;
+            using var handler = new QueryResponses(_ => { calls++; return Reply(json); });
+            using var client = Client(handler);
+            try { await query(Service(client)); throw new Exception("Validation was not rejected: " + name); }
+            catch (ArgumentException ex) { Assert(ex.Message == message, name + ": original validation message preserved"); }
+            Assert(calls == 1, name + ": successful validation response must not be retried");
+        }
+        Task Lookup(PlayerQueryService service) => service.LookupBracketPlayers(new BracketLookupRequest { TournamentSlug = eventSlug, PlayerName = "test" }, default);
+        await Reject("missing tournament", "{\"data\":{\"tournament\":null}}",
+            service => service.LookupBracketPlayers(new() { TournamentSlug = "tournament/missing" }, default),
+            "Tournament not found or its events are not public.");
+        await Reject("non-singles lookup", "{\"data\":{\"event\":{\"id\":1,\"type\":1,\"teamRosterSize\":{\"maxPlayers\":2}}}}", Lookup,
+            "A public singles event is required.");
+        await Reject("missing event", "{\"data\":{\"event\":null}}", Lookup, "A public singles event is required.");
+        await Reject("missing player", "{\"data\":{\"player\":null,\"event\":{\"id\":1,\"type\":1}}}",
+            service => service.QueryBracketEvent(eventSlug, 10, default), "The player and a public singles event are required.");
+        await Reject("non-singles snapshot", "{\"data\":{\"player\":{\"id\":10},\"event\":{\"id\":1,\"type\":1,\"teamRosterSize\":{\"maxPlayers\":2}}}}",
+            service => service.QueryBracketEvent(eventSlug, 10, default), "The player and a public singles event are required.");
+
+        var transportCalls = 0;
+        using (var handler = new QueryResponses(_ => ++transportCalls == 1
+            ? Reply("{}", HttpStatusCode.ServiceUnavailable) : Reply("{\"data\":{\"tournament\":{\"events\":[]}}}")))
+        using (var client = Client(handler))
+            Assert((await Service(client).LookupBracketPlayers(new() { TournamentSlug = "tournament/test" }, default)).Events.Count == 0
+                && transportCalls == 2, "transient 503 retries and recovers");
+        var rejectedCalls = 0;
+        using (var handler = new QueryResponses(_ => { rejectedCalls++; return Reply("{}", HttpStatusCode.Forbidden); }))
+        using (var client = Client(handler))
+        {
+            try { await Service(client).LookupBracketPlayers(new() { TournamentSlug = "tournament/test" }, default); throw new Exception("Expected upstream 403"); }
+            catch (GraphQLHttpRequestException ex) { Assert(ex.StatusCode == HttpStatusCode.Forbidden && rejectedCalls == 1, "upstream authorization errors are not retried or reclassified"); }
+        }
+        foreach (var error in new Exception[] { new OperationCanceledException("cancelled"), new InvalidOperationException("programming error") })
+        {
+            var calls = 0;
+            using var handler = new QueryResponses(_ => { calls++; throw error; });
+            using var client = Client(handler);
+            try { await Service(client).LookupBracketPlayers(new() { TournamentSlug = "tournament/test" }, default); throw new Exception("Expected original failure"); }
+            catch (Exception ex) when (ReferenceEquals(ex, error) || error is OperationCanceledException && ex is OperationCanceledException)
+            { Assert(calls == 1, "cancellation/programming errors never retry"); }
+        }
+        Console.WriteLine("PASS bracket validation exceptions/messages and one-attempt failures; transient recovery, cancellation and upstream authorization classification");
+    }
+
     private sealed class QueryResponses(Func<JObject,HttpResponseMessage> respond) : HttpMessageHandler
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken ct) =>
@@ -99,6 +150,8 @@ static class PlayerQueryRetryChecks
             Console.WriteLine("PASS bracket download rejects " + name);
         }
         await Reject("null later page", (page,_) => Reply(page==1 ? BracketPage(page) : "{\"data\":{\"phaseGroup\":null}}"), [1,2,2,2]);
+        await Reject("null sets", (_,_) => Reply("{\"data\":{\"phaseGroup\":{\"id\":7,\"bracketType\":\"SINGLE_ELIMINATION\",\"sets\":null}}}"), [1,1,1]);
+        await Reject("null pagination", (_,_) => Reply("{\"data\":{\"phaseGroup\":{\"id\":7,\"bracketType\":\"SINGLE_ELIMINATION\",\"sets\":{\"nodes\":[],\"pageInfo\":null}}}}"), [1,1,1]);
         await Reject("GraphQL errors with partial data", (page,_) => Reply(page==1 ? BracketPage(page) : "{\"errors\":[{\"message\":\"partial\"}],\"data\":{\"phaseGroup\":{\"id\":7}}}"), [1,2,2,2]);
         await Reject("missing pagination", (_,_) => Reply("{\"data\":{\"phaseGroup\":{\"id\":7,\"bracketType\":\"SINGLE_ELIMINATION\",\"sets\":{\"nodes\":[]}}}}"), [1,1,1]);
         await Reject("duplicate page leaves missing sets", (page,_) => { var body=JObject.Parse(BracketPage(page)); body["data"]!["phaseGroup"]!["sets"]!["nodes"]![0]!["id"]="set-1"; return Reply(body.ToString()); }, [1,2]);

@@ -48,6 +48,31 @@ The PostgreSQL co-op check uses a one-connection pool and a deterministic alloca
 trigger: creation must reuse its connection, reject another owner, and leave an incumbent
 row untouched if its generated ID is claimed before insertion.
 
+For `cs/user-controlled-bypass`, the co-op HTTP tests vary the body (empty, JSON null,
+malformed JSON, missing fields, invalid fields, valid command) independently of identity.
+Missing/malformed/nonpositive/overflowed account claims and unauthenticated principals
+return 401 before action-level body validation; valid identities still receive 400 for
+invalid commands. Rejected requests never reach the co-op service. The production HTTPS
+host additionally tests anonymous, forged and revoked session cookies against body variants.
+
+The CodeQL model linked from the finding classifies method names containing `auth` as
+sensitive, including MVC's `Unauthorized()` response helper. In the earlier co-op action,
+body-validation returns preceded that helper, although `[Authorize]` already protected the
+HTTP action. Resolving the trusted identity before those branches makes the boundary
+explicit without removing input validation or suppressing the rule. This diagnosis follows
+the [query model](https://github.com/github/codeql/blob/ddc0325ff08acb437bfaf503904ab96360fb169a/csharp/ql/lib/semmle/code/csharp/security/SensitiveActions.qll);
+runtime test results do not establish that a subsequent CodeQL scan is clean.
+
+Bracket query regression cases preserve deliberate `ArgumentException` messages after a
+single response (missing tournament/event/player and non-singles formats). The helper
+retries explicit incomplete-response/JSON and transient transport failures; cancellation,
+upstream non-transient HTTP errors and unexpected programming exceptions propagate without
+retry/wrapping. Existing later-page and rate-limit cases still verify bounded downloads.
+HTTPS integration checks distinguish actionable lookup 400s from transient 503s and verify
+that invalid snapshot captures disable their PostgreSQL watch (projected as a null API
+next-check time), while incomplete downloads remain scheduled. Initial snapshot failures retain the existing 503/watch-result
+contract; their error and next-check fields distinguish terminal from retryable failures.
+
 The harness starts the actual Provider and Dispatcher bootstraps. PostgreSQL, SQL functions/triggers, authentication, CSRF, feed creation/connection, tournament intake, outbox publishing, worker handlers, serialization and delivery persistence run normally.
 
 Only external transports are replaced: start.gg supplies a synthetic future tournament, Discord captures acknowledgements/digests, and Service Bus uses an in-process SDK double. Unexpected external HTTP destinations are rejected. This does not test AMQP, broker locks, Azure permissions, live OAuth or real Discord transport; QA readiness probes the actual broker. The Docker option containers PostgreSQL; the .NET hosts run locally.
