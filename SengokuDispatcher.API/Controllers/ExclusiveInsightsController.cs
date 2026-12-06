@@ -5,6 +5,8 @@ using SengokuProvider.Library.Services.Common;
 namespace SengokuDispatcher.API.Controllers
 {
     [ApiController]
+    // /internal is authenticated by DispatcherAccessMiddleware using X-Dispatcher-Key;
+    // browser session cookies are never credentials here. Provider validates CSRF.
     [Route("internal/exclusights/")]
     public class ExclusiveInsightsController : Controller
     {
@@ -67,7 +69,7 @@ namespace SengokuDispatcher.API.Controllers
                 return StatusCode(StatusCodes.Status500InternalServerError, "The request could not be completed.");
             }
         }
-        [HttpGet("GetCustomersReportByGuildId")]
+        [HttpPost("GetCustomersReportByGuildId")]
         public async Task<IActionResult> GetCustomersDataByGuildId(
             [FromQuery] ulong guildId,
             [FromQuery] string? email = null,

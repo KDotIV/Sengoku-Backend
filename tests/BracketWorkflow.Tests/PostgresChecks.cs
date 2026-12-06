@@ -153,8 +153,111 @@ static class PostgresChecks
             Assert(firstIds.All(expandedIds.Contains), "fallback allocation preserves prior mappings");
             Assert(!expandedIds.Contains(generatedId) && !expandedIds.Contains(1), "fallback skips existing IDs");
             Console.WriteLine("PASS PostgreSQL fallback allocation and multiple candidates in one round");
+            await SnapshotConcurrency(scoped,connection,root.FullName);
         }
         finally { await admin.ExecuteAsync($"DROP SCHEMA {schema} CASCADE"); }
     }
     static void Assert(bool condition, string description) { if (!condition) throw new Exception(description); }
+
+    private static async Task SnapshotConcurrency(string scoped, NpgsqlConnection db, string root)
+    {
+        var migration=await File.ReadAllTextAsync(Path.Combine(root,"database/migrations/003_bracket_runner_snapshots.sql"));
+        await db.ExecuteAsync(migration); await db.ExecuteAsync(migration);
+        // A small pool exercises connection return/disposal across many simultaneous callers.
+        await using var source=NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(scoped) { MaxPoolSize=3 }.ConnectionString);
+        var store=new BracketRunnerStore(source);
+        var request=new BracketSnapshotRequest { EventSlug="tournament/test/event/singles",StartggPlayerId=10,ForceRefresh=true };
+        var claims=await Task.WhenAll(Enumerable.Range(0,12).Select(_ => store.Request(request,60,120,default)));
+        Assert(claims.Count(x => x.Lease != null)==1,"only one manual refresh owns the watch across callers");
+        var lease=claims.Single(x => x.Lease != null).Lease!;
+        var snapshot=new BracketSnapshot { WatchId=lease.WatchId,PhaseGroupId=7,StartggPlayerId=10,CapturedAt=DateTimeOffset.UtcNow,State="Active" };
+        Assert(await store.Complete(lease,snapshot,300,false,default),"owned snapshot committed");
+        var limited=await store.Request(request,60,120,default);
+        Assert(limited.Lease==null && limited.Result.Outcome=="Cooldown","manual cooldown persists across instances");
+        Assert((await store.Read(lease.WatchId,60,default))!.Snapshot!.SnapshotId==snapshot.SnapshotId,"committed snapshot can be read publicly");
+        Assert(await store.ClaimDue(120,default)==null,"active interval suppresses automatic refresh");
+        await db.ExecuteAsync("UPDATE bracket_runner_watches SET next_check_at=now()-interval '1 second' WHERE id=@WatchId",new {lease.WatchId});
+        var automatic=await Task.WhenAll(Enumerable.Range(0,8).Select(_ => store.ClaimDue(120,default)));
+        Assert(automatic.Count(x=>x!=null)==1,"SKIP LOCKED claims exactly one automatic job");
+        var oldLease=automatic.Single(x=>x!=null)!;
+        await db.ExecuteAsync("UPDATE bracket_runner_watches SET lease_until=now()-interval '1 second' WHERE id=@WatchId",new {lease.WatchId});
+        var newLease=(await store.ClaimDue(120,default))!;
+        var newer=new BracketSnapshot { WatchId=lease.WatchId,PhaseGroupId=8,StartggPlayerId=10,CapturedAt=DateTimeOffset.UtcNow,State="AwaitingNextRound" };
+        Assert(await store.Complete(newLease,newer,300,false,default),"replacement worker commits");
+        Assert(!await store.Complete(oldLease,snapshot,300,false,default),"expired worker cannot overwrite newer snapshot");
+        await store.Fail(oldLease,"late failure",300,false,default);
+        var result=(await store.Read(lease.WatchId,60,default))!;
+        Assert(result.LastError==null && result.Rounds.Count==2 && result.Snapshot!.PhaseGroupId==8,"late failure cannot mutate newer work; pool history retained");
+        await db.ExecuteAsync("UPDATE bracket_runner_watches SET next_check_at=now()-interval '1 second' WHERE id=@WatchId",new {lease.WatchId});
+        var failed=(await store.ClaimDue(120,default))!;
+        await store.Fail(failed,"Upstream incomplete",300,false,default);
+        result=(await store.Read(lease.WatchId,60,default))!;
+        Assert(result.LastError=="Upstream incomplete" && result.Snapshot!.SnapshotId==newer.SnapshotId,"failed downloads preserve last successful snapshot");
+        var cardToken=Guid.NewGuid();
+        var cards=await Task.WhenAll(Enumerable.Range(0,12).Select(_=>store.ClaimCard(10,cardToken,120,default)));
+        Assert(cards.Count(c=>c.Outcome=="Claimed")==1,"shared card cache has one builder");
+        await db.ExecuteAsync("UPDATE bracket_runner_player_cards SET lease_until=now()-interval '1 second' WHERE player_id=10");
+        var nextToken=Guid.NewGuid();
+        Assert((await store.ClaimCard(10,nextToken,120,default)).Outcome=="Claimed","expired history cache lease can be recovered");
+        var card=new BracketPlayerCard {StartggPlayerId=10,GamerTag="New",AsOf=DateTimeOffset.UtcNow};
+        Assert(await store.CompleteCard(10,nextToken,card,21600,default),"new cache owner saves");
+        card.GamerTag="Old";
+        Assert(!await store.CompleteCard(10,cardToken,card,21600,default),"stale cache builder cannot overwrite a newer card");
+        await store.ReleaseCard(10,cardToken,default);
+        Assert((await store.ClaimCard(10,Guid.NewGuid(),120,default)).Card!.GamerTag=="New","late cleanup does not invalidate current cache");
+        Console.WriteLine("PASS PostgreSQL snapshot/cooldown concurrency, automatic leases, stale-writer fencing, pool history, cache races and pooled connection reuse");
+        await SnapshotTransitions(store,db);
+    }
+
+    private static async Task SnapshotTransitions(IBracketRunnerStore store,NpgsqlConnection db)
+    {
+        var f=new Fixture();
+        var first=new SengokuProvider.Library.Models.Events.PhaseGroup {Id=17,BracketType="SINGLE_ELIMINATION",DisplayIdentifier="A",
+            StartAt=DateTimeOffset.UtcNow.AddHours(-1).ToUnixTimeSeconds(),Phase=new() {Id=6,Name="Round 1",PhaseOrder=1},State=2};
+        var next=new SengokuProvider.Library.Models.Events.PhaseGroup {Id=18,BracketType="SINGLE_ELIMINATION",DisplayIdentifier="B",
+            StartAt=DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeSeconds(),Phase=new() {Id=8,Name="Top 8",PhaseOrder=2},State=1};
+        var entrant=new SengokuProvider.Library.Models.Events.Entrant {Id=100,Participants=[new() {Player=new() {Id=50}}],Seeds=[new() {Id=1,PhaseGroup=first,Phase=first.Phase}]};
+        var ev=new SengokuProvider.Library.Models.Events.BracketEventContext {Id=1,Name="Test",UserEntrant=entrant};
+        bool finished=false; int histories=0; bool failDownload=false;
+        var query=Stub.For<SengokuProvider.Library.Services.Players.IPlayerQueryService>((name,args)=>name switch {
+            "QueryBracketEvent"=>Task.FromResult(ev),
+            "QueryBracketSnapshotGroup"=>Group((int)args![0]!),
+            "QueryBracketPlayerCard"=>Card((int)args![0]!),
+            _=>throw new Exception(name)
+        });
+        Task<SengokuProvider.Library.Models.Events.PhaseGroupGraphQL> Group(int id)
+        {
+            if (failDownload) throw new ApplicationException("Incomplete page");
+            var set=Fixture.Set("s1",1,Fixture.Slot("a",100,50),Fixture.Slot("b",200,60));
+            if (finished && id==17) {set.State=3;set.WinnerId=100;}
+            return Task.FromResult(new SengokuProvider.Library.Models.Events.PhaseGroupGraphQL {PhaseGroup=new() {Id=id,BracketType="SINGLE_ELIMINATION",Sets=new() {Nodes=[set]}}});
+        }
+        Task<BracketPlayerCard> Card(int id) {histories++;return Task.FromResult(new BracketPlayerCard {StartggPlayerId=id,GamerTag="Player "+id,AsOf=DateTimeOffset.UtcNow});}
+        var service=new SengokuDispatcher.Library.Workflows.Players.BracketRunnerService(query,store,new(),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<SengokuDispatcher.Library.Workflows.Players.BracketRunnerService>.Instance);
+        var request=new BracketSnapshotRequest {EventSlug="tournament/test/event/transitions",StartggPlayerId=50,ForceRefresh=true};
+        var result=await service.Refresh(request,default);
+        Assert(result.Snapshot!.State=="Active" && result.Snapshot.Path.Count==1,"active group captures reachable opponent");
+        var id=result.WatchId;
+        async Task<BracketWatchResult> Refresh()
+        {
+            await db.ExecuteAsync("UPDATE bracket_runner_watches SET last_requested_at=now()-interval '2 minutes' WHERE id=@id",new {id});
+            return await service.Refresh(request,default);
+        }
+        finished=true;
+        result=await Refresh();
+        Assert(result.Snapshot!.State=="AwaitingNextRound" && result.Snapshot.Path.Count==0 && result.Snapshot.PhaseGroupId==17,"player can finish before the pool; no unconfirmed advancement");
+        entrant.Seeds!.Add(new() {Id=2,PhaseGroup=next,Phase=next.Phase});
+        result=await Refresh();
+        Assert(result.Snapshot!.PhaseGroupId==18 && result.Snapshot.State=="Scheduled" && result.Rounds.Count==2,"confirmed assignment advances with previous pool retained");
+        Assert(result.NextCheckAt>DateTimeOffset.UtcNow.AddMinutes(14),"future group uses configured prestart interval");
+        Assert(histories==2,"history cache reused across all pool refreshes");
+        var saved=result.Snapshot.SnapshotId; failDownload=true;
+        result=await Refresh();
+        Assert(result.Snapshot!.SnapshotId==saved && result.LastError!=null,"upstream failure retains previous pool snapshot");
+        failDownload=false; entrant.Standing=new() {IsFinal=true,Placement=5};
+        result=await Refresh();
+        Assert(result.Snapshot!.State=="Eliminated" && result.NextCheckAt==null && result.Snapshot.Path.Count==0,"confirmed final standing stops automatic refresh");
+        Console.WriteLine("PASS snapshot service current pool, awaiting progression, confirmed next assignment, scheduled cadence, cached player history and terminal standing");
+    }
 }

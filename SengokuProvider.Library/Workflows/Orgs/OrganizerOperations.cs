@@ -15,7 +15,6 @@ namespace SengokuProvider.Library.Workflows.Orgs
         private readonly string _connectionString;
         private readonly GraphQLHttpClient _client;
         private readonly RequestThrottler _throttler;
-        private static Random _rand = new Random();
         private readonly IUserService _userService;
         private readonly ICommonDatabaseService _commonDatabaseService;
         public OrganizerOperations(string connectionString, GraphQLHttpClient client, RequestThrottler throttler,
@@ -32,9 +31,11 @@ namespace SengokuProvider.Library.Workflows.Orgs
         {
             throw new NotImplementedException();
         }
-        public async Task<bool> CreateTravelCoOp(CreateTravelCoOpCommand command)
+        public async Task<bool> CreateTravelCoOp(CreateTravelCoOpCommand command, int ownerUserId)
         {
-            if (command == null || command.UserId < 0) throw new ArgumentNullException(nameof(command));
+            ArgumentNullException.ThrowIfNull(command);
+            if (ownerUserId <= 0 || command.UserId != ownerUserId)
+                throw new UnauthorizedAccessException("A co-op can only be created for the signed-in account.");
             if (await _userService.CheckUserById(command.UserId) == false) throw new ArgumentException($"User must already be registered");
 
             return await InsertNewCoOpData(command.UserId, command.OperationName, command.UserName, command.FundingGoal,
@@ -52,13 +53,9 @@ namespace SengokuProvider.Library.Workflows.Orgs
                                                     current_funding, current_items, owner_userid, payledger_id, collab_userids, last_updated) 
                                                     VALUES (@InputId, @InputOpName, @InputOwnerName, @InputFundingGoal, 
                                                     @CurrentFunding, @CurrentItems, @OwnerUserId, @PayLedger, @CurrentCollab, @LastUpdated)
-                                                    ON CONFLICT (id) DO UPDATE SET
-                                                        op_name = EXCLUDED.op_name, op_owner = EXCLUDED.op_owner, 
-                                                        funding_goal = EXCLUDED.funding_goal, current_funding = EXCLUDED.current_funding, 
-                                                        current_items = EXCLUDED.current_items, owner_userid = EXCLUDED.owner_userid, payledger_id = EXCLUDED.payledger_id,
-                                                        last_updated = EXCLUDED.last_updated", conn))
+                                                    ON CONFLICT (id) DO NOTHING", conn))
                     {
-                        cmd.Parameters.AddWithValue(@"InputId", NpgsqlDbType.Integer, await GenerateNewCoOpId());
+                        cmd.Parameters.AddWithValue(@"InputId", NpgsqlDbType.Integer, await GenerateNewCoOpId(conn));
                         cmd.Parameters.AddWithValue(@"InputOpName", OpName);
                         cmd.Parameters.AddWithValue(@"InputOwnerName", userName);
                         cmd.Parameters.Add(_commonDatabaseService.CreateDBNumericType("InputFundingGoal", fundingGoal));
@@ -99,33 +96,18 @@ namespace SengokuProvider.Library.Workflows.Orgs
         {
             throw new NotImplementedException();
         }
-        private async Task<int> GenerateNewCoOpId()
+        private static async Task<int> GenerateNewCoOpId(NpgsqlConnection conn)
         {
-            try
+            // Reuse the caller's pooled connection: acquiring a second connection while
+            // holding the first can exhaust the pool under concurrent creation requests.
+            for (var attempt = 0; attempt < 10; attempt++)
             {
-                using (var conn = new NpgsqlConnection(_connectionString))
-                {
-                    await conn.OpenAsync();
-                    while (true)
-                    {
-                        var newId = _rand.Next(100000, 1000000);
-
-                        var newQuery = @"SELECT id FROM co_ops where id = @Input";
-                        var queryResult = await conn.QueryFirstOrDefaultAsync<int>(newQuery, new { Input = newId });
-                        if (newId != queryResult || queryResult == 0) return newId;
-                    }
-                }
+                var newId = Random.Shared.Next(100000, 1000000);
+                var exists = await conn.ExecuteScalarAsync<bool>(
+                    "SELECT EXISTS(SELECT 1 FROM co_ops WHERE id = @newId)", new { newId });
+                if (!exists) return newId;
             }
-            catch (NpgsqlException ex)
-            {
-                Sengoku.Observability.OperationLog.Failure(ex);
-                throw new ApplicationException("Database error occurred: ", ex);
-            }
-            catch (Exception ex)
-            {
-                Sengoku.Observability.OperationLog.Failure(ex);
-                throw new ApplicationException("Unexpected Error Occurred: ", ex);
-            }
+            throw new InvalidOperationException("Could not allocate a co-op ID.");
         }
     }
 }

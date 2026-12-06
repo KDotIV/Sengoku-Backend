@@ -30,11 +30,54 @@ The test executable constructs configuration without inheriting developer appset
 
 ## Coverage and limits
 
+Repository working agreements live in [AGENTS.md](../AGENTS.md). Pull requests to `master`
+run the six regression executables in the `Regression and security boundaries` job without
+private fixtures or deployment credentials. Configure that job and code scanning as required
+checks in the repository ruleset to enforce merge blocking; adding the workflow does not
+change repository rules. Private database/HTTP integration remains in the existing trusted
+master workflow and can be run locally with the command below.
+
+`ProviderBoundaryChecks` additionally starts an HTTP test host with synthetic identities and
+the production account/CSRF registration. It checks anonymous/admin/non-admin access,
+missing/invalid/identity-mismatched tokens, the global CSRF default, rejection of report GETs,
+co-op ownership, and that rejected requests never reach the Dispatcher transport. An action
+inventory check rejects new unreviewed public writes, missing admin policies and CSRF
+opt-outs. Direct controller checks remain useful for error handling but are not security tests.
+
+The PostgreSQL co-op check uses a one-connection pool and a deterministic allocation-race
+trigger: creation must reuse its connection, reject another owner, and leave an incumbent
+row untouched if its generated ID is claimed before insertion.
+
+For `cs/user-controlled-bypass`, the co-op HTTP tests vary the body (empty, JSON null,
+malformed JSON, missing fields, invalid fields, valid command) independently of identity.
+Missing/malformed/nonpositive/overflowed account claims and unauthenticated principals
+return 401 before action-level body validation; valid identities still receive 400 for
+invalid commands. Rejected requests never reach the co-op service. The production HTTPS
+host additionally tests anonymous, forged and revoked session cookies against body variants.
+
+The CodeQL model linked from the finding classifies method names containing `auth` as
+sensitive, including MVC's `Unauthorized()` response helper. In the earlier co-op action,
+body-validation returns preceded that helper, although `[Authorize]` already protected the
+HTTP action. Resolving the trusted identity before those branches makes the boundary
+explicit without removing input validation or suppressing the rule. This diagnosis follows
+the [query model](https://github.com/github/codeql/blob/ddc0325ff08acb437bfaf503904ab96360fb169a/csharp/ql/lib/semmle/code/csharp/security/SensitiveActions.qll);
+runtime test results do not establish that a subsequent CodeQL scan is clean.
+
+Bracket query regression cases preserve deliberate `ArgumentException` messages after a
+single response (missing tournament/event/player and non-singles formats). The helper
+retries explicit incomplete-response/JSON and transient transport failures; cancellation,
+upstream non-transient HTTP errors and unexpected programming exceptions propagate without
+retry/wrapping. Existing later-page and rate-limit cases still verify bounded downloads.
+HTTPS integration checks distinguish actionable lookup 400s from transient 503s and verify
+that invalid snapshot captures disable their PostgreSQL watch (projected as a null API
+next-check time), while incomplete downloads remain scheduled. Initial snapshot failures retain the existing 503/watch-result
+contract; their error and next-check fields distinguish terminal from retryable failures.
+
 The harness starts the actual Provider and Dispatcher bootstraps. PostgreSQL, SQL functions/triggers, authentication, CSRF, feed creation/connection, tournament intake, outbox publishing, worker handlers, serialization and delivery persistence run normally.
 
 Only external transports are replaced: start.gg supplies a synthetic future tournament, Discord captures acknowledgements/digests, and Service Bus uses an in-process SDK double. Unexpected external HTTP destinations are rejected. This does not test AMQP, broker locks, Azure permissions, live OAuth or real Discord transport; QA readiness probes the actual broker. The Docker option containers PostgreSQL; the .NET hosts run locally.
 
-The fixture provides tournament `900001`, bracket `900002` and game `1`. The Local Postman environment supplies these IDs. Optional league/bracket examples need additional fixture data. The local upstream stub is tailored to tournament intake, not a complete start.gg emulator.
+The fixture provides tournament `900001`, game event `900002` and game `1`. The Local Postman environment supplies these IDs. BracketRunner's HTTP checks also provide synthetic players `900502`/`900503` and successive pools `900010`/`900011`. The local upstream stub covers those cases and tournament intake; it is not a complete Start.gg emulator.
 
 ## Run verification and exit
 
@@ -48,6 +91,8 @@ This builds the solution, runs six regression harnesses with isolated database s
 For an already running **disposable** local database, supply `-DatabaseSettings <private.json>` containing `ConnectionStrings:AlexandriaConnectionString`. Host must be loopback and database name must begin with `sengoku_local`. This adds synthetic seed records; use a dedicated test database. The runner does not stop a server it did not start. `-NoBuild` uses the previously built configuration.
 
 The .NET 10 configuration checks use the JSON provider to cover missing, null, empty and malformed values. They verify bearer selection/rotation, CORS restrictions, secure cookie defaults, worker enablement and integration prerequisites without contacting external services. Email checks reject consecutive dots before database access; PostgreSQL/HTTP checks also verify rejection leaves no user/player/session side effects, valid dotted/plus-tag addresses still register, and legacy addresses retain login access.
+
+BracketRunner checks cover incomplete downloads, correct current paths after a loss, full remaining round-robin matches, confirmed feeder results, unassigned seeds, and six-month player-card rankings with DQ exclusion. The real PostgreSQL tests exercise competing refresh claims, shared cooldowns, expired leases, stale writers, cache contention and pooled connection reuse. HTTP integration covers analyst generation, auth/CSRF, ambiguous player/event choices, public sharing and automatic advancement to a confirmed next pool. The private fixture bundle must include `migrations/003_bracket_runner_snapshots.sql`. See [the frontend handoff](registration-bracket-runner-integration.md) for API contracts.
 
 ## Private database fixtures
 
@@ -65,6 +110,8 @@ The owner regenerates the ZIP and compressed CI value from the ignored `database
 pwsh ./scripts/Export-PrivateDatabaseFixtures.ps1
 # Outputs: .local-e2e/private-fixtures/ (ignored).
 ```
+
+Use `pwsh` (PowerShell 7.4+), including when launching from a Windows PowerShell 5.1 terminal. The exporter rejects older runtimes before opening output files. If an older copy failed with `Unable to find type [IO.Compression.ZipArchive]` followed by a locked ZIP, close the Windows PowerShell window that ran it to release the leaked handle, then rerun using `pwsh -NoProfile -File ./scripts/Export-PrivateDatabaseFixtures.ps1`.
 
 The export is a manifest of required fixtures, not a database data dump. `local-baseline.sql` is a schema-only QA snapshot; `local-seed.sql` contains synthetic data. `event-feed-calendar-current.sql` reconstructs the currently installed calendar contract for tests. It is **not** a production migration; do not apply it to QA as a recovery action.
 

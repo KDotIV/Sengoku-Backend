@@ -119,12 +119,14 @@ try
             PlayerTournamentCard = new PlayerTournamentCard { PlayerID = user.PlayerId!.Value, PlayerName = "test", PlayerResults = [] } }
     };
     var onboardCalls = 0;
-    builder.Services.AddSingleton(Proxy.For<IPlayerOperations>((method, _) => {
+    builder.Services.AddSingleton(Proxy.For<IPlayerOperations>((method, arguments) => {
         if (method == nameof(IPlayerOperations.OnboardBracketPathByBracketSlug)) {
             onboardCalls++;
             return Task.FromResult(new PlayerOnboardResult { Status = "Pending", OperationId = operationId, Response = "Waiting" });
         }
-        return Task.FromResult<PlayerOnboardResult?>(new PlayerOnboardResult { Status = "Completed", OperationId = operationId, Response = "Done" });
+        Check(arguments?.Length == 2 && (int?)arguments[1] == user.PlayerId,"controller passes session ownership into the application service");
+        return Task.FromResult<PlayerOnboardResult?>((int?)arguments![1] != ownedCheckpoint.Data.PlayerTournamentCard.PlayerID ? null
+            : new PlayerOnboardResult { Status = "Completed", OperationId = operationId, Response = "Done" });
     }));
     builder.Services.AddSingleton(Proxy.For<IPlayerQueryService>((_, _) => throw new Exception("Unexpected player query")));
     builder.Services.AddSingleton(Proxy.For<IBracketCheckpointStore>((_, _) => Task.FromResult<BracketProcessingCheckpoint?>(ownedCheckpoint)));

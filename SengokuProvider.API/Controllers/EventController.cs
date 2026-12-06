@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Mvc;
 using SengokuProvider.Library.Models.Events;
+using Microsoft.AspNetCore.Authorization;
 using SengokuProvider.Library.Services.Common;
 using SengokuProvider.Library.Services.Events;
 using SengokuDispatcher.Library.Workflows.Events;
@@ -28,6 +29,7 @@ namespace SengokuProvider.API.Controllers
         }
 
         [HttpPost("IntakeEventsByLocation")]
+        [Authorize(Roles = "Admin"), ValidateAntiForgeryToken]
         public async Task<IActionResult> IntakeTournamentsByLocation([FromBody] IntakeEventsByLocationCommand command)
         {
             if (command == null)
@@ -56,6 +58,7 @@ namespace SengokuProvider.API.Controllers
             }
         }
         [HttpPost("IntakeNewRegion")]
+        [Authorize(Roles = "Admin"), ValidateAntiForgeryToken]
         public async Task<IActionResult> IntakeNewRegion([FromBody] IntakeNewRegionByIdCommand command)
         {
             if (command == null)
@@ -73,6 +76,7 @@ namespace SengokuProvider.API.Controllers
             return StatusCode(StatusCodes.Status501NotImplemented, "Region intake by ID is not implemented.");
         }
         [HttpPost("IntakeTournamentsByGameIds")]
+        [Authorize(Roles = "Admin"), ValidateAntiForgeryToken]
         public async Task<IActionResult> IntakeTournamentsByGameIds([FromBody] IntakeEventsByGameIdCommand command)
         {
             if (command == null)
@@ -99,6 +103,7 @@ namespace SengokuProvider.API.Controllers
             }
         }
         [HttpPost("LinkTournamentByEventIdCommand")]
+        [Authorize(Roles = "Admin"), ValidateAntiForgeryToken]
         public async Task<IActionResult> LinkTournamentByEventIdCommand([FromBody] LinkTournamentByEventIdCommand command)
         {
             if (command == null)

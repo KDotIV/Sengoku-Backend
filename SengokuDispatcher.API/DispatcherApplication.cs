@@ -26,6 +26,7 @@ public static class DispatcherApplication
         builder.AddDispatcher();
         builder.AddEventFeeds();
         builder.Services.AddHostedService<HostedServiceDriver<EventFeedWorker>>();
+        builder.Services.AddHostedService<HostedServiceDriver<BracketSnapshotWorker>>();
         if (builder.Configuration.GetValue<bool>("Dispatcher:ServiceBusEnabled"))
         {
             builder.Services.AddHostedService<HostedServiceDriver<EventReceivedWorker>>();

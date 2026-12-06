@@ -61,23 +61,12 @@ namespace SengokuDispatcher.Library.DiscordServices
 
             return true;
         }
-        public async Task<List<DiscordRoleData>> GetGuildRoles(ulong guildId, CancellationToken ct = default)
+        public Task<List<DiscordRoleData>> GetGuildRoles(ulong guildId, CancellationToken ct = default)
         {
             if (guildId <= 0) throw new ArgumentOutOfRangeException(nameof(guildId));
-
-            var rolesResult = new List<DiscordRoleData>();
-
-            await _socketEngine.EnsureStartedAsync();
-
-            var ok = await _socketEngine.DownloadGuildMembersAsync(guildId);
-            if (!ok)
-            {
-                _log.LogWarning("Bot is not in guild {GuildId}", guildId);
-                return rolesResult;
-            }
-
-            rolesResult = _socketEngine.GetRolesForConnectedGuild(guildId).ToList();
-            return rolesResult;
+            ct.ThrowIfCancellationRequested();
+            // Reads must not start/backfill a listener; that belongs to the protected POST.
+            return Task.FromResult(_socketEngine.GetRolesForConnectedGuild(guildId).ToList());
         }
         public async Task<IReadOnlyList<CustomerProfileData>> GetCustomersDataByGuildId(ulong guildId)
         {

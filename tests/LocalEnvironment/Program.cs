@@ -34,9 +34,11 @@ if (cs.Host is not ("127.0.0.1" or "localhost" or "::1") || cs.Database?.StartsW
 var runtime = Path.GetDirectoryName(Path.GetFullPath(args[0]))!;
 await using var db = new NpgsqlConnection(connection);
 await db.OpenAsync();
+if (!serve) await ControllerBoundaryChecks.CheckCoOpPersistence(connection);
 if (!await db.ExecuteScalarAsync<bool>("SELECT to_regclass('public.user_sessions') IS NOT NULL"))
     await db.ExecuteAsync(await File.ReadAllTextAsync("database/schema/local-baseline.sql"), commandTimeout: 60);
 await db.ExecuteAsync(await File.ReadAllTextAsync("database/schema/local-seed.sql"), new { password = AccountPassword.Hash("LocalOnly-12345!") });
+await db.ExecuteAsync(await File.ReadAllTextAsync("database/migrations/003_bracket_runner_snapshots.sql"));
 await db.ExecuteAsync("""
     INSERT INTO games(id,game_name) VALUES(33945,'Guilty Gear Strive'),(48548,'Granblue Fantasy Versus Rising'),(43868,'Street Fighter 6')
     ON CONFLICT DO NOTHING;
@@ -151,11 +153,24 @@ try
         client.DefaultRequestHeaders.Remove("X-CSRF-TOKEN");
         client.DefaultRequestHeaders.Add("X-CSRF-TOKEN", body.RootElement.GetProperty("requestToken").GetString());
     }
+    async Task RejectCoOpPayloads(string identityState)
+    {
+        foreach (var payload in new[] { "", "null", "{", "{}", JsonSerializer.Serialize(new {
+            userId = 7, userName = "test", operationName = "test", fundingGoal = 1, currentItems = Array.Empty<int>(), collabUserIds = Array.Empty<int>()
+        }) })
+        {
+            using var content = new StringContent(payload, System.Text.Encoding.UTF8, "application/json");
+            using var response = await client.PostAsync("/api/orgs/CreateTravelCoOp", content);
+            Check(response.StatusCode == HttpStatusCode.Unauthorized, identityState + " co-op request must be rejected regardless of payload");
+        }
+    }
     Check((await client.GetAsync("/api/user/Session")).StatusCode == HttpStatusCode.Unauthorized, "Anonymous session accepted");
+    await RejectCoOpPayloads("Anonymous");
     Check((await client.PostAsJsonAsync("/api/user/Login", new { email = "admin@local.test", password = "LocalOnly-12345!" })).StatusCode == HttpStatusCode.BadRequest, "Login accepted without CSRF");
     await Csrf();
     (await client.PostAsJsonAsync("/api/user/Login", new { email = "admin@local.test", password = "LocalOnly-12345!" })).EnsureSuccessStatusCode();
     Check(cookies.GetCookies(client.BaseAddress)[SessionAuthenticationHandler.CookieName]?.Secure == true, "Secure session cookie missing");
+    var sessionForReplay = cookies.GetCookies(client.BaseAddress)[SessionAuthenticationHandler.CookieName]!.Value;
     (await client.GetAsync("/api/user/Session")).EnsureSuccessStatusCode();
     await Csrf(); // Antiforgery token changes when the anonymous client becomes authenticated.
     using (var membership = await client.GetAsync("/api/leagues/900021/registration"))
@@ -225,10 +240,81 @@ try
     await WaitFor(async () => (await client.GetAsync("/health/ready")).IsSuccessStatusCode, "Keys or worker readiness did not survive restart");
     (await client.GetAsync("/api/user/Session")).EnsureSuccessStatusCode();
     Check(external.Digests.Count == 1, "Restart duplicated a previously delivered edition");
+    // BracketRunner: analyst identity, public reads, cooldown, and the real automatic worker.
+    using (var publicClient=new HttpClient(new HttpClientHandler {
+        ServerCertificateCustomValidationCallback=(_,presented,_,_)=>presented?.Thumbprint==certificate.Thumbprint
+    }) {BaseAddress=client.BaseAddress})
+    {
+        var body=new {eventSlug="tournament/local-anime/event/strive",startggPlayerId=900502,forceRefresh=false};
+        Check((await publicClient.PostAsJsonAsync("/api/players/BracketRunner/Snapshots",body)).StatusCode==HttpStatusCode.Unauthorized,
+            "anonymous snapshot generation accepted");
+        client.DefaultRequestHeaders.Remove("X-CSRF-TOKEN");
+        Check((await client.PostAsJsonAsync("/api/players/BracketRunner/Snapshots",body)).StatusCode==HttpStatusCode.BadRequest,
+            "snapshot generation accepted without CSRF");
+        await Csrf();
+        using var events=await client.PostAsJsonAsync("/api/players/BracketRunner/Lookup",new {tournamentSlug="tournament/local-anime"});
+        events.EnsureSuccessStatusCode();
+        using var eventChoices=JsonDocument.Parse(await events.Content.ReadAsStringAsync());
+        Check(eventChoices.RootElement.GetProperty("events").GetArrayLength()==2,"multi-event tournament was not returned for explicit selection");
+        foreach (var (slug, expectedStatus, expectedCalls, expectedMessage) in new[] {
+            ("tournament/invalid-missing", HttpStatusCode.BadRequest, 1, "Tournament not found or its events are not public."),
+            ("tournament/invalid-doubles/event/doubles", HttpStatusCode.BadRequest, 1, "A public singles event is required."),
+            ("tournament/invalid-download/event/singles", HttpStatusCode.ServiceUnavailable, 3, "Start.gg lookup is temporarily unavailable.") })
+        {
+            var before = external.BracketValidationQueries.GetValueOrDefault(slug);
+            using var lookup = await client.PostAsJsonAsync("/api/players/BracketRunner/Lookup", new { tournamentSlug = slug, playerName = "Mirror" });
+            var error = await lookup.Content.ReadFromJsonAsync<JsonElement>();
+            Check(lookup.StatusCode == expectedStatus && error.GetProperty("response").GetString() == expectedMessage,
+                "lookup must preserve validation HTTP status/message and distinguish download failures");
+            Check(external.BracketValidationQueries[slug] - before == expectedCalls, "lookup retry count must match its error classification");
+        }
+        foreach (var (slug, terminal, expectedCalls) in new[] {
+            ("tournament/invalid-doubles/event/doubles", true, 1), ("tournament/invalid-download/event/singles", false, 3) })
+        {
+            var before = external.BracketValidationQueries.GetValueOrDefault(slug);
+            using var failedSnapshot = await client.PostAsJsonAsync("/api/players/BracketRunner/Snapshots", new { eventSlug = slug, startggPlayerId = 900502 });
+            var failed = (await failedSnapshot.Content.ReadFromJsonAsync<SengokuProvider.Library.Models.Players.BracketWatchResult>())!;
+            Check(failedSnapshot.StatusCode == HttpStatusCode.ServiceUnavailable && failed.Snapshot == null &&
+                failed.LastError == (terminal ? "The player and a public singles event are required." : "Refresh unavailable; the previous snapshot is retained."),
+                "capture must retain original validation text and distinguish incomplete downloads");
+            Check((failed.NextCheckAt == null) == terminal &&
+                await db.ExecuteScalarAsync<bool>("SELECT NOT enabled FROM bracket_runner_watches WHERE id=@id", new { id = failed.WatchId }) == terminal,
+                "validation permanently stops automatic capture; transient failures remain scheduled");
+            Check(external.BracketValidationQueries[slug] - before == expectedCalls, "capture retry count must match its error classification");
+        }
+        Console.WriteLine("PASS HTTPS bracket validation returns actionable 400 after one query; incomplete downloads retain 503/retries; invalid captures stop scheduling");
+        using var choices=await client.PostAsJsonAsync("/api/players/BracketRunner/Lookup",new {tournamentSlug=body.eventSlug,playerName="Mirror"});
+        choices.EnsureSuccessStatusCode();
+        using var playerChoices=JsonDocument.Parse(await choices.Content.ReadAsStringAsync());
+        Check(playerChoices.RootElement.GetProperty("players").GetArrayLength()==2,"duplicate gamerTags were silently merged");
+        using var snapshotResponse=await client.PostAsJsonAsync("/api/players/BracketRunner/Snapshots",body);
+        snapshotResponse.EnsureSuccessStatusCode();
+        using var initial=JsonDocument.Parse(await snapshotResponse.Content.ReadAsStringAsync());
+        var watch=initial.RootElement.GetProperty("watchId").GetGuid();
+        Check(initial.RootElement.GetProperty("snapshot").GetProperty("players").GetArrayLength()==2,"snapshot omitted player cards");
+        using var cooldown=await client.PostAsJsonAsync("/api/players/BracketRunner/Snapshots",new {body.eventSlug,body.startggPlayerId,forceRefresh=true});
+        Check(cooldown.StatusCode==HttpStatusCode.TooManyRequests && cooldown.Headers.RetryAfter!=null,"manual cooldown not enforced");
+        using var shared=await publicClient.GetAsync($"/api/players/BracketRunner/Snapshots/{watch}");shared.EnsureSuccessStatusCode();
+        external.BracketPhase=1;
+        await db.ExecuteAsync("UPDATE bracket_runner_watches SET next_check_at=now()-interval '1 second' WHERE id=@watch",new {watch});
+        await WaitFor(async ()=>await db.ExecuteScalarAsync<string>("SELECT payload->>'State' FROM bracket_runner_snapshots s JOIN bracket_runner_watches w ON w.current_snapshot_id=s.id WHERE w.id=@watch",new {watch})=="AwaitingNextRound",
+            "automatic worker did not recognize finished player in unfinished pool");
+        external.BracketPhase=2;
+        await db.ExecuteAsync("UPDATE bracket_runner_watches SET next_check_at=now()-interval '1 second' WHERE id=@watch",new {watch});
+        await WaitFor(async ()=>await db.ExecuteScalarAsync<int>("SELECT phase_group_id FROM bracket_runner_snapshots s JOIN bracket_runner_watches w ON w.current_snapshot_id=s.id WHERE w.id=@watch",new {watch})==900011,
+            "automatic worker did not follow confirmed next pool assignment");
+        Check(external.BracketHistoryQueries==2,"automatic refresh bypassed shared history cache");
+        Console.WriteLine("PASS BracketRunner HTTPS analyst generation, event/player ambiguity, auth/CSRF, anonymous reads, cooldown and automatic pool advancement with cached cards");
+    }
     await Csrf();
     (await client.DeleteAsync($"/api/event-feeds/{feedId}")).EnsureSuccessStatusCode();
     (await client.PostAsync("/api/user/Logout", null)).EnsureSuccessStatusCode();
     Check((await client.GetAsync("/api/user/Session")).StatusCode == HttpStatusCode.Unauthorized, "Logout did not revoke the session");
+    cookies.Add(client.BaseAddress, new Cookie(SessionAuthenticationHandler.CookieName, sessionForReplay, "/") { Secure = true, HttpOnly = true });
+    await RejectCoOpPayloads("Revoked session replay");
+    cookies.Add(client.BaseAddress, new Cookie(SessionAuthenticationHandler.CookieName, "fabricated-session", "/") { Secure = true, HttpOnly = true });
+    await RejectCoOpPayloads("Forged session");
+    Console.WriteLine("PASS production HTTPS co-op authorization rejects anonymous, revoked and forged sessions for empty/null/malformed/valid bodies");
     Console.WriteLine("PASS local HTTPS login/CSRF/session, Provider -> Dispatcher connection, start.gg intake, PostgreSQL outbox -> broker -> worker -> Discord digest, readiness, QA guard, key persistence, restart deduplication and logout.");
 }
 finally

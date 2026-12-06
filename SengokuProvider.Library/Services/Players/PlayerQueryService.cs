@@ -1,4 +1,5 @@
 using Dapper;
+using GraphQL;
 using GraphQL.Client.Http;
 using Microsoft.Extensions.Configuration;
 using Newtonsoft.Json;
@@ -22,6 +23,13 @@ namespace SengokuProvider.Library.Services.Players
         private readonly RequestThrottler _requestThrottler;
         private readonly ICommonDatabaseService _commonDatabaseServices;
         private readonly IConfiguration _configuration;
+        private const string BracketEntrantFields = """
+            id name isDisqualified standing { placement isFinal }
+            participants { player { id gamerTag } }
+            seeds { id phase { id name phaseOrder state }
+              phaseGroup { id displayIdentifier bracketType startAt firstRoundTime state wave { startAt }
+                phase { id name phaseOrder state } progressionsOut { originPlacement } } }
+            """;
 
         public PlayerQueryService(string connectionString, IConfiguration config, GraphQLHttpClient graphQlClient, RequestThrottler throttler, ICommonDatabaseService commonServices)
         {
@@ -783,140 +791,258 @@ namespace SengokuProvider.Library.Services.Players
             }
             return mappedResult;
         }
-        private async Task<PhaseGroupGraphQL> QueryPhaseGroupDataByID(int phaseGroupId, int perPage = 50)
+        public Task<PhaseGroupGraphQL> QueryBracketSnapshotGroup(int bracketId, CancellationToken ct) => QueryPhaseGroupDataByID(bracketId, ct: ct);
+        private async Task<PhaseGroupGraphQL> QueryPhaseGroupDataByID(int phaseGroupId, int perPage = 50, CancellationToken ct = default)
         {
-            var tempQuery = @"query PhaseGroupSets($phaseGroupId: ID!, $page: Int!, $perPage: Int!) {
-                                  phaseGroup(id: $phaseGroupId) { id, displayIdentifier, 
-                                    sets(page: $page, perPage: $perPage, sortType: STANDARD) {
-                                      pageInfo { total }
-                                        nodes { id identifier round fullRoundText state winnerId slots { id prereqId prereqType prereqPlacement entrant { id, name, participants { player { id, gamerTag }}}}}
-                                        pageInfo { total totalPages page perPage sortBy filter}}}}";
-
-            var jsonSerializerSettings = new JsonSerializerSettings
-            {
-                NullValueHandling = NullValueHandling.Include,
-                MissingMemberHandling = MissingMemberHandling.Ignore,
-                DefaultValueHandling = DefaultValueHandling.IgnoreAndPopulate
-            };
-
-            var allNodes = new List<SetNode>();
-            int currentPhaseId = 0;
-            string poolIdentifier = string.Empty;
-            int currentPage = 1;
-            int totalPages = 1;
-
-            while (currentPage <= totalPages)
-            {
-                var request = new GraphQLHttpRequest
-                {
-                    Query = tempQuery,
-                    Variables = new
-                    {
-                        perPage,
-                        phaseGroupId,
-                        page = currentPage
+            if (phaseGroupId <= 0) throw new ArgumentException("A positive bracket ID is required.");
+            const string query = """
+                query PhaseGroupSets($phaseGroupId: ID!, $page: Int!, $perPage: Int!) {
+                  phaseGroup(id: $phaseGroupId) { id displayIdentifier bracketType
+                    sets(page: $page, perPage: $perPage, sortType: STANDARD) {
+                      pageInfo { total totalPages page perPage }
+                      nodes { id identifier round fullRoundText state winnerId
+                        slots { id prereqId prereqType prereqPlacement seed { id isBye }
+                          entrant { id name participants { player { id gamerTag } } } } }
                     }
-                };
-                bool success = false;
-                int retryCount = 0;
-                const int maxRetries = 3;
-                const int delay = 1000;
-
-                while (!success && retryCount < maxRetries)
-                {
-                    await _requestThrottler.WaitIfPaused();
-
-                    try
-                    {
-                        var response = await _client.SendQueryAsync<JObject>(request);
-
-                        if (response.Errors != null && response.Errors.Any())
-                        {
-                            throw new ApplicationException($"GraphQL errors: {string.Join(", ", response.Errors.Select(e => e.Message))}");
-                        }
-
-                        if (response.Data == null)
-                        {
-                            throw new ApplicationException("Failed to retrieve player data");
-                        }
-                        var tempJson = JsonConvert.SerializeObject(response.Data, Formatting.Indented);
-                        var playerData = JsonConvert.DeserializeObject<PhaseGroupGraphQL>(tempJson, jsonSerializerSettings);
-
-                        if (playerData == null || playerData.PhaseGroup == null)
-                        {
-                            Console.WriteLine("Failed to retrieve player data");
-                            totalPages = 0;
-                            break;
-                        }
-
-                        if (playerData.PhaseGroup.Sets.Nodes != null)
-                        {
-                            allNodes.AddRange(playerData.PhaseGroup.Sets.Nodes);
-                            Console.WriteLine("Tournament Node Added");
-                        }
-
-                        currentPhaseId = playerData.PhaseGroup?.Id ?? 0;
-                        poolIdentifier = playerData.PhaseGroup?.DisplayIdentifier ?? string.Empty;
-
-                        // Update pagination info for the next iteration
-                        var pageInfo = playerData?.PhaseGroup?.Sets?.PageInfo;
-                        if (pageInfo != null)
-                        {
-                            totalPages = pageInfo?.TotalPages ?? 1;
-                            Console.WriteLine($"Current PlayerStandings Page: {currentPage}/{totalPages}");
-                        }
-                        success = true;
-                    }
-                    catch (GraphQLHttpRequestException ex) when (ex.StatusCode == HttpStatusCode.TooManyRequests)
-                    {
-                        Sengoku.Observability.OperationLog.Event("Dependency.Retry", ("Retryable", true));
-                        var errorContent = ex.Content;
-                        Console.WriteLine($"Rate limit exceeded: {errorContent}");
-                        retryCount++;
-                        if (retryCount >= maxRetries)
-                        {
-                            Console.WriteLine("Max retries reached. Pausing further requests.");
-                            await _requestThrottler.PauseRequests(_client);
-                        }
-                        Console.WriteLine($"Too many requests. Retrying in {delay}ms... Attempt {retryCount}/{maxRetries}");
-                        await Task.Delay(delay);
-                    }
-                    catch (Exception ex)
-                    {
-                        Sengoku.Observability.OperationLog.Failure(ex);
-                        Console.WriteLine(ex.Message + ": " + ex.StackTrace);
-                        throw;
-                    }
+                  }
                 }
-
-                if (!success)
+                """;
+            var nodes = new Dictionary<string, SetNode>(StringComparer.Ordinal);
+            PhaseGroup? captured = null;
+            int pages = 1;
+            int? expectedTotal = null;
+            for (int page = 1; page <= pages; page++)
+            {
+                int requestedPage = page;
+                var group = await ReadBracketQuery(new GraphQL.GraphQLRequest
                 {
-                    break;
+                    Query = query, Variables = new { phaseGroupId, page, perPage }
+                }, data =>
+                {
+                    var raw = data["phaseGroup"] as JObject;
+                    var value = raw?.ToObject<PhaseGroup>();
+                    var info = (raw?["sets"] as JObject)?["pageInfo"] as JObject;
+                    int? count = (int?)info?["totalPages"], total = (int?)info?["total"];
+                    if (value?.Id != phaseGroupId || value.Sets?.Nodes == null || info == null ||
+                        raw?["bracketType"]?.Type != JTokenType.String || count == null || total == null || total < 0 ||
+                        count > 500 || (count < requestedPage && !(page == 1 && count == 0 && total == 0 && value.Sets.Nodes.Count == 0)) ||
+                        (info["page"] != null && (int?)info["page"] != requestedPage) ||
+                        value.Sets.Nodes.Any(node => string.IsNullOrWhiteSpace(node.Id)) ||
+                        (captured != null && (count != pages || total != expectedTotal || value.BracketType != captured.BracketType)))
+                        throw new ApplicationException("Start.gg returned incomplete bracket data or inconsistent pagination metadata.");
+                    return (Value: value, Pages: count.Value, Total: total.Value);
+                }, ct);
+                captured ??= group.Value;
+                pages = group.Pages;
+                expectedTotal = group.Total;
+                foreach (var node in group.Value.Sets.Nodes!)
+                {
+                    if (nodes.TryGetValue(node.Id, out var prior) &&
+                        !JToken.DeepEquals(JToken.FromObject(prior), JToken.FromObject(node)))
+                        throw new ApplicationException("The bracket changed during pagination. Request a fresh snapshot.");
+                    nodes[node.Id] = node;
                 }
-
-                currentPage++;
             }
-
-            // A set should occur only once, but de-duplicate defensively in case
-            // the upstream result changes between paginated requests.
-            allNodes = allNodes
-                .Where(node => !string.IsNullOrWhiteSpace(node.Id))
-                .GroupBy(node => node.Id, StringComparer.Ordinal)
-                .Select(group => group.First())
-                .ToList();
-            var result = new PhaseGroupGraphQL
+            if (captured == null || nodes.Count != expectedTotal)
+                throw new ApplicationException("The bracket download is incomplete. No partial snapshot was saved.");
+            captured.Sets.Nodes = nodes.Values.ToList();
+            return new PhaseGroupGraphQL { PhaseGroup = captured };
+        }
+        public async Task<BracketLookupResult> LookupBracketPlayers(BracketLookupRequest request, CancellationToken ct)
+        {
+            var slug = StartggNormalization.BracketSlug(request.TournamentSlug);
+            var result = new BracketLookupResult();
+            if (!slug.Contains("/event/", StringComparison.Ordinal))
             {
-                PhaseGroup = new PhaseGroup
+                var events = await ReadBracketQuery(new GraphQL.GraphQLRequest { Query = """
+                    query BracketEvents($slug: String!) { tournament(slug: $slug) {
+                      id events(limit: 512) { id slug name type teamRosterSize { maxPlayers } videogame { name } } } }
+                    """, Variables = new { slug } }, data => (data["tournament"] as JObject)?["events"] as JArray
+                        ?? throw new ArgumentException("Tournament not found or its events are not public."), ct);
+                if (events.Count >= 512) throw new ArgumentException("Please supply the specific game event URL for this tournament.");
+                result.Events = events.Where(IsSinglesEvent).Select(e => new BracketEventChoice(
+                    RequiredId(e), (string?)e["slug"] ?? throw new ApplicationException("Missing event slug."),
+                    (string?)e["name"] ?? "Unknown", (string?)e.SelectToken("videogame.name"))).ToList();
+                return result; // The caller chooses the game event explicitly.
+            }
+            if (request.StartggPlayerId is <= 0 || request.PlayerName?.Length > 100 ||
+                (request.StartggPlayerId == null && string.IsNullOrWhiteSpace(request.PlayerName)))
+                throw new ArgumentException("Supply a player ID or gamerTag with the game event URL.");
+            var entrants = await ReadBracketPages(page => new GraphQL.GraphQLRequest { Query = """
+                query BracketEntrants($slug: String!, $page: Int!) {
+                  event(slug: $slug) { id type teamRosterSize { maxPlayers }
+                    entrants(query: {page: $page, perPage: 50}) {
+                      pageInfo {total totalPages page} nodes {id participants {player {id gamerTag}}} } } }
+                """, Variables = new { slug, page } }, data =>
                 {
-                    Id = currentPhaseId,
-                    DisplayIdentifier = poolIdentifier,
-                    Sets = new Sets
-                    {
-                        Nodes = allNodes
-                    }
-                }
-            };
+                    var ev = data["event"];
+                    if (ev == null || !IsSinglesEvent(ev)) throw new ArgumentException("A public singles event is required.");
+                    return ev["entrants"];
+                }, ct);
+            foreach (var entrant in entrants)
+            {
+                var participants = entrant["participants"] as JArray;
+                if (participants?.Count != 1 || participants[0]["player"] is not JObject player) continue;
+                int id = RequiredId(player);
+                string tag = (string?)player["gamerTag"] ?? "Unknown";
+                if (request.StartggPlayerId.HasValue ? id == request.StartggPlayerId : string.Equals(tag, request.PlayerName?.Trim(), StringComparison.OrdinalIgnoreCase))
+                    result.Players.Add(new(id, RequiredId(entrant), tag));
+            }
+            result.Players = result.Players.DistinctBy(x => (x.StartggPlayerId, x.EntrantId)).ToList();
             return result;
+        }
+        public async Task<BracketEventContext> QueryBracketEvent(string eventSlug, int playerId, CancellationToken ct)
+        {
+            var identity = await ReadBracketQuery(new GraphQL.GraphQLRequest { Query = """
+                query BracketIdentity($playerId: ID!, $slug: String!) {
+                  player(id: $playerId) { id user { id } }
+                  event(slug: $slug) { id slug name state type startAt teamRosterSize { maxPlayers } } }
+                """, Variables = new { playerId, slug = eventSlug } }, data =>
+                {
+                    if ((int?)data.SelectToken("player.id") != playerId || data["event"] is not JObject ev || !IsSinglesEvent(ev))
+                        throw new ArgumentException("The player and a public singles event are required.");
+                    return (Event: ev.ToObject<BracketEventContext>()!, User: (int?)data.SelectToken("player.user.id"));
+                }, ct);
+            Entrant? entrant;
+            if (identity.User is > 0)
+                entrant = await ReadBracketQuery(new GraphQL.GraphQLRequest {
+                    Query = "query BracketAssignment($slug: String!, $userId: ID!) { event(slug: $slug) { userEntrant(userId: $userId) { " + BracketEntrantFields + " } } }",
+                    Variables = new { slug = eventSlug, userId = identity.User } }, data => data["event"]?["userEntrant"]?.ToObject<Entrant>(), ct);
+            else
+            {
+                var choices = await LookupBracketPlayers(new() { TournamentSlug = eventSlug, StartggPlayerId = playerId }, ct);
+                if (choices.Players.Count != 1) throw new ArgumentException("The player does not have one confirmed singles entrant in this event.");
+                entrant = await ReadBracketQuery(new GraphQL.GraphQLRequest {
+                    Query = "query BracketAssignmentByEntrant($entrantId: ID!) { entrant(id: $entrantId) { " + BracketEntrantFields + " } }",
+                    Variables = new { entrantId = choices.Players[0].EntrantId } }, data => data["entrant"]?.ToObject<Entrant>(), ct);
+            }
+            if (entrant?.Participants?.Count != 1 || entrant.Participants[0].Player?.Id != playerId || entrant.Seeds == null)
+                throw new ArgumentException("No confirmed singles assignment is available for this player in the event.");
+            identity.Event.UserEntrant = entrant;
+            return identity.Event;
+        }
+        public async Task<BracketPlayerCard> QueryBracketPlayerCard(int playerId, DateTimeOffset asOf, CancellationToken ct)
+        {
+            var player = await ReadBracketQuery(new GraphQL.GraphQLRequest { Query = """
+                query BracketPlayerProfile($playerId: ID!) { player(id: $playerId) {
+                  id gamerTag user { id images(type: "profile") { url width height } } } }
+                """, Variables = new { playerId } }, data => data["player"] as JObject
+                    ?? throw new ApplicationException("Player profile is unavailable."), ct);
+            if (RequiredId(player) != playerId) throw new ApplicationException("Player identity did not match.");
+            var card = new BracketPlayerCard { StartggPlayerId = playerId, GamerTag = (string?)player["gamerTag"] ?? "Unknown",
+                AsOf = asOf, WindowStart = asOf.AddMonths(-6) };
+            var images = player.SelectToken("user.images") as JArray;
+            card.ProfileImageUrl = images?.OfType<JObject>().OrderByDescending(i => (double?)i["width"] ?? 0).Select(i => (string?)i["url"])
+                .FirstOrDefault(url => Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme == "https");
+            if ((int?)player.SelectToken("user.id") is not > 0)
+            {
+                card.HistoryStatus = "Unavailable";
+                return card; // A missing public account is not evidence of zero tournament history.
+            }
+            int userId = (int)player["user"]!["id"]!;
+            // No date filter exists on UserEventsPaginationFilter. Read the complete connection,
+            // then apply the window locally. recentStandings is capped at 20 and is insufficient.
+            var events = await ReadBracketPages(page => new GraphQL.GraphQLRequest { Query = """
+                query BracketPlayerHistory($userId: ID!, $page: Int!) {
+                  user(id: $userId) { events(query: {page: $page, perPage: 25, filter: {eventType: 1}}) {
+                    pageInfo {total totalPages page}
+                    nodes { id slug name type startAt numEntrants teamRosterSize {maxPlayers}
+                      videogame {id name} tournament {id name}
+                      userEntrant(userId: $userId) { id isDisqualified participants {player {id}}
+                        standing {placement isFinal} } } } } }
+                """, Variables = new { userId, page } }, data => (data["user"] as JObject)?["events"], ct);
+            var eligible = events.Where(e => IsSinglesEvent(e) && (long?)e["startAt"] >= card.WindowStart.ToUnixTimeSeconds()
+                && (long?)e["startAt"] <= asOf.ToUnixTimeSeconds() && e["userEntrant"] is JObject entry
+                && (bool?)entry["isDisqualified"] != true && entry["participants"] is JArray { Count: 1 } participants
+                && (int?)participants[0].SelectToken("player.id") == playerId).ToList();
+            card.TopGames = eligible.Where(e => (int?)e.SelectToken("videogame.id") > 0)
+                .GroupBy(e => (int)e["videogame"]!["id"]!).Select(g => new BracketGameActivity(g.Key,
+                    (string?)g.First()["videogame"]?["name"] ?? "Unknown", g.Count()))
+                .OrderByDescending(g => g.EnteredEvents).ThenBy(g => g.GameId).Take(3).ToList();
+            card.BestPlacements = eligible.Where(e => (bool?)e.SelectToken("userEntrant.standing.isFinal") == true
+                && (int?)e.SelectToken("userEntrant.standing.placement") > 0 && (int?)e.SelectToken("tournament.id") > 0)
+                .Select(e => new BracketPlacement(RequiredId(e["tournament"]!), (string?)e["tournament"]?["name"] ?? "Unknown",
+                    RequiredId(e), (string?)e["slug"] ?? "", (string?)e["name"] ?? "Unknown", (int?)e.SelectToken("videogame.id") ?? 0,
+                    (string?)e.SelectToken("videogame.name") ?? "Unknown", (int)e["userEntrant"]!["standing"]!["placement"]!,
+                    (int?)e["numEntrants"] ?? 0, DateTimeOffset.FromUnixTimeSeconds((long)e["startAt"]!)))
+                .OrderBy(p => p.Placement).ThenByDescending(p => p.Entrants).ThenByDescending(p => p.StartTime)
+                .ThenBy(p => p.EventId).DistinctBy(p => p.TournamentId).Take(5).ToList();
+            return card;
+        }
+        private static bool IsSinglesEvent(JToken ev) => ev is JObject && (int?)ev["type"] == 1 && ((int?)ev.SelectToken("teamRosterSize.maxPlayers") ?? 1) == 1;
+        private static int RequiredId(JToken node) => (int?)node["id"] is > 0 and var id ? id : throw new ApplicationException("Missing Start.gg identity.");
+        private async Task<List<JToken>> ReadBracketPages(Func<int, GraphQL.GraphQLRequest> request,
+            Func<JObject, JToken?> select, CancellationToken ct)
+        {
+            var nodes = new Dictionary<int, JToken>();
+            int pages = 1; int? total = null;
+            for (int page = 1; page <= pages; page++)
+            {
+                var connection = await ReadBracketQuery(request(page), data =>
+                {
+                    var value = select(data) as JObject;
+                    var pageInfo = value?["pageInfo"] as JObject;
+                    int? count = (int?)pageInfo?["totalPages"], expected = (int?)pageInfo?["total"];
+                    if (value?["nodes"] is not JArray rows || count is null or < 0 or > 500 || expected is null or < 0 ||
+                        (count < page && !(page == 1 && count == 0 && expected == 0 && rows.Count == 0)) ||
+                        ((int?)pageInfo?["page"] is int reported && reported != page) ||
+                        (total != null && (count != pages || total != expected)))
+                        throw new ApplicationException("Incomplete or changing Start.gg pagination.");
+                    return (Rows: rows, Pages: count.Value, Total: expected.Value);
+                }, ct);
+                pages = connection.Pages; total = connection.Total;
+                foreach (var node in connection.Rows)
+                {
+                    int id = RequiredId(node);
+                    if (nodes.TryGetValue(id, out var prior) && !JToken.DeepEquals(prior, node))
+                        throw new ApplicationException("Start.gg data changed during pagination.");
+                    nodes[id] = node;
+                }
+            }
+            if (nodes.Count != total) throw new ApplicationException("Start.gg returned an incomplete collection.");
+            return nodes.Values.ToList();
+        }
+        // Every page must succeed. A failed later page must never turn into a completed partial snapshot.
+        private async Task<T> ReadBracketQuery<T>(GraphQLRequest request, Func<JObject, T> read, CancellationToken ct = default)
+        {
+            static bool RetryableStatus(HttpStatusCode? status) => status == null ||
+                status is HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests || (int)status >= 500;
+            var exhausted = new HashSet<string>(StringComparer.Ordinal);
+            int ordinaryFailures = 0, rateLimits = 0;
+            while (true)
+            {
+                ct.ThrowIfCancellationRequested();
+                await _requestThrottler.WaitIfPaused().WaitAsync(ct);
+                try
+                {
+                    var response = await _client.SendQueryAsync<JObject>(request, ct);
+                    if (response.Errors is { Length: > 0 } || response.Data == null)
+                        throw new ApplicationException("Start.gg did not return a complete GraphQL response.");
+                    return read(response.Data);
+                }
+                catch (OperationCanceledException) { throw; }
+                // Selectors deliberately reject invalid public player/event requests. Keep
+                // their type/message so HTTP callers and snapshot termination can classify them.
+                catch (ArgumentException) { throw; }
+                catch (GraphQLHttpRequestException ex) when (ex.StatusCode == HttpStatusCode.TooManyRequests)
+                {
+                    Sengoku.Observability.OperationLog.Event("Dependency.Retry", ("Retryable", true));
+                    if (++rateLimits < 3) { await Task.Delay(1000, ct); continue; }
+                    exhausted.Add(_client.HttpClient.DefaultRequestHeaders.Authorization?.Parameter ?? "");
+                    await _requestThrottler.PauseRequests(_client, exhausted).WaitAsync(ct);
+                    if (exhausted.Contains(_client.HttpClient.DefaultRequestHeaders.Authorization?.Parameter ?? ""))
+                        throw new ApplicationException("Bracket query failed after exhausting the token rotation; no partial snapshot was saved.", ex);
+                    rateLimits = 0;
+                }
+                catch (Exception ex) when (ex is ApplicationException or JsonException ||
+                    ex is HttpRequestException http && RetryableStatus(http.StatusCode) ||
+                    ex is GraphQLHttpRequestException graphQl && RetryableStatus(graphQl.StatusCode))
+                {
+                    if (++ordinaryFailures >= 3)
+                        throw new ApplicationException("Bracket query failed after 3 attempts; no partial snapshot was saved.", ex);
+                    await Task.Delay(1000, ct);
+                }
+            }
         }
         private async Task<PlayerGraphQLResult> QueryStartggPlayerData(int tournamentLink, int perPage = 80)
         {
@@ -934,7 +1060,7 @@ namespace SengokuProvider.Library.Services.Players
                                             id, player { 
                                                 id, gamerTag },
                                                 user {
-                                                   id }} 
+                                                    id }} 
                                         standing { id, placement, isFinal }}
                             pageInfo { total totalPages page perPage sortBy filter}}}}";
 
@@ -972,8 +1098,6 @@ namespace SengokuProvider.Library.Services.Players
                 int retryCount = 0;
                 int rateLimitFailures = 0;
                 var exhaustedTokens = new HashSet<string>(StringComparer.Ordinal);
-                // Ordinary failures stop after three attempts. Rate limits get
-                // three attempts per bearer, then pause/rotate on this same page.
                 const int maxRetries = 3;
                 const int delay = 1000;
 
@@ -1086,9 +1210,9 @@ namespace SengokuProvider.Library.Services.Players
         {
             var tempQuery = @"query EventEntrants($eventId: ID!, $perPage: Int!) {
                                 event(id: $eventId) { id name numEntrants slug tournament {
-                                  id name } entrants(query: {perPage: $perPage}) {
-                                      nodes { id participants {
-                                          id player { id gamerTag }} standing { id placement isFinal }}
+                                    id name } entrants(query: {perPage: $perPage}) {
+                                        nodes { id participants {
+                                            id player { id gamerTag }} standing { id placement isFinal }}
                                     pageInfo { total totalPages page perPage sortBy filter }}}}";
 
             var request = new GraphQLHttpRequest
@@ -1161,17 +1285,17 @@ namespace SengokuProvider.Library.Services.Players
         public async Task<PastEventPlayerData> QueryStartggPreviousEventData(int playerId, string gamerTag, int perPage = 10)
         {
             var tempQuery = @"query UserPreviousEventsQuery($playerId: ID!, $perPage: Int!, $playerName: String!) {
-                                  player(id: $playerId) {id, gamerTag
+                                    player(id: $playerId) {id, gamerTag
                                     user { id
-                                      events(query: {perPage: $perPage, filter: {location: {countryCode: ""US""}}}) {
+                                        events(query: {perPage: $perPage, filter: {location: {countryCode: ""US""}}}) {
                                         nodes { id name numEntrants slug
-                                          tournament { id name }
-                                          entrants(query: { filter: {name: $playerName}}) {
+                                            tournament { id name }
+                                            entrants(query: { filter: {name: $playerName}}) {
                                             nodes { id
-                                              paginatedSets(sortType: ROUND) {
+                                                paginatedSets(sortType: ROUND) {
                                                 nodes { round displayScore winnerId }}
-                                              participants { id player { id gamerTag }}
-                                              standing { id placement isFinal }}}}
+                                                participants { id player { id gamerTag }}
+                                                standing { id placement isFinal }}}}
                                         pageInfo { total totalPages page perPage}}}}}";
 
             var allNodes = new List<CommonEventNode>();
@@ -1274,8 +1398,8 @@ namespace SengokuProvider.Library.Services.Players
             };
             return result;
         }
-    private async Task<List<PlayerData>> QueryPlayerDataByTournamentId(int[] tournamentLinks)
-    {
+        private async Task<List<PlayerData>> QueryPlayerDataByTournamentId(int[] tournamentLinks)
+        {
         List<PlayerData> playerResult = new List<PlayerData>();
         try
         {
@@ -1319,92 +1443,92 @@ namespace SengokuProvider.Library.Services.Players
             Sengoku.Observability.OperationLog.Failure(ex);
             throw new ApplicationException("Unexpected Error Occurred: ", ex);
         }
-    }
-    private async Task<List<BracketVictoryPathData>> QueryBracketPaths(string filter, object parameters)
-    {
-        // filter contains only the fixed expressions above; all user data is bound.
-        const string select = """
-        SELECT bp.id AS BracketPathId, bp.bracket_id AS BracketId, bp.tournament_link AS TournamentLink,
-            bp.tournament_name AS TournamentName, bp.event_link AS EventLink, bp.round_num AS RoundNum,
-            bp.player_id AS PlayerId, p.player_name AS PlayerName, p.startgg_link AS PlayerStartggLink,
-            tl.url_slug AS TournamentSlug, tl.startgg_state AS StartggState, tl.start_time AS StartTime, tl.end_time AS EndTime,
-            bp.last_updated AS LastUpdated, COALESCE(bp.entrant_id, s.entrant_id, 0) AS EntrantId,
-            s.placement AS Placement, s.entrants_num AS EntrantsNum, s.active AS IsActive, s.last_updated AS StandingUpdated,
-            ts.id AS SetId, ts.playerone_id AS PlayerOneId, ts.playertwo_id AS PlayerTwoId,
-            ts.playerone_name AS PlayerOneName, ts.playertwo_name AS PlayerTwoName,
-            ts.entrantone_id AS EntrantOneId, ts.entranttwo_id AS EntrantTwoId, ts.path_step AS PathStep, ts.path_set_id AS PathSetId
-        FROM bracket_paths bp
-        JOIN players p ON p.id = bp.player_id
-        LEFT JOIN tournament_links tl ON tl.id = bp.tournament_link
-        LEFT JOIN LATERAL (SELECT * FROM standings st WHERE st.player_id = bp.player_id AND st.tournament_link = bp.tournament_link
-            ORDER BY st.last_updated DESC NULLS LAST, st.entrant_id LIMIT 1) s ON true
-        LEFT JOIN LATERAL unnest(bp.set_ids) WITH ORDINALITY selected(set_id, position) ON true
-        LEFT JOIN tournament_sets ts ON ts.id = selected.set_id
-        WHERE
-        """;
-        await using var conn = new NpgsqlConnection(_connectionString);
-
-        var rows = await conn.QueryAsync<FlatBracketPathEntrantCards>(select + " " + filter +
-            " ORDER BY tl.start_time DESC NULLS LAST, bp.id, ts.path_step NULLS LAST, selected.position", parameters);
-        return MapBracketPaths(rows);
-    }
-    internal static List<BracketVictoryPathData> MapBracketPaths(IEnumerable<FlatBracketPathEntrantCards> rows) => rows
-        .GroupBy(r => new { r.PlayerId, r.BracketPathId }).Select(group => {
-            var first = group.First();
-            var standings = new List<PlayerStandingResult>();
-            if (first.Placement.HasValue)
-                standings.Add(new PlayerStandingResult
-                {
-                    StandingDetails = new StandingDetails
-                    {
-                        GamerTag = first.PlayerName,
-                        TournamentId = first.TournamentLink,
-                        EventId = first.EventLink,
-                        TournamentName = first.TournamentName,
-                        Placement = first.Placement.Value,
-                        IsActive = first.IsActive
-                    },
-
-                    TournamentLinks = new Links { PlayerId = first.PlayerId, PlayerLinkId = first.PlayerStartggLink, EntrantId = first.EntrantId },
-
-                    EntrantsNum = first.EntrantsNum,
-                    UrlSlug = first.TournamentSlug,
-                    LastUpdated = first.StandingUpdated ?? first.LastUpdated
-                });
-            return new BracketVictoryPathData
+        }
+        private async Task<List<BracketVictoryPathData>> QueryBracketPaths(string filter, object parameters)
             {
-                BracketPathId = first.BracketPathId,
-                BracketId = first.BracketId,
-                PlayerStartggLink = first.PlayerStartggLink,
-                TournamentLinkID = first.TournamentLink,
-                EventLinkID = first.EventLink,
-                TournamentName = first.TournamentName,
-                TournamentSlug = first.TournamentSlug,
-                RoundNum = first.RoundNum,
-                StartTime = first.StartTime,
-                EndTime = first.EndTime,
-                Lifecycle = first.StartggState is "COMPLETED" or "3" ? "Completed" : first.StartggState is "ACTIVE" or "2" ? "InProgress" : first.StartTime > DateTime.UtcNow ? "Upcoming" : first.EndTime <= DateTime.UtcNow ? "Completed" :
-                    first.StartTime <= DateTime.UtcNow && first.EndTime > DateTime.UtcNow ? "InProgress" : "Unknown",
-                PlayerTournamentCard = new PlayerTournamentCard
+                // filter contains only the fixed expressions above; all user data is bound.
+                const string select = """
+                SELECT bp.id AS BracketPathId, bp.bracket_id AS BracketId, bp.tournament_link AS TournamentLink,
+                    bp.tournament_name AS TournamentName, bp.event_link AS EventLink, bp.round_num AS RoundNum,
+                    bp.player_id AS PlayerId, p.player_name AS PlayerName, p.startgg_link AS PlayerStartggLink,
+                    tl.url_slug AS TournamentSlug, tl.startgg_state AS StartggState, tl.start_time AS StartTime, tl.end_time AS EndTime,
+                    bp.last_updated AS LastUpdated, COALESCE(bp.entrant_id, s.entrant_id, 0) AS EntrantId,
+                    s.placement AS Placement, s.entrants_num AS EntrantsNum, s.active AS IsActive, s.last_updated AS StandingUpdated,
+                    ts.id AS SetId, ts.playerone_id AS PlayerOneId, ts.playertwo_id AS PlayerTwoId,
+                    ts.playerone_name AS PlayerOneName, ts.playertwo_name AS PlayerTwoName,
+                    ts.entrantone_id AS EntrantOneId, ts.entranttwo_id AS EntrantTwoId, ts.path_step AS PathStep, ts.path_set_id AS PathSetId
+                FROM bracket_paths bp
+                JOIN players p ON p.id = bp.player_id
+                LEFT JOIN tournament_links tl ON tl.id = bp.tournament_link
+                LEFT JOIN LATERAL (SELECT * FROM standings st WHERE st.player_id = bp.player_id AND st.tournament_link = bp.tournament_link
+                    ORDER BY st.last_updated DESC NULLS LAST, st.entrant_id LIMIT 1) s ON true
+                LEFT JOIN LATERAL unnest(bp.set_ids) WITH ORDINALITY selected(set_id, position) ON true
+                LEFT JOIN tournament_sets ts ON ts.id = selected.set_id
+                WHERE
+                """;
+                await using var conn = new NpgsqlConnection(_connectionString);
+
+                var rows = await conn.QueryAsync<FlatBracketPathEntrantCards>(select + " " + filter +
+                    " ORDER BY tl.start_time DESC NULLS LAST, bp.id, ts.path_step NULLS LAST, selected.position", parameters);
+                return MapBracketPaths(rows);
+            }
+        internal static List<BracketVictoryPathData> MapBracketPaths(IEnumerable<FlatBracketPathEntrantCards> rows) => rows
+            .GroupBy(r => new { r.PlayerId, r.BracketPathId }).Select(group => {
+                var first = group.First();
+                var standings = new List<PlayerStandingResult>();
+                if (first.Placement.HasValue)
+                    standings.Add(new PlayerStandingResult
+                    {
+                        StandingDetails = new StandingDetails
+                        {
+                            GamerTag = first.PlayerName,
+                            TournamentId = first.TournamentLink,
+                            EventId = first.EventLink,
+                            TournamentName = first.TournamentName,
+                            Placement = first.Placement.Value,
+                            IsActive = first.IsActive
+                        },
+
+                        TournamentLinks = new Links { PlayerId = first.PlayerId, PlayerLinkId = first.PlayerStartggLink, EntrantId = first.EntrantId },
+
+                        EntrantsNum = first.EntrantsNum,
+                        UrlSlug = first.TournamentSlug,
+                        LastUpdated = first.StandingUpdated ?? first.LastUpdated
+                    });
+                return new BracketVictoryPathData
                 {
-                    PlayerID = first.PlayerId,
-                    PlayerName = first.PlayerName,
-                    EntrantID = first.EntrantId,
-                    PlayerResults = standings
-                },
-                EntrantSetCards = group.Where(row => row.SetId > 0).Select(row => new EntrantSetCard
-                {
-                    SetID = row.SetId.ToString(),
-                    PlayerOneID = row.PlayerOneId,
-                    PlayerTwoID = row.PlayerTwoId,
-                    EntrantOneID = row.EntrantOneId,
-                    EntrantTwoID = row.EntrantTwoId,
-                    EntrantOneName = row.PlayerOneName,
-                    EntrantTwoName = row.PlayerTwoName,
-                    PathStep = row.PathStep,
-                    PathSetId = row.PathSetId
-                }).ToList()
-            };
-        }).ToList();
+                    BracketPathId = first.BracketPathId,
+                    BracketId = first.BracketId,
+                    PlayerStartggLink = first.PlayerStartggLink,
+                    TournamentLinkID = first.TournamentLink,
+                    EventLinkID = first.EventLink,
+                    TournamentName = first.TournamentName,
+                    TournamentSlug = first.TournamentSlug,
+                    RoundNum = first.RoundNum,
+                    StartTime = first.StartTime,
+                    EndTime = first.EndTime,
+                    Lifecycle = first.StartggState is "COMPLETED" or "3" ? "Completed" : first.StartggState is "ACTIVE" or "2" ? "InProgress" : first.StartTime > DateTime.UtcNow ? "Upcoming" : first.EndTime <= DateTime.UtcNow ? "Completed" :
+                        first.StartTime <= DateTime.UtcNow && first.EndTime > DateTime.UtcNow ? "InProgress" : "Unknown",
+                    PlayerTournamentCard = new PlayerTournamentCard
+                    {
+                        PlayerID = first.PlayerId,
+                        PlayerName = first.PlayerName,
+                        EntrantID = first.EntrantId,
+                        PlayerResults = standings
+                    },
+                    EntrantSetCards = group.Where(row => row.SetId > 0).Select(row => new EntrantSetCard
+                    {
+                        SetID = row.SetId.ToString(),
+                        PlayerOneID = row.PlayerOneId,
+                        PlayerTwoID = row.PlayerTwoId,
+                        EntrantOneID = row.EntrantOneId,
+                        EntrantTwoID = row.EntrantTwoId,
+                        EntrantOneName = row.PlayerOneName,
+                        EntrantTwoName = row.PlayerTwoName,
+                        PathStep = row.PathStep,
+                        PathSetId = row.PathSetId
+                    }).ToList()
+                };
+            }).ToList();
     }
 }

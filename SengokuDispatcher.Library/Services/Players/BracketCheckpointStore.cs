@@ -7,8 +7,57 @@ using SengokuDispatcher.Library.Models.Messaging;
 
 namespace SengokuDispatcher.Library.Services.Players;
 
+// The application owns one pooled data source; each operation returns its connection before HTTP work.
+public sealed class BracketRunnerStore(NpgsqlDataSource source) : IBracketRunnerStore
+{
+    private async Task<T?> ReadJson<T>(string sql, object args, CancellationToken ct)
+    {
+        await using var db = await source.OpenConnectionAsync(ct);
+        var json = await db.QuerySingleOrDefaultAsync<string>(new CommandDefinition(sql, args, cancellationToken: ct));
+        return json == null ? default : JsonConvert.DeserializeObject<T>(json);
+    }
+    private async Task<bool> Write(string sql, object args, CancellationToken ct)
+    {
+        await using var db = await source.OpenConnectionAsync(ct);
+        return await db.ExecuteScalarAsync<bool>(new CommandDefinition(sql, args, cancellationToken: ct));
+    }
+    public async Task<BracketRefreshClaim> Request(BracketSnapshotRequest request, int cooldown, int leaseSeconds, CancellationToken ct) =>
+        await ReadJson<BracketRefreshClaim>("SELECT bracket_runner_request(@id,@EventSlug,@StartggPlayerId,@ForceRefresh,@cooldown,@token,@leaseSeconds)::text",
+            new { id = Guid.NewGuid(), request.EventSlug, request.StartggPlayerId, request.ForceRefresh, cooldown, token = Guid.NewGuid(), leaseSeconds }, ct)
+        ?? throw new InvalidOperationException("Snapshot request was not persisted.");
+    public Task<BracketRefreshLease?> ClaimDue(int leaseSeconds, CancellationToken ct) => ReadJson<BracketRefreshLease>(
+        "SELECT bracket_runner_claim(@token,@leaseSeconds)::text", new { token = Guid.NewGuid(), leaseSeconds }, ct);
+    public Task<BracketWatchResult?> Read(Guid id, int cooldown, CancellationToken ct) => ReadJson<BracketWatchResult>(
+        "SELECT bracket_runner_read(@id,@cooldown)::text", new { id, cooldown }, ct);
+    public Task<bool> Complete(BracketRefreshLease lease, BracketSnapshot snapshot, int delaySeconds, bool terminal, CancellationToken ct) => Write(
+        "SELECT bracket_runner_complete(@WatchId,@Token,CAST(@payload AS jsonb),@delaySeconds,@terminal)",
+        new { lease.WatchId, lease.Token, payload = JsonConvert.SerializeObject(snapshot), delaySeconds, terminal }, ct);
+    public async Task Fail(BracketRefreshLease lease, string message, int delaySeconds, bool terminal, CancellationToken ct) =>
+        _ = await Write("SELECT bracket_runner_fail(@WatchId,@Token,@message,@delaySeconds,@terminal)",
+            new { lease.WatchId, lease.Token, message, delaySeconds, terminal }, ct);
+    public async Task<BracketCardClaim> ClaimCard(int playerId, Guid token, int leaseSeconds, CancellationToken ct) =>
+        await ReadJson<BracketCardClaim>("SELECT bracket_runner_card_claim(@playerId,@token,@leaseSeconds)::text", new { playerId, token, leaseSeconds }, ct)
+        ?? throw new InvalidOperationException("Player history cache is unavailable.");
+    public Task<bool> CompleteCard(int playerId, Guid token, BracketPlayerCard card, int ttlSeconds, CancellationToken ct) => Write(
+        "SELECT bracket_runner_card_complete(@playerId,@token,CAST(@payload AS jsonb),@ttlSeconds)",
+        new { playerId, token, payload = JsonConvert.SerializeObject(card), ttlSeconds }, ct);
+    public async Task ReleaseCard(int playerId, Guid token, CancellationToken ct)
+    {
+        await using var db = await source.OpenConnectionAsync(ct);
+        await db.ExecuteAsync(new CommandDefinition("UPDATE bracket_runner_player_cards SET lease_token=NULL,lease_until=NULL WHERE player_id=@playerId AND lease_token=@token",
+            new { playerId, token }, cancellationToken: ct));
+    }
+}
+
 public sealed class BracketCheckpointStore(string connectionString) : IBracketCheckpointStore
 {
+    public async Task<BracketProcessingCheckpoint?> FindAsync(string requestKey)
+    {
+        await using var connection=new NpgsqlConnection(connectionString);
+        var payload=await connection.QuerySingleOrDefaultAsync<string>(
+            "SELECT payload::text FROM bracket_processing_checkpoints WHERE request_key=@requestKey",new {requestKey});
+        return payload==null ? null : JsonConvert.DeserializeObject<BracketProcessingCheckpoint>(payload);
+    }
     public async Task<BracketProcessingCheckpoint?> GetAsync(Guid operationId)
     {
         try

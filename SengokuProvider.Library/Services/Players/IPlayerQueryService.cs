@@ -18,6 +18,10 @@ namespace SengokuProvider.Library.Services.Players
         public Task<UserPlayerData> GetUserDataByPlayerName(string playerName);
         public Task<List<PlayerTournamentCard>> GetTournamentCardsByPlayerIDs(int[] playerIds);
         public Task<PhaseGroupGraphQL> QueryBracketDataFromStartggByBracketId(int bracketId);
+        Task<PhaseGroupGraphQL> QueryBracketSnapshotGroup(int bracketId, CancellationToken ct);
+        Task<BracketLookupResult> LookupBracketPlayers(BracketLookupRequest request, CancellationToken ct);
+        Task<BracketEventContext> QueryBracketEvent(string eventSlug, int playerId, CancellationToken ct);
+        Task<BracketPlayerCard> QueryBracketPlayerCard(int playerId, DateTimeOffset asOf, CancellationToken ct);
         public Task<List<PlayerStandingResult>> GetStandingsDataByPlayerIds(int[] playerIds, int[] tournamentIds);
         public Task<List<Links>> GetPlayersByEntrantLinks(int[] entrantId);
         public Task<List<BracketVictoryPathData>> GetBracketPathByPlayerId(int playerId) => GetBracketPathByPlayerIds([playerId]);

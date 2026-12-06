@@ -6,6 +6,7 @@ using SengokuProvider.Library.Services.Users;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.AspNetCore.Mvc;
 using System.Threading.RateLimiting;
 
 namespace SengokuProvider.Library.Configurations;
@@ -21,6 +22,10 @@ public static class AccountAuthenticationConfiguration
             .AddScheme<AuthenticationSchemeOptions, SessionAuthenticationHandler>(SessionAuthenticationHandler.SchemeName, _ => { });
 
         builder.Services.AddAuthorization();
+        // Cookie-authenticated Provider requests must validate CSRF even when a new action
+        // forgets its attribute. Dispatcher uses a separate header-authenticated boundary.
+        builder.Services.Configure<MvcOptions>(options =>
+            options.Filters.Add(new AutoValidateAntiforgeryTokenAttribute()));
         var sameSite = CookieSameSite(builder.Configuration);
 
         builder.Services.AddAntiforgery(options => {
@@ -43,6 +48,10 @@ public static class AccountAuthenticationConfiguration
                 context.Connection.RemoteIpAddress?.ToString() ?? "unknown", _ => new FixedWindowRateLimiterOptions {
                     PermitLimit = 10, Window = TimeSpan.FromMinutes(1), QueueLimit = 0, AutoReplenishment = true
                 }));
+            options.AddPolicy("bracket-runner", context => RateLimitPartition.GetFixedWindowLimiter(
+                context.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value
+                    ?? "anonymous:"+(context.Connection.RemoteIpAddress?.ToString() ?? "unknown"),
+                _ => new FixedWindowRateLimiterOptions { PermitLimit=20,Window=TimeSpan.FromMinutes(1),QueueLimit=0,AutoReplenishment=true }));
         });
 
         var origins = builder.Configuration.GetSection("Authentication:AllowedOrigins").Get<string[]>() ?? [];

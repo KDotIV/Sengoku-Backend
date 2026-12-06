@@ -56,6 +56,16 @@ public static class DispatcherConfiguration
         builder.Services.AddTransient<CommandProcessor>();
         builder.Services.AddSingleton<IntakeValidator>();
         builder.Services.AddSingleton<RequestThrottler>();
+        builder.Services.AddSingleton(BracketRunnerOptions.Read(builder.Configuration));
+        builder.Services.AddKeyedSingleton<NpgsqlDataSource>("bracket-runner", (_, _) => {
+            var pool=new NpgsqlConnectionStringBuilder(connectionString);
+            pool.MaxPoolSize=Math.Min(pool.MaxPoolSize,10);
+            pool.MinPoolSize=Math.Min(pool.MinPoolSize,pool.MaxPoolSize);
+            return NpgsqlDataSource.Create(pool.ConnectionString);
+        });
+        builder.Services.AddScoped<IBracketRunnerStore>(sp => new BracketRunnerStore(sp.GetRequiredKeyedService<NpgsqlDataSource>("bracket-runner")));
+        builder.Services.AddScoped<IBracketRunnerService, BracketRunnerService>();
+        if (backgroundHost) builder.Services.AddScoped<BracketSnapshotWorker>();
         if (backgroundHost && builder.Configuration.GetValue<bool>("Dispatcher:ServiceBusEnabled"))
         {
             if (string.IsNullOrWhiteSpace(serviceBusConnection))

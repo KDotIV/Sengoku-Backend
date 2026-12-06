@@ -7,11 +7,15 @@ using Newtonsoft.Json.Linq;
 using SengokuProvider.Library.Services.Common;
 using SengokuProvider.Library.Services.Players;
 using SengokuProvider.Library.Models.Common;
+using SengokuProvider.Library.Models.Players;
 
 static class PlayerQueryRetryChecks
 {
     public static async Task Run()
     {
+        await BracketValidation();
+        await BracketDownloads();
+        await PlayerCards();
         await Failure("null data without errors", (_, _) => Reply("{\"data\":null}"), [1, 1, 1], "null player data");
         await Failure("GraphQL errors", (_, _) => Reply("{\"errors\":[{\"message\":\"upstream failed\"}]}"), [1, 1, 1], "upstream failed");
         await Failure("later page exhaustion", (page, _) => page == 1 ? Reply(Page(1, 3)) : Reply("{\"data\":null}"), [1, 2, 2, 2]);
@@ -31,6 +35,138 @@ static class PlayerQueryRetryChecks
         Console.WriteLine("PASS player query empty event terminates");
         await RateLimits();
         Console.WriteLine("10 player query retry regression checks passed (mock HTTP; no start.gg requests).");
+    }
+
+    private static async Task PlayerCards()
+    {
+        var asOf=new DateTimeOffset(2026,12,5,12,0,0,TimeSpan.Zero);
+        JObject Event(int id,int tournament,int game,int placement,int entrants,bool dq=false,bool final=true,int months=1,int player=10) => new() {
+            ["id"]=id,["slug"]=$"tournament/t{tournament}/event/e{id}",["name"]="Event "+id,["type"]=1,
+            ["startAt"]=asOf.AddMonths(-months).ToUnixTimeSeconds(),["numEntrants"]=entrants,
+            ["videogame"]=new JObject {["id"]=game,["name"]="Game "+game},["tournament"]=new JObject {["id"]=tournament,["name"]="Tournament "+tournament},
+            ["userEntrant"]=new JObject {["id"]=id+100,["isDisqualified"]=dq,["participants"]=new JArray(new JObject {["player"]=new JObject {["id"]=player}}),
+                ["standing"]=new JObject {["placement"]=placement,["isFinal"]=final}}
+        };
+        var rows=new[] {Event(1,1,1,1,16),Event(2,1,2,1,32),Event(3,2,1,1,64),Event(4,3,2,2,100),
+            Event(5,4,3,3,100),Event(6,5,1,4,8),Event(7,6,3,5,100),Event(8,7,9,1,1000,dq:true),
+            Event(9,8,9,1,1000,months:-1),Event(10,9,9,1,1000,months:7),Event(11,10,2,1,1000,final:false),
+            Event(12,11,9,1,1000,player:999),Event(13,12,4,6,10,months:6)};
+        bool failSecond=false; int historyPages=0;
+        using var handler=new QueryResponses(body => {
+            string query=(string)body["query"]!;
+            if (query.Contains("BracketPlayerProfile")) return Reply("{\"data\":{\"player\":{\"id\":10,\"gamerTag\":\"Current tag\",\"user\":{\"id\":123,\"images\":[{\"url\":\"https://images.start.gg/avatar.png\",\"width\":300.5}]}}}}");
+            Assert(query.Contains("userEntrant(userId: $userId)") && !query.Contains("recentStandings"),"history must match stable user identity across gamerTag changes");
+            Assert((int?)body["variables"]?["userId"]==123,"player and user IDs must not be confused");
+            int page=(int)body["variables"]!["page"]!;historyPages++;
+            if (failSecond && page==2) return Reply("{\"data\":null}");
+            return Reply(new JObject {["data"]=new JObject {["user"]=new JObject {["events"]=new JObject {
+                ["pageInfo"]=new JObject {["total"]=rows.Length,["totalPages"]=2,["page"]=page},
+                ["nodes"]=new JArray(page==1 ? rows.Take(7) : rows.Skip(7))}}}}.ToString());
+        });
+        using var client=Client(handler);
+        var service=Service(client);
+        var card=await service.QueryBracketPlayerCard(10,asOf,default);
+        Assert(historyPages==2 && card.WindowStart==asOf.AddMonths(-6),"complete history pagination and calendar-month window");
+        Assert(card.ProfileImageUrl=="https://images.start.gg/avatar.png" && card.GamerTag=="Current tag","profile fields and floating image dimensions");
+        Assert(card.TopGames.Select(x=>x.GameId).SequenceEqual([1,2,3]) && card.TopGames[0].EnteredEvents==3 && card.TopGames[1].EnteredEvents==3,
+            "top games count unique eligible singles entries, excluding DQ, future, old and other players");
+        Assert(card.BestPlacements.Select(x=>x.EventId).SequenceEqual([3,2,4,5,6]),"best five unique parent tournaments, larger field tie-break, and finalized standings only");
+        failSecond=true;
+        try { await service.QueryBracketPlayerCard(10,asOf,default); throw new Exception("Partial history was returned"); } catch (ApplicationException) { }
+        using var privateHandler=new QueryResponses(_=>Reply("{\"data\":{\"player\":{\"id\":10,\"gamerTag\":\"Private\",\"user\":null}}}"));
+        using var privateClient=Client(privateHandler);
+        var hidden=await Service(privateClient).QueryBracketPlayerCard(10,asOf,default);
+        Assert(hidden.HistoryStatus=="Unavailable" && hidden.ProfileImageUrl==null && hidden.BestPlacements.Count==0,"missing public user is explicit unavailable history");
+        Console.WriteLine("PASS player cards: six-month window, complete pagination, stable identity, DQ exclusion, top games, unique best placements and private profiles");
+    }
+
+    private static async Task BracketValidation()
+    {
+        const string eventSlug = "tournament/test/event/singles";
+        async Task Reject(string name, string json, Func<PlayerQueryService, Task> query, string message)
+        {
+            var calls = 0;
+            using var handler = new QueryResponses(_ => { calls++; return Reply(json); });
+            using var client = Client(handler);
+            try { await query(Service(client)); throw new Exception("Validation was not rejected: " + name); }
+            catch (ArgumentException ex) { Assert(ex.Message == message, name + ": original validation message preserved"); }
+            Assert(calls == 1, name + ": successful validation response must not be retried");
+        }
+        Task Lookup(PlayerQueryService service) => service.LookupBracketPlayers(new BracketLookupRequest { TournamentSlug = eventSlug, PlayerName = "test" }, default);
+        await Reject("missing tournament", "{\"data\":{\"tournament\":null}}",
+            service => service.LookupBracketPlayers(new() { TournamentSlug = "tournament/missing" }, default),
+            "Tournament not found or its events are not public.");
+        await Reject("non-singles lookup", "{\"data\":{\"event\":{\"id\":1,\"type\":1,\"teamRosterSize\":{\"maxPlayers\":2}}}}", Lookup,
+            "A public singles event is required.");
+        await Reject("missing event", "{\"data\":{\"event\":null}}", Lookup, "A public singles event is required.");
+        await Reject("missing player", "{\"data\":{\"player\":null,\"event\":{\"id\":1,\"type\":1}}}",
+            service => service.QueryBracketEvent(eventSlug, 10, default), "The player and a public singles event are required.");
+        await Reject("non-singles snapshot", "{\"data\":{\"player\":{\"id\":10},\"event\":{\"id\":1,\"type\":1,\"teamRosterSize\":{\"maxPlayers\":2}}}}",
+            service => service.QueryBracketEvent(eventSlug, 10, default), "The player and a public singles event are required.");
+
+        var transportCalls = 0;
+        using (var handler = new QueryResponses(_ => ++transportCalls == 1
+            ? Reply("{}", HttpStatusCode.ServiceUnavailable) : Reply("{\"data\":{\"tournament\":{\"events\":[]}}}")))
+        using (var client = Client(handler))
+            Assert((await Service(client).LookupBracketPlayers(new() { TournamentSlug = "tournament/test" }, default)).Events.Count == 0
+                && transportCalls == 2, "transient 503 retries and recovers");
+        var rejectedCalls = 0;
+        using (var handler = new QueryResponses(_ => { rejectedCalls++; return Reply("{}", HttpStatusCode.Forbidden); }))
+        using (var client = Client(handler))
+        {
+            try { await Service(client).LookupBracketPlayers(new() { TournamentSlug = "tournament/test" }, default); throw new Exception("Expected upstream 403"); }
+            catch (GraphQLHttpRequestException ex) { Assert(ex.StatusCode == HttpStatusCode.Forbidden && rejectedCalls == 1, "upstream authorization errors are not retried or reclassified"); }
+        }
+        foreach (var error in new Exception[] { new OperationCanceledException("cancelled"), new InvalidOperationException("programming error") })
+        {
+            var calls = 0;
+            using var handler = new QueryResponses(_ => { calls++; throw error; });
+            using var client = Client(handler);
+            try { await Service(client).LookupBracketPlayers(new() { TournamentSlug = "tournament/test" }, default); throw new Exception("Expected original failure"); }
+            catch (Exception ex) when (ReferenceEquals(ex, error) || error is OperationCanceledException && ex is OperationCanceledException)
+            { Assert(calls == 1, "cancellation/programming errors never retry"); }
+        }
+        Console.WriteLine("PASS bracket validation exceptions/messages and one-attempt failures; transient recovery, cancellation and upstream authorization classification");
+    }
+
+    private sealed class QueryResponses(Func<JObject,HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken ct) =>
+            respond(JObject.Parse(await request.Content!.ReadAsStringAsync(ct)));
+    }
+
+    private static async Task BracketDownloads()
+    {
+        static string BracketPage(int page) => new JObject { ["data"] = new JObject { ["phaseGroup"] = new JObject {
+            ["id"]=7, ["bracketType"]="SINGLE_ELIMINATION", ["displayIdentifier"]="A",
+            ["sets"]=new JObject { ["pageInfo"]=new JObject { ["total"]=2, ["totalPages"]=2, ["page"]=page },
+                ["nodes"]=new JArray(new JObject { ["id"]="set-"+page, ["slots"]=new JArray() }) } } } }.ToString();
+        async Task Reject(string name, Func<int,int,HttpResponseMessage> replies, int[] pages)
+        {
+            using var handler = new Responses(replies); using var client = Client(handler);
+            try { await Service(client).QueryBracketDataFromStartggByBracketId(7); throw new Exception("Partial bracket returned: " + name); }
+            catch (ApplicationException) { }
+            Assert(handler.Pages.SequenceEqual(pages), name + ": bounded retry on failed page");
+            Console.WriteLine("PASS bracket download rejects " + name);
+        }
+        await Reject("null later page", (page,_) => Reply(page==1 ? BracketPage(page) : "{\"data\":{\"phaseGroup\":null}}"), [1,2,2,2]);
+        await Reject("null sets", (_,_) => Reply("{\"data\":{\"phaseGroup\":{\"id\":7,\"bracketType\":\"SINGLE_ELIMINATION\",\"sets\":null}}}"), [1,1,1]);
+        await Reject("null pagination", (_,_) => Reply("{\"data\":{\"phaseGroup\":{\"id\":7,\"bracketType\":\"SINGLE_ELIMINATION\",\"sets\":{\"nodes\":[],\"pageInfo\":null}}}}"), [1,1,1]);
+        await Reject("GraphQL errors with partial data", (page,_) => Reply(page==1 ? BracketPage(page) : "{\"errors\":[{\"message\":\"partial\"}],\"data\":{\"phaseGroup\":{\"id\":7}}}"), [1,2,2,2]);
+        await Reject("missing pagination", (_,_) => Reply("{\"data\":{\"phaseGroup\":{\"id\":7,\"bracketType\":\"SINGLE_ELIMINATION\",\"sets\":{\"nodes\":[]}}}}"), [1,1,1]);
+        await Reject("duplicate page leaves missing sets", (page,_) => { var body=JObject.Parse(BracketPage(page)); body["data"]!["phaseGroup"]!["sets"]!["nodes"]![0]!["id"]="set-1"; return Reply(body.ToString()); }, [1,2]);
+        string[] original; lock (BearerConstants.TokenQueue) original=BearerConstants.TokenQueue.ToArray();
+        try
+        {
+            Tokens();
+            await Reject("exhausted later-page rate limit", (page,_) => page==1 ? Reply(BracketPage(page)) : Reply("{}",HttpStatusCode.TooManyRequests), [1,2,2,2]);
+        }
+        finally { Tokens(original); }
+        using var recovered = new Responses((page,call) => Reply(call==2 ? "{\"data\":null}" : BracketPage(page)));
+        using var recoveredClient = Client(recovered);
+        var result = await Service(recoveredClient).QueryBracketDataFromStartggByBracketId(7);
+        Assert(recovered.Pages.SequenceEqual([1,2,2]) && result.PhaseGroup!.Sets.Nodes!.Count==2, "recovered download retains every set exactly once");
+        Console.WriteLine("PASS bracket download resumes the failed page and returns a complete snapshot");
     }
 
     private static async Task RateLimits()
@@ -148,7 +284,7 @@ static class PlayerQueryRetryChecks
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var body = JObject.Parse(await request.Content!.ReadAsStringAsync(cancellationToken));
-            var page = body["variables"]!["pageNum"]!.Value<int>();
+            var page = (body["variables"]!["pageNum"] ?? body["variables"]!["page"])!.Value<int>();
             Pages.Add(page);
             Bearers.Add(request.Headers.Authorization?.Parameter);
             if (Pages.Count > 12) throw new OperationCanceledException("Test guard: query failed to terminate.");

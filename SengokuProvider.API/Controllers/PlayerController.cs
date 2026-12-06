@@ -1,7 +1,7 @@
-using SengokuDispatcher.Library.Services.Players;
 using Microsoft.AspNetCore.Authorization;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Newtonsoft.Json;
 using SengokuProvider.Library.Models.Players;
 using SengokuProvider.Library.Services.Common;
@@ -27,6 +27,47 @@ namespace SengokuProvider.API.Controllers
             _playerQueryService = queryService;
             _commandProcessor = commandProcessor;
         }
+        [Authorize, ValidateAntiForgeryToken, EnableRateLimiting("bracket-runner")]
+        [HttpPost("BracketRunner/Lookup")]
+        public async Task<IActionResult> LookupBracket([FromBody] BracketLookupRequest request,
+            [FromServices] IBracketRunnerService brackets, CancellationToken ct)
+        {
+            try { return Ok(await brackets.Lookup(request, ct)); }
+            catch (ArgumentException ex) { return BadRequest(new { response=ex.Message }); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception ex) { _log.LogWarning(ex,"Bracket player lookup failed"); return StatusCode(503,new { response="Start.gg lookup is temporarily unavailable." }); }
+        }
+        [Authorize, ValidateAntiForgeryToken, EnableRateLimiting("bracket-runner")]
+        [HttpPost("BracketRunner/Snapshots")]
+        public async Task<IActionResult> RefreshBracketSnapshot([FromBody] BracketSnapshotRequest request,
+            [FromServices] IBracketRunnerService brackets, CancellationToken ct)
+        {
+            try
+            {
+                var result=await brackets.Refresh(request,ct);
+                if (result.Outcome == "Cooldown")
+                {
+                    Response.Headers.RetryAfter=Math.Max(1,(int)Math.Ceiling((result.RefreshAllowedAt-DateTimeOffset.UtcNow)?.TotalSeconds ?? 60)).ToString();
+                    return StatusCode(429,result);
+                }
+                return result.Outcome == "Refreshing" ? Accepted(result) : result.Snapshot == null ? StatusCode(503,result) : Ok(result);
+            }
+            catch (ArgumentException ex) { return BadRequest(new { response=ex.Message }); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception ex) { _log.LogError(ex,"Bracket snapshot request failed"); return StatusCode(503,new { response="Bracket snapshots are temporarily unavailable." }); }
+        }
+        [AllowAnonymous]
+        [HttpGet("BracketRunner/Snapshots/{watchId:guid}")]
+        public async Task<IActionResult> GetBracketSnapshot(Guid watchId, [FromServices] IBracketRunnerService brackets, CancellationToken ct)
+        {
+            try
+            {
+                var result=await brackets.Get(watchId,ct);
+                return result == null ? NotFound() : Ok(result);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception ex) { _log.LogError(ex,"Bracket snapshot read failed"); return StatusCode(503,new { response="Bracket snapshots are temporarily unavailable." }); }
+        }
         [HttpGet("GetRegisteredPlayersByTournamentId")]
         public async Task<IActionResult> GetRegisteredPlayersByTournamentId([FromQuery] int[] tournamentLinks)
         {
@@ -48,6 +89,7 @@ namespace SengokuProvider.API.Controllers
             }
         }
         [HttpPost("IntakePlayersByTournament")]
+        [Authorize(Roles = "Admin"), ValidateAntiForgeryToken]
         public async Task<IActionResult> IntakePlayersByTournament([FromBody] IntakePlayersByTournamentCommand command)
         {
             if (command == null)
@@ -78,6 +120,7 @@ namespace SengokuProvider.API.Controllers
             }
         }
         [HttpPost("OnboardPreviousTournamentDataByPlayer")]
+        [Authorize(Roles = "Admin"), ValidateAntiForgeryToken]
         public async Task<IActionResult> OnboardPreviousTournamentDataByPlayer([FromBody] OnboardPlayerDataCommand command)
         {
             var parsedRequest = await _commandProcessor.ParseRequest(command);
@@ -140,23 +183,20 @@ namespace SengokuProvider.API.Controllers
         }
         [Authorize]
         [HttpGet("BracketProcessing/{operationId:guid}")]
-        public async Task<IActionResult> GetBracketProcessingStatus(Guid operationId, [FromServices] IBracketCheckpointStore checkpoints)
+        public async Task<IActionResult> GetBracketProcessingStatus(Guid operationId)
         {
-            var checkpoint = await checkpoints.GetAsync(operationId);
-            if (checkpoint == null || checkpoint.Data.PlayerTournamentCard.PlayerID.ToString() != User.FindFirstValue("player_id"))
-                return NotFound();
-            var result = await _playerOpService.GetBracketProcessingStatus(operationId);
+            if (!int.TryParse(User.FindFirstValue("player_id"), out var owner)) return NotFound();
+            var result = await _playerOpService.GetBracketProcessingStatus(operationId, owner);
             return result == null ? NotFound() : Ok(result);
         }
         [Authorize, ValidateAntiForgeryToken]
         [HttpPost("BracketProcessing/{operationId:guid}/Retry")]
-        public async Task<IActionResult> RetryBracketProcessing(Guid operationId, [FromServices] IBracketCheckpointStore checkpoints, [FromServices] SengokuProvider.Library.Services.Users.StartggOAuthService oauth, CancellationToken cancellationToken)
+        public async Task<IActionResult> RetryBracketProcessing(Guid operationId, [FromServices] SengokuProvider.Library.Services.Users.StartggOAuthService oauth, CancellationToken cancellationToken)
         {
-            var checkpoint = await checkpoints.GetAsync(operationId);
-            if (checkpoint == null || checkpoint.Data.PlayerTournamentCard.PlayerID.ToString() != User.FindFirstValue("player_id")) return NotFound();
+            if (!int.TryParse(User.FindFirstValue("player_id"), out var owner) || await _playerOpService.GetBracketProcessingStatus(operationId, owner) == null) return NotFound();
             if (await oauth.GetLink(int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!), cancellationToken) == null)
                 return StatusCode(403, new { response = "Verify your Start.gg account before retrying a bracket import." });
-            var result = await _playerOpService.RetryBracketProcessing(operationId);
+            var result = await _playerOpService.RetryBracketProcessing(operationId, owner);
             if (result == null) return NotFound();
             return result.Status == "Pending" ? AcceptedAtAction(nameof(GetBracketProcessingStatus), new { operationId }, result) : Ok(result);
         }
