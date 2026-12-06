@@ -1,10 +1,10 @@
 # Sengoku Postman collection
 
-Import `Core.postman_collection.json`, `Local.postman_environment.json` and `QA.postman_environment.json`. Use one collection and select the environment per run. All 42 requests have descriptions; original examples were grouped and corrected against current controllers. No real password, webhook token, API key or session cookie is included.
+Import `Core.postman_collection.json`, `Local.postman_environment.json` and `QA.postman_environment.json`. Use one collection and select the environment per run. All requests have descriptions; original examples were grouped and corrected against current controllers. No real password, webhook token, API key or session cookie is included.
 
 ## Sessions and sequential requests
 
-Keep Postman's cookie jar enabled. `00 Authentication` gets the antiforgery cookie, logs in and verifies the session. The server sets Secure, HttpOnly `__Host-sengoku-session`; Postman sends it on later requests to that host. No Bearer token needs copying. Protected writes automatically fetch a fresh CSRF request token, including after login changes identity. Passwords containing quotes/backslashes are escaped as JSON.
+Keep Postman's cookie jar enabled. `00 Authentication` gets the antiforgery cookie, logs in and verifies the session. The server sets Secure, HttpOnly `__Host-sengoku-session`; Postman sends it on later requests to that host. No Bearer token needs copying. All unsafe Provider methods (including read-only POST queries) automatically fetch a fresh CSRF request token, including after login changes identity. Passwords containing quotes/backslashes are escaped as JSON.
 
 Run requests sequentially. Enable **Keep variable values** and **Save cookies after collection run** in the Runner to continue manually afterward. Login, CSRF acquisition and subsequent requests must use the same hostname: do not mix `localhost` and `127.0.0.1`. Local and QA cookies are separated by host. Leave Cleanup unselected to retain the session; Logout revokes it. A 401 requires login again. Mutations are never automatically replayed after errors.
 
@@ -13,7 +13,7 @@ Public IDs and concurrency versions are saved in the selected environment. Sessi
 ## Local workflow
 
 1. Start `pwsh ./scripts/Start-LocalEnvironment.ps1` from the repository root. See [local setup and private fixtures](../docs/local-testing.md).
-2. Select **Sengoku Local**. Synthetic credentials, game, tournament and captured webhook are prefilled.
+2. Select **Sengoku Local**. Synthetic credentials, current Strive/Granblue game IDs (`33945`, `48548`), tournament and captured webhook are prefilled.
 3. Disable SSL verification for local requests using the temporary self-signed certificate. Keep the cookie jar enabled.
 4. Select Authentication, Health, Feed workflow and optionally Feed inspection, in that order. Optional league/bracket examples need extra data; Cleanup logs out.
 5. Inspect Delivery history and `GET https://localhost:7028/_local/messages`. The wait request polls up to 75 seconds and asserts a new `Sent` delivery.
@@ -41,6 +41,7 @@ QA writes, messages, deletions and manual integrations default off:
 | --- | --- | --- |
 | `allowWrites` | Enables mutations except login/logout; read-only POST queries/previews remain usable | true / false |
 | `allowExternalMessages` | Enables connection acknowledgements and leaderboard sends; also requires writes | true / false |
+| `allowVipSourceWrites` | Enables VIP creation/replacement; also requires writes | false / false |
 | `allowDeletes` | Enables DELETE; also requires writes | false / false |
 | `allowManualIntegrations` | Enables OAuth/socket examples; writes still require writes | false / false |
 
@@ -49,6 +50,76 @@ QA readiness endpoints appear after the new source is deployed. `/health/live` c
 For a QA test feed, choose a distinct `feedName`, suitable `gameIds`, future matching `eventLinkId`, and private webhook. Enable write/message flags and run the workflow. This creates real QA records and can post to Discord. To reconnect an existing subscription, get its current subscription version and run only Connect. The recovered QA subscription does not need another reconnect.
 
 Feed and subscription versions differ. On 409, reload the corresponding resource before an intentional retry. Investigate failed/ambiguous delivery history first: reconnecting may send an acknowledgement and current digest.
+
+## Junes VIP source administration
+
+`35 Junes VIP sources (admin)` calls Provider with your existing `sengoku_admin` session.
+Never add a Junes gateway key, owner ID or role header to Postman. Provider supplies its own
+server credential. See [the API and deployment handoff](../docs/vip-admin-integration.md).
+
+1. Select Local or QA, then run **00 Authentication**. QA needs your private admin credentials.
+2. Run **List VIP sources (admin)**. QA must have Junes deployed, migration 004/runtime grants
+   applied, and matching `Junes__VipAdmin__BaseUrl` / `Junes__VipAdmin__GatewayKey` settings on
+   Provider and `VipAdmin__GatewayKey` on Junes. An unconfigured proxy returns 503.
+3. For a new source, set the variables below and explicitly enable both `allowWrites=true`
+   and `allowVipSourceWrites=true`. Run **Create VIP source (admin)** once. It always sends
+   version 0, so an existing/reserved key produces 409 instead of overwriting a source.
+4. The confirmed response populates `vipSourceDocument` with the complete saved definition
+   and accepted version. Keep Runner variable values if continuing after a collection run.
+5. To edit an existing source, set `vipSourceKey`, run **Load selected VIP source for editing**,
+   then edit the JSON in `vipSourceDocument` in the selected environment. Preserve its key,
+   version and unchanged fields/windows. Run **Save VIP source (admin)**. To disable a source,
+   change `enabled` to `false` in that document and save; no DELETE exists.
+
+| Creation variable | Value |
+| --- | --- |
+| `vipSourceKey` | Stable lowercase letters/digits/hyphens, 1–80 characters |
+| `vipSourceName` | Display name, 1–200 characters |
+| `vipSourceKind` | `twitch`, `youtube_channel` or `youtube_video` |
+| `vipSourceExternalId` | Canonical Twitch login or YouTube channel/video ID; never a URL |
+| `vipSourceTimeZone` | IANA timezone, such as `America/New_York`, or `UTC` |
+| `vipSourceEnabled` | JSON `true` or `false`; defaults to `false` |
+| `vipSourceWindows` | JSON array; defaults to `[]` (no expected windows) |
+
+For example, a Wednesday 7 p.m. four-hour window is
+`[{"dayOfWeek":3,"startsAt":"19:00","durationMinutes":240,"gameId":null}]`.
+Sunday is 0; durations are 1–1440 minutes; at most 21 windows are allowed. For a known game,
+choose a positive ID from the public Junes `GET /api/tv/channels` catalog. This is the enabled
+Junes catalog, not every Start.gg game; use `null` for unknown. An empty schedule does not
+prove a stream is live and does not mean discovery is disabled; `enabled` controls the source.
+
+Creation variables are used only by Create. Save uses **only `vipSourceDocument`**. A save
+replaces the entire document, including its windows, so never construct a partial update or
+invent a version. Changing `vipSourceKey` requires loading that source's own document.
+A load clears the previous document before sending; an absent key or failed read leaves no
+editable stale source. A 409, timeout or ambiguous failure requires a fresh load and field/version
+comparison. Keep any unsaved draft separately before loading, because loading replaces it.
+`vipSourceNeedsReload` is managed by the scripts; do not reset it to bypass reconciliation.
+Neither the collection nor the server automatically retries a save.
+
+Select only the intended requests, rather than running the whole VIP folder against QA.
+Local defaults use `synthetic-weekly` / `syntheticlocal` with the launcher's synthetic Junes
+registry. Local acceptance does not insert into Junes PostgreSQL or verify deployed connectivity.
+QA identity fields are blank to avoid inserting the synthetic example accidentally. Turn
+`allowVipSourceWrites` off again when finished.
+
+For an isolated local create/read/edit smoke run, start the local launcher and run:
+
+```powershell
+npx --yes newman@6 run ./postman/Core.postman_collection.json `
+  -e ./postman/Local.postman_environment.json `
+  --folder '00 Authentication' --folder '35 Junes VIP sources (admin)' `
+  --env-var allowVipSourceWrites=true --insecure
+```
+
+Use this full-folder example only against a **fresh local** launcher. It creates the disabled
+synthetic source, reloads it and saves the unchanged document at its next version. A repeat
+create correctly conflicts. Keep TLS verification enabled for QA.
+
+The credential-free script regression checks run in the existing PR regression job. Run them
+locally with `node tests/Test-PostmanCollection.cjs` (Node 18+). They cover write opt-ins,
+CSRF bootstrap, no gateway credential forwarding, complete-document edits and reload guards.
+The Newman smoke run additionally verifies the real local HTTP/session/CSRF pipeline.
 
 ## Endpoint corrections and optional examples
 

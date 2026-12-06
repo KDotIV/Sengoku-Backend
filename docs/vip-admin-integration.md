@@ -3,7 +3,9 @@
 Provider implements the browser-facing VIP proxy using the existing BattleLedger account
 session. The server-derived `Admin` role (the `sengoku_admin` permission) and a valid account
 ID are required before MVC binds request data. Junes remains the registry owner. The frontend
-form is deferred; this change does not activate polling, deploy either service or migrate QA.
+form is deferred. PR #15 merged as `861ad53b128aedf8da860b1c2afdd5377dbbaacc`;
+both Backend QA deployment/readiness workflows succeeded for that revision. This does not
+prove Junes connectivity, migration 004, gateway activation or polling readiness.
 
 ## Browser contract
 
@@ -39,6 +41,12 @@ There may be 0–21 weekly windows: Sunday=0 through Saturday=6, local `HH:mm` s
 The Junes service checks enabled game IDs and owns scheduling, DST handling and persistence.
 Expected windows influence polling; they cannot by themselves establish that a stream is live.
 
+Every top-level field shown above is required, including `enabled`, `windows` and `version`.
+Each window requires `dayOfWeek`, `startsAt` and `durationMinutes`; `gameId` may be omitted or
+null. Missing required fields return 400 instead of silently defaulting to false or zero.
+Explicit `enabled=false`, `version=0` and Sunday `dayOfWeek=0` remain valid. Incomplete Junes
+responses return 502 and must not be used as replacement documents.
+
 Create with version 0. Save the returned version and send it on the next edit, including
 disable. A stale version or reserved key returns 409; reload and reconcile instead of silently
 overwriting. The source document is replaced in full, so retain unchanged fields and windows.
@@ -54,7 +62,8 @@ overwriting. The source document is replaced in full, so retain unchanged fields
    plus `Content-Type: application/json` on PUT. Keep the request token in memory.
 4. Show administrator-only navigation using the existing session response. Hiding a control
    is presentation only; Provider independently checks authorization for every request.
-5. Use the enabled Junes channel catalog for game options and explicitly offer “Unknown game.”
+5. Use the public Junes `GET /api/tv/channels` catalog for enabled game options and explicitly
+   offer “Unknown game.”
    Provide fields for provider identity, name, timezone, enabled state and weekly windows.
    Show version conflicts and let the administrator reload before resubmitting.
 6. Do not automatically retry a save. After a timeout/network error or ambiguous server
@@ -109,9 +118,8 @@ not proof that Junes failed to commit.
 Provider emits structured `VipSourceSaved` event 8401 after a confirmed save: authenticated
 administrator ID, source key, accepted version, request ID and trace ID. String audit fields
 normalize line endings before logging; invalid source keys are still rejected before any call.
-Retain these information
-logs in the normal operational sink with appropriate access controls. Junes separately audits
-the gateway identity and persisted definition/version. A lost acknowledgement may leave only
+Retain these information logs in the normal operational sink with appropriate access controls.
+Junes separately audits the gateway identity and persisted definition/version. A lost acknowledgement may leave only
 the Junes audit, which must be reconciled when investigating ambiguous writes.
 
 Before activation, deploy the reviewed Backend change and Junes API, apply Junes private
@@ -122,12 +130,30 @@ Keep discovery opt-in and provider credentials/source review as separate rollout
 Restrict the internal gateway's network exposure where deployment permits. No live verification,
 production key continuity, QA migration or deployed compatibility is claimed by local tests.
 
+## Postman administration and rollout status
+
+Use [the Postman VIP workflow](../postman/README.md#junes-vip-source-administration) to insert,
+load, replace or disable sources through Provider. No Junes URL or gateway key is needed in
+Postman. The standard local launcher uses a synthetic in-memory Junes transport; its registry
+is reset on restart and is not the Junes PostgreSQL database. QA saves persist in Junes only
+after the service integration is configured and verified.
+
+The merged PR #15 revision has successful [Provider QA deployment/readiness](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47663773496),
+[Dispatcher QA deployment/readiness](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47663773462)
+and [automatic library publication](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47664257153).
+These checks do not exercise the optional Junes gateway. Before real source insertion, verify
+Junes readiness and TLS, private migration 004 and runtime grants, and matching server settings.
+Then use an admin session to list the registry. A 503 may mean the optional integration is
+unconfigured; do not work around it by putting the gateway credential in Postman.
+Enabling sources/discovery and supplying provider credentials remain separate rollout choices.
+
 ## Verification
 
 `VipAdminProxyChecks` runs through HTTP middleware and MVC with production CSRF registration.
 It covers anonymous/non-admin/malformed identities before body validation, missing/invalid/
 identity-mismatched CSRF, zero denied upstream calls, fixed forwarding, versioned results,
-safe upstream errors, response bounds, cancellation, disabled configuration and single sends.
+required JSON members and explicit false/zero values, safe upstream errors, response bounds,
+cancellation, disabled configuration and single sends.
 The Provider security inventory requires the new controller's explicit Admin role.
 Audit tests reject invalid keys without logging accepted changes and verify that CR/LF and
 Unicode line separators cannot forge multiline correlation fields. The initial scan of

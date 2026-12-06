@@ -3,7 +3,7 @@
     "_postman_id": "0e43c836-bba6-4f60-a2a3-f9bf53da91fd",
     "name": "Sengoku Core \u2014 QA and Local",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
-    "description": "One collection, two environments. Import the QA or Local environment and keep Postman\u2019s cookie jar enabled. Run 00 Authentication, then 10 Feed workflow for a write-enabled local E2E run, or 20 Feed inspection for QA diagnostics. HTTPS is required by the __Host- session and CSRF cookies. Protected writes fetch a fresh CSRF token; authentication uses cookies, not Basic/Bearer tokens. Secrets are never copied into collection variables. Credentials/webhook URLs should be private environment values. Enable Keep variable values and Save cookies after collection run when continuing in the desktop app. No write or notification is automatically retried. See postman/README.md for startup, flags, concurrency and endpoint corrections."
+    "description": "One collection, two environments. Import the QA or Local environment and keep Postman\u2019s cookie jar enabled. Run 00 Authentication, then 10 Feed workflow for a write-enabled local E2E run, or 20 Feed inspection for QA diagnostics. HTTPS is required by the __Host- session and CSRF cookies. Protected writes fetch a fresh CSRF token; authentication uses cookies, not Basic/Bearer tokens. Secrets are never copied into collection variables. Credentials/webhook URLs should be private environment values. Enable Keep variable values and Save cookies after collection run when continuing in the desktop app. No write or notification is automatically retried. See postman/README.md for startup, flags, concurrency and endpoint corrections. Use 35 Junes VIP sources (admin) for versioned source creation/editing; VIP writes also require allowVipSourceWrites=true."
   },
   "auth": {
     "type": "noauth"
@@ -25,9 +25,11 @@
           "const readPost = ['/api/event-feeds/preview', '/api/players/GetPlayerStandings'].includes(path);",
           "const account = ['/api/user/Login', '/api/user/Logout'].includes(path);",
           "const manual = path.includes('/discord/connect') || path.endsWith('/discord/callback') || path.startsWith('/api/exclusights/');",
+          "const vip = path === '/api/admin/vip-sources' || path.startsWith('/api/admin/vip-sources/');",
           "const notify = path.endsWith('/discord/webhook') || path.endsWith('/SendLeaderboardUpdateMessage');",
           "let skip = false;",
           "if (write && !readPost && !account && pm.environment.get('allowWrites') !== 'true') skip = true;",
+          "if (write && vip && pm.environment.get('allowVipSourceWrites') !== 'true') skip = true;",
           "if (method === 'DELETE' && pm.environment.get('allowDeletes') !== 'true') skip = true;",
           "if (manual && pm.environment.get('allowManualIntegrations') !== 'true') skip = true;",
           "if (notify && pm.environment.get('allowExternalMessages') !== 'true') skip = true;",
@@ -39,6 +41,7 @@
           " pm.request.headers.remove('Authorization');",
           " pm.request.headers.remove('Cookie');",
           " pm.request.headers.remove('X-CSRF-TOKEN');",
+          " pm.request.headers.remove('X-Junes-Admin-Key'); // The gateway credential belongs only on the server.",
           " pm.variables.set('startEpoch', String(Math.floor(Date.now()/1000)));",
           " pm.variables.set('endEpoch', String(Math.floor(Date.now()/1000) + 14*86400));",
           " pm.variables.set('futureStart', new Date(Date.now()+3*86400000).toISOString());",
@@ -54,11 +57,22 @@
           "   try { pm.request.body.update(JSON.stringify(JSON.parse(expanded))); }",
           "   catch (_) { stop('Request body variables must contain valid JSON numbers or arrays where indicated.'); }",
           " }",
+          " if (vip && method === 'PUT') {",
+          "   const source = JSON.parse(pm.request.body.raw);",
+          "   const key = pm.variables.get('vipSourceKey');",
+          "   if (!/^[a-z0-9-]{1,80}$/.test(key) || source.key !== key || path !== '/api/admin/vip-sources/' + key) stop('Select the same canonical vipSourceKey as the complete source document.');",
+          "   const fields = ['key','name','kind','externalId','timeZone','enabled','windows','version'];",
+          "   if (fields.some(field => !Object.prototype.hasOwnProperty.call(source, field)) || typeof source.enabled !== 'boolean' || !Array.isArray(source.windows)) stop('Supply the complete VIP source document, including enabled, windows and version.');",
+          "   const editing = pm.info.requestName === 'Save VIP source (admin)';",
+          "   if (!Number.isInteger(source.version) || source.version < (editing ? 1 : 0) || source.version >= 2147483647 || (!editing && source.version !== 0)) stop('Create uses version 0. Load the selected source before editing; do not invent a version.');",
+          "   if (editing && pm.environment.get('vipSourceNeedsReload') !== 'false') stop('Load selected VIP source before editing or after an unsuccessful/ambiguous save.');",
+          "   pm.environment.set('vipSourceNeedsReload', 'true'); // Only a confirmed response or explicit reload unlocks editing.",
+          " }",
           " if (path === '/api/user/Login' && (!pm.environment.get('email') || !pm.environment.get('password'))) {",
           "   pm.execution.skipRequest(); throw new Error('Set your email and password as private environment values.');",
           " }",
           " if (notify && !pm.environment.get('webhookUrl')) { pm.execution.skipRequest(); throw new Error('Set a private webhookUrl before connecting or sending.'); }",
-          " const csrf = write && (path.startsWith('/api/event-feeds') || path.startsWith('/api/leagues/') || ['/api/user/Login','/api/user/Logout','/api/user/CreateUser','/api/startgg/Authorize'].includes(path));",
+          " const csrf = write; // Provider globally validates every unsafe method, including read-only POSTs.",
           " if (csrf) {",
           "   pm.sendRequest({url:base+'/api/user/Csrf',method:'GET'}, (error, response) => {",
           "   let token;",
@@ -79,7 +93,7 @@
           "pm.test('HTTP request succeeded', () => pm.expect(pm.response.code).to.be.within(200, 299));",
           "if (pm.response.code === 401) console.warn('Session expired or absent. Run Login in this environment, then retry manually.');",
           "if (pm.response.code === 403) console.warn('The signed-in account does not have the required role or ownership.');",
-          "if (pm.response.code === 409) console.warn('Reload the feed or subscription to refresh its version before retrying.');",
+          "if (pm.response.code === 409) console.warn('Reload the affected resource and reconcile its version before an intentional retry.');",
           "// Do not automatically replay writes or external sends after an error or timeout."
         ]
       }
@@ -865,6 +879,220 @@
             }
           },
           "response": []
+        }
+      ]
+    },
+    {
+      "name": "35 Junes VIP sources (admin)",
+      "description": "Requires a real sengoku_admin session on Provider and a configured Junes gateway. All writes require allowWrites AND allowVipSourceWrites. Select only the requests you intend to send; create, load and save are separate operations. No gateway key or Junes URL belongs in Postman. Local mode uses a synthetic, in-memory Junes registry.",
+      "item": [
+        {
+          "name": "List VIP sources (admin)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/admin/vip-sources",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "admin",
+                "vip-sources"
+              ]
+            },
+            "description": "Read the registry and its current versions; no selection or document is changed. Junes must be configured on Provider."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 200) pm.test('VIP registry is a bounded array', () => { pm.expect(pm.response.json()).to.be.an('array'); pm.expect(pm.response.json().length).to.be.at.most(100); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create VIP source (admin)",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/admin/vip-sources/{{vipSourceKey}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "admin",
+                "vip-sources",
+                "{{vipSourceKey}}"
+              ]
+            },
+            "description": "Insert a NEW stable key with version 0. Set vipSourceKey, vipSourceName, vipSourceKind, vipSourceExternalId, vipSourceTimeZone, vipSourceEnabled and vipSourceWindows. Defaults are disabled with no windows. A duplicate key conflicts; this request never overwrites it. Saves the accepted complete document for editing.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"key\": \"{{vipSourceKey}}\",\n  \"name\": \"{{vipSourceName}}\",\n  \"kind\": \"{{vipSourceKind}}\",\n  \"externalId\": \"{{vipSourceExternalId}}\",\n  \"timeZone\": \"{{vipSourceTimeZone}}\",\n  \"enabled\": {{vipSourceEnabled}},\n  \"windows\": {{vipSourceWindows}},\n  \"version\": 0\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 200) {",
+                  "  const sent = JSON.parse(pm.request.body.raw);",
+                  "  const saved = pm.response.json();",
+                  "  pm.test('Accepted VIP key and next version', () => { pm.expect(saved.key).to.eql(sent.key); pm.expect(saved.version).to.eql(sent.version + 1); });",
+                  "  if (saved.key === sent.key && saved.version === sent.version + 1) {",
+                  "    pm.environment.set('vipSourceDocument', JSON.stringify(saved, null, 2));",
+                  "    pm.environment.set('vipSourceNeedsReload', 'false');",
+                  "  }",
+                  "} else { console.warn('VIP save was not confirmed. Load selected VIP source and compare its fields/version before another save.'); }"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Load selected VIP source for editing",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/admin/vip-sources",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "admin",
+                "vip-sources"
+              ]
+            },
+            "description": "Choose vipSourceKey first. Loads that exact source into vipSourceDocument, including all windows and its version. This replaces any unsaved local draft. A failed read or absent key clears the old document; never treat an absent key as an update. Keep variable values in the Runner."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const key = pm.variables.get('vipSourceKey');",
+                  "if (!key || !/^[a-z0-9-]{1,80}$/.test(key)) { pm.execution.skipRequest(); throw new Error('Set the canonical vipSourceKey to load.'); }",
+                  "pm.environment.unset('vipSourceDocument');",
+                  "pm.environment.set('vipSourceNeedsReload', 'true');"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 200) {",
+                  "  const sources = pm.response.json();",
+                  "  const matches = Array.isArray(sources) ? sources.filter(source => source.key === pm.variables.get('vipSourceKey')) : [];",
+                  "  pm.test('Selected VIP source exists exactly once', () => pm.expect(matches.length).to.eql(1));",
+                  "  if (matches.length === 1 && Number.isInteger(matches[0].version) && matches[0].version > 0) {",
+                  "    pm.environment.set('vipSourceDocument', JSON.stringify(matches[0], null, 2));",
+                  "    pm.environment.set('vipSourceNeedsReload', 'false');",
+                  "  }",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Save VIP source (admin)",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/admin/vip-sources/{{vipSourceKey}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "admin",
+                "vip-sources",
+                "{{vipSourceKey}}"
+              ]
+            },
+            "description": "First load the selected source (or use the confirmed create result), then edit vipSourceDocument as JSON in the selected environment. Preserve its key, version and unchanged fields/windows. To disable, change enabled to false. Replaces the full document; a 409 or ambiguous failure requires explicit reload and reconciliation. There is no automatic retry or DELETE.",
+            "body": {
+              "mode": "raw",
+              "raw": "{{vipSourceDocument}}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 200) {",
+                  "  const sent = JSON.parse(pm.request.body.raw);",
+                  "  const saved = pm.response.json();",
+                  "  pm.test('Accepted VIP key and next version', () => { pm.expect(saved.key).to.eql(sent.key); pm.expect(saved.version).to.eql(sent.version + 1); });",
+                  "  if (saved.key === sent.key && saved.version === sent.version + 1) {",
+                  "    pm.environment.set('vipSourceDocument', JSON.stringify(saved, null, 2));",
+                  "    pm.environment.set('vipSourceNeedsReload', 'false');",
+                  "  }",
+                  "} else { console.warn('VIP save was not confirmed. Load selected VIP source and compare its fields/version before another save.'); }"
+                ]
+              }
+            }
+          ]
         }
       ]
     },

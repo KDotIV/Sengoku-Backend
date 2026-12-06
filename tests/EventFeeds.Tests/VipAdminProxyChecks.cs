@@ -4,6 +4,7 @@ using System.Security.Claims;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.DataProtection;
@@ -92,6 +93,15 @@ static class VipAdminProxyChecks
             using var response = await Send(HttpMethod.Put, "Admin", adminCsrf, invalid);
             Check(response.StatusCode == HttpStatusCode.BadRequest, "Authorized invalid input rejected");
         }
+        foreach (var field in new[] { "key", "name", "kind", "externalId", "timeZone", "enabled", "windows", "version",
+            "windows.dayOfWeek", "windows.startsAt", "windows.durationMinutes" })
+        {
+            var incomplete = JsonNode.Parse(json)!.AsObject();
+            if (field.StartsWith("windows.")) incomplete["windows"]![0]!.AsObject().Remove(field[8..]);
+            else incomplete.Remove(field);
+            using var response = await Send(HttpMethod.Put, "Admin", adminCsrf, incomplete.ToJsonString());
+            Check(response.StatusCode == HttpStatusCode.BadRequest, $"Missing {field} must not silently acquire a default");
+        }
         Check(transport.Calls == 0, "Validation failures cause zero upstream calls");
         Check(audit.Entries.Count == 0, "Denied or invalid input cannot forge accepted audit entries");
         using (var response = await Send(HttpMethod.Put, "Admin", adminCsrf, json))
@@ -117,6 +127,15 @@ static class VipAdminProxyChecks
             Check(!(await response.Content.ReadAsStringAsync()).Contains("private-upstream-detail"), "Upstream body is not exposed");
         }
         transport.Status = HttpStatusCode.OK;
+        foreach (var field in new[] { "enabled", "version", "windows.dayOfWeek" })
+        {
+            var incomplete = JsonSerializer.SerializeToNode(Source with { Version = 1 }, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+            if (field.StartsWith("windows.")) incomplete["windows"]![0]!.AsObject().Remove(field[8..]);
+            else incomplete.AsObject().Remove(field);
+            transport.Raw = new JsonArray(incomplete).ToJsonString();
+            using var response = await Send(HttpMethod.Get, "Admin", route: "/api/admin/vip-sources");
+            Check(response.StatusCode == HttpStatusCode.BadGateway, $"Incomplete upstream {field} must not become an editable definition");
+        }
         transport.Raw = "not-json";
         using (var response = await Send(HttpMethod.Get, "Admin", route: "/api/admin/vip-sources"))
             Check(response.StatusCode == HttpStatusCode.BadGateway, "Malformed upstream response rejected");
@@ -124,6 +143,15 @@ static class VipAdminProxyChecks
         using (var response = await Send(HttpMethod.Get, "Admin", route: "/api/admin/vip-sources"))
             Check(response.StatusCode == HttpStatusCode.BadGateway, "Oversized upstream response rejected");
         transport.Raw = null;
+        var explicitDefaults = JsonSerializer.SerializeToNode(Source with { Enabled = false, Windows = [new(0, "00:00", 1, null)] },
+            new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        explicitDefaults["windows"]![0]!.AsObject().Remove("gameId");
+        using (var response = await Send(HttpMethod.Put, "Admin", adminCsrf, explicitDefaults.ToJsonString()))
+        {
+            Check(response.StatusCode == HttpStatusCode.OK, "Explicit false, zero version and Sunday remain valid; game ID is optional");
+            var saved = (await response.Content.ReadFromJsonAsync<VipSourceDefinition>())!;
+            Check(!saved.Enabled && saved.Windows is [{ DayOfWeek: 0, GameId: null }], "Legitimate default values round trip");
+        }
         transport.ThrowTimeout = true;
         var timeoutBefore = transport.Calls;
         using (var response = await Send(HttpMethod.Put, "Admin", adminCsrf, json))
