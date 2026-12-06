@@ -1,0 +1,196 @@
+# Backend context and cross-repository handoffs
+
+Reviewed December 6, 2026 (America/New_York). This is a source and documentation assessment,
+not a new live-environment certification. Update this map when contracts or rollout gates
+change; detailed behavior belongs in the linked feature documents.
+
+## Reviewed revisions and scope
+
+| Repository | Local committed revision | Scope |
+| --- | --- | --- |
+| Sengoku-Backend | `190fa9bf50d8340fc46dc2d70cfa325698cfbbfd` | Recent changes after `1d292c4` (November 12), including November 27 league work and December 5–6 PRs #10–#16 |
+| Sengoku-FrontEnd | `813cb9369e3788c8ce1546e0900c14c76c8b961a` | Current routed UI, account/feed/league clients and integration handoffs |
+| Sengoku-Junes | `c317e34c6879dd61c39cbc82da84f0efdf9b3e52` | Package, catalog, VIP, media ownership and content-eligibility handoffs |
+
+Backend and Frontend were clean at review start. Junes had an existing uncommitted
+`src/Junes.Infrastructure/TwitchTokenProvider.cs` edit; it was not changed or used to infer
+released behavior. Sibling repositories were read-only. Old handoffs include paths from
+another workstation and historical branch/worktree positions; use revisions, not those paths,
+to establish which contract is present. No remote fetch, live schema/QA request, migration,
+deployment, package publication or external message was performed in this review.
+
+Concurrent documentation refreshes appeared in both sibling working trees during this
+assessment, including Frontend `docs/current-integration-context.md` and Junes foundation/VIP
+notes. They were read for consistency and left untouched. The pinned references below retain
+the committed evidence baseline; recheck those newer working copies before the next task.
+Frontend's local `docs/backend-e2e-handoff.md` is an older, unversioned copy, not a file at
+the reviewed commit. Its October implementation checklist is historical; use the current
+Backend contract and the committed Frontend handoffs below instead.
+
+## Recent changes now present
+
+| Change / evidence | Current meaning |
+| --- | --- |
+| League integration, `250691a` | Session-derived `GET/POST /api/leagues/{leagueId}/registration`, legacy write authorization and corrected league-read DTO/query handling are present. The old account-creating registration route returns 410. These changes do not repair the legacy score publication workflow. |
+| Configurable feed cooldown, `357be53` | `cooldownHours` is 0–168; default 5, zero disables the additional cooldown. Omitted/null means default on create and preserve on update. Admin/version/CSRF controls remain. Apply only the documented upgrade section to an already-shared database. |
+| .NET 10 / worker lifecycle, PR #10 (`e644a70`) | SDK `10.0.404` is pinned with `latestPatch`; projects target `net10.0`. `HostedServiceDriver` coordinates owned-worker startup, cancellation, failure propagation and scoped async disposal. Provider/Dispatcher must deploy at the same revision with persistent Data Protection keys intact. |
+| BracketRunner and security, PR #11 (`0b1843d`) | Saved watches, current-round captures, shared card cache and refresh worker replace legacy imports for the main UI. HTTP security inventory, pre-validation identity checks and retry/error classification were strengthened; do not weaken them to silence static analysis. |
+| Played history / first private packages, PR #12 (`d15ea59`) and acceptance PR #13 (`bd9940b`) | Actual played sets, final placement, entrant count and separate byes are captured. The three .NET libraries were published at immutable `1.0.0-rc.1`; reader/publisher/access acceptance is recorded separately from host deployment. |
+| Automatic library publication, PR #14 (`b54b31c`) | Publication waits for both successful deployment/readiness runs for the exact source commit, then builds/tests/validates packages. Deterministic commit-based versions and ZIP timestamps support safe retry. Consumer pins are not upgraded automatically. |
+| VIP proxy / Postman, PRs #15–#16 (`861ad53`, `190fa9b`) | Admin session/CSRF protects Provider GET/PUT to the Junes registry. PUT is complete replacement with an optimistic version; omitted required JSON members fail. Postman supports create/load/replace/disable without exposing the service key. |
+
+Read [local testing](local-testing.md), [deployment](../.github/DEPLOYMENT.md),
+[event feeds](event-feeds.md), [legacy league authorization](legacy-league-authorization.md),
+[BracketRunner integration](registration-bracket-runner-integration.md),
+[bracket processing](bracket-processing.md), [VIP integration](vip-admin-integration.md),
+[package consumption](library-packages.md) and [release operations](library-package-release.md)
+for the authoritative details.
+
+## BracketRunner contract to preserve
+
+- `POST /api/players/BracketRunner/Lookup` and `POST /api/players/BracketRunner/Snapshots`
+  require session and CSRF. Analysts may select another Start.gg player; verified ownership
+  belongs to the separate legacy import flow. `GET .../Snapshots/{watchId}` is public and
+  storage-only. Preserve stable watch IDs and the 202/429 refresh states.
+- Watches are unique by game-event slug and external player ID. Database leases fence stale
+  snapshot/card writers; incomplete upstream downloads retain the last complete capture.
+  A shared player-card cache already exists (`HistoryHours`, default 6), along with saved
+  watch snapshots. The frontend's caching follow-up is a performance investigation, not
+  evidence that no cache exists.
+- `playedSetsStatus: Complete` plus an actual array is required for known played history.
+  `[]` verifies zero played sets; missing/null history remains unknown. Preserve server order,
+  rematches, grand-final resets, earlier pools, unknown scores and separate byes. Future path
+  candidates cannot stand in for actual played sets.
+- The private `003_bracket_runner_snapshots.sql` migration is a prerequisite. Completed-history
+  fields are additive snapshot data and did not add a separate migration.
+- Implementation is intentionally grouped in existing files: `PlayerController.cs`,
+  `Models/Players/BracketVictoryPathData.cs`, Dispatcher `Workflows/Players/PlayerOperations.cs`
+  and `IPlayerOperations.cs`, `Services/Players/BracketCheckpointStore.cs`, and
+  `Handlers/BracketOutboxWorker.cs`. Search for types before assuming each has its own file.
+
+The frontend now uses the Portrait dossier / Blended row **Competitor Path** presentation.
+Its latest handoff records real local Start.gg acceptance and a later QA-backed, read-only
+public-watch check at Backend `bd9940b` (Lucky: eight played sets, 7–1, first of 26, one bye).
+The QA read checked anonymous sharing; it did not independently replay generation or prove
+deployed cross-origin cookie/CORS behavior. These are recorded prior results, not tests rerun
+for this context refresh.
+
+## Outstanding frontend integration
+
+1. **Authoritative league scoring remains pending.** The batch-seven handoff is a proposal,
+   not an implemented endpoint. Current source still reads tournament-only fields from
+   `player_leagues` in `LegendQueryService.GetCurrentLeaderBoardResults`; the updater requests
+   best two, keys previous scores only by player, does not assign the saved `CurrentScore`,
+   and reports affected-row counts in `SuccessfulPayers`. Frontend requests three and sums/
+   ranks result rows in `league-rankings.ts`. These source findings corroborate the handoff;
+   no current database corruption or runtime failure was reproduced here. A per-game scoring
+   policy, atomic publication, baseline/delta semantics, migration and additive authoritative
+   read contract need implementation and PostgreSQL/HTTP acceptance before frontend cutover.
+   Do not describe proposed `GET /api/leagues/{leagueId}/standings` as available.
+2. **Opponent context and prefixes remain pending.** Lookup choices have `prefix`, but saved
+   `BracketPlayerCard` has no separate prefix. Future path entries lack authoritative current
+   round, potential meeting round and ordered prerequisite opponents. Preserve the interim
+   labels “Current round not published” / “Players to beat are not yet confirmed.” Do not
+   infer those fields from gamerTags, path-step numbers or arbitrary set references. Additive
+   data must survive saved/public snapshots and preserve completed-history semantics.
+3. **Feed cooldown presentation lags the backend.** Frontend `feeds.models.ts` does not expose
+   `cooldownHours`; subscription/admin templates still say five hours. Update the frontend
+   model, display and any authorized editor using the effective server value. Backend omission
+   semantics already preserve configured values, so old clients need not reset them.
+4. **VIP form and other destinations are deferred.** Postman is the current admin workflow.
+   Twitter/X, Instagram and email-with-Excel remain proposals without supported delivery
+   contracts. Do not enable them or infer real delivery from synthetic transport tests.
+
+The November handoff's blank feeds screen, missing admin/calendar UI and raw preview POST
+warnings are no longer current: routes and typed clients exist, and
+`UserService.previewStartggProfile` uses `protectedPost`. Preserve existing account flows.
+The removed legacy league runner overlay is distinct from the retained player-import page
+at `/bracket-runner/imports`.
+
+## Junes integration and rollout
+
+Junes owns its catalog projection, source registry, discovery and broadcast eligibility;
+Provider owns the browser account/Admin/CSRF boundary. Junes reads Sengoku catalog data
+through a dedicated read-only database role and writes its own schema. Its separately
+deployable API/Worker currently reference only `Sengoku.Observability` `1.0.0-rc.1` directly.
+Do not register broad Provider/Dispatcher startup just to reuse a library.
+
+- **VIP proxy:** Provider uses server-only `Junes__VipAdmin__BaseUrl` and
+  `Junes__VipAdmin__GatewayKey`; Junes receives `X-Junes-Admin-Key`. No browser cookies,
+  CSRF or role headers cross that service boundary. Creates use version 0; updates/disable
+  send the last accepted version and all required fields. There is no DELETE route. Do not
+  retry ambiguous writes automatically. Weekly `gameId` values are Junes game IDs, not Twitch
+  category IDs. Frontend form, real gateway connectivity and source activation are separate gates.
+- **Content eligibility:** Current Junes code requires fresh provider liveness, an unambiguous
+  enabled game and positive tournament/podcast evidence. VIP membership, recurring windows
+  or a recognized category alone do not qualify a stream. Reviewed dated programs remain
+  repository configuration; the VIP DTO did not gain a program-management capability.
+- **Version-specific rollout:** Junes records a healthy QA Worker with migrations 001–004
+  and provider polling disabled. Subsequent source at `c317e34` pins private DatabaseAssets
+  `1.0.0-rc.3`, migration 005 and `grant-content-eligibility.sql`; its readiness requires schema 5.
+  The handoff explicitly says these changes have not been applied/deployed to QA. Keep
+  `Broadcasts__Enabled=false` through the coordinated migration/deployment and review real
+  sources/programs before activation. Package publication does not apply SQL.
+- **Media transfer remains in shadow:** `socials`, `viewership` and `matcherino_slug` are the
+  approved legacy columns for a staged transfer. `LegendQueryService` still selects
+  `tlink.viewership`; Junes identifies `event_feed_matching_editions`, `event_feed_upcoming`
+  and `event_feed_upcoming_v2` as additional database consumers. The intended reader contract
+  is `junes.bracket_media_compat`, joined by `tournament_link_id`, with narrowly scoped grants.
+  Preserve API response fields and migrate/test all readers and writers before switching phase.
+  A phase-only flip would leave the shadow importer blocking ordinary bracket intake.
+  Coordinate trigger replacement, parity, stale-writer rejection and new immutable library
+  versions; dropping columns is a later reviewed migration using `RESTRICT`, not `CASCADE`.
+
+Source-specific rollout records outrank older paragraphs that still say the proxy is pending,
+Junes has no application host, or DatabaseAssets rc.2 is the latest package. Do not rewrite
+historical acceptance as evidence for a newer deployment.
+
+## Cross-repository reading order
+
+These links pin the reviewed sibling revisions, so subsequent edits do not silently change
+the evidence. Check their newer versions before beginning implementation.
+
+| Repository | Handoff | Use |
+| --- | --- | --- |
+| Frontend | [Batch-six gap review][fe-gaps] | Implemented feeds/account/league work and remaining deployment checks |
+| Frontend | [Live Start.gg and completed history][fe-live] | Accepted history contract, local/QA evidence and its limitations |
+| Frontend | [Matchup context][fe-matchups] | Pending prefixes, candidate rounds and prerequisite relationships |
+| Frontend | [Batch-seven scoring][fe-scoring] | Proposed scoring policy, persistence/API work and acceptance matrix |
+| Junes | [Backend package handoff][ju-packages] | First immutable release and independent consumption evidence |
+| Junes | [Foundation][ju-foundation] / [VIP admin][ju-vip] | Ownership, service contract and deferred form |
+| Junes | [Media ownership][ju-media] | Compatibility readers, grants and staged cutover prerequisites |
+| Junes | [Content eligibility][ju-content] / [Worker deployment][ju-deployment] | Schema-5 rollout versus the recorded schema-4 deployment |
+
+## Verification for the next change
+
+For backend behavior changes, build and run the six console harnesses plus isolated
+PostgreSQL/HTTPS integration with PowerShell 7.4+ and the pinned SDK:
+
+```powershell
+./tests/Run-LocalTests.ps1 -DatabaseRuntime Native -PostgresBin 'C:/Program Files/PostgreSQL/18/bin' -Configuration Release
+```
+
+Without private fixtures, use the solution Release build followed by
+`./tests/Run-RegressionTests.ps1 -Configuration Release`, explicitly reporting database
+checks skipped. The runner also invokes `Test-LibraryReleaseAutomation.ps1`.
+`dotnet test` alone does not execute these console harnesses. Postman changes additionally
+need `node tests/Test-PostmanCollection.cjs`; package changes need
+`scripts/Build-LibraryPackages.ps1` and clean consumer verification. See the linked guides
+for arguments and evidence. PR workflows are secret-free; private fixture integration and
+publication remain restricted to trusted code. Required repository checks are separate
+settings, not guaranteed by workflow YAML.
+
+This documentation refresh checks source references, Markdown links and diff whitespace.
+It changes no runtime code and does not rerun builds, regression/database/browser tests,
+CodeQL or deployment acceptance. Prior pass reports remain tied to their recorded revisions.
+
+[fe-gaps]: https://github.com/KDotIV/Sengoku-FrontEnd/blob/813cb9369e3788c8ce1546e0900c14c76c8b961a/docs/backend-handoff-gap-review.md
+[fe-live]: https://github.com/KDotIV/Sengoku-FrontEnd/blob/813cb9369e3788c8ce1546e0900c14c76c8b961a/docs/bracket-runner-live-startgg-handoff.md
+[fe-matchups]: https://github.com/KDotIV/Sengoku-FrontEnd/blob/813cb9369e3788c8ce1546e0900c14c76c8b961a/docs/bracket-runner-matchup-context-handoff.md
+[fe-scoring]: https://github.com/KDotIV/Sengoku-FrontEnd/blob/813cb9369e3788c8ce1546e0900c14c76c8b961a/docs/batch-seven-backend-scoring-handoff.md
+[ju-packages]: https://github.com/KDotIV/Sengoku-Junes/blob/c317e34c6879dd61c39cbc82da84f0efdf9b3e52/docs/sengoku-backend-handoff.md
+[ju-foundation]: https://github.com/KDotIV/Sengoku-Junes/blob/c317e34c6879dd61c39cbc82da84f0efdf9b3e52/docs/backend-foundation.md
+[ju-vip]: https://github.com/KDotIV/Sengoku-Junes/blob/c317e34c6879dd61c39cbc82da84f0efdf9b3e52/docs/vip-admin-handoff.md
+[ju-media]: https://github.com/KDotIV/Sengoku-Junes/blob/c317e34c6879dd61c39cbc82da84f0efdf9b3e52/docs/metadata-ownership-handoff.md
+[ju-content]: https://github.com/KDotIV/Sengoku-Junes/blob/c317e34c6879dd61c39cbc82da84f0efdf9b3e52/docs/content-eligibility.md
+[ju-deployment]: https://github.com/KDotIV/Sengoku-Junes/blob/c317e34c6879dd61c39cbc82da84f0efdf9b3e52/docs/worker-azure-deployment.md

@@ -1,5 +1,11 @@
 # Frontend handoff: backend changes, September 27–November 27, 2026
 
+> Historical comparison against the revisions listed below, not the current backlog.
+> By the December 6 review, the frontend had implemented feeds/admin/calendar screens,
+> membership integration and the new BracketRunner. Read the
+> [current context map](current-context.md) and its newer Frontend handoffs before acting
+> on the original gaps or five-hour cooldown guidance here.
+
 **The main integration gap is event feeds.** The backend now provides a shared feed catalogue, account-owned Discord subscriptions, delivery history, a major-event calendar, and game-specific timelines. The frontend still calls the removed feed API and has no routed feed-management screen. Account registration, session authentication, Start.gg linking, and the newer player bracket runner already have substantial frontend implementations; those need regression verification rather than a rewrite.
 
 This is a source-based handoff, not a live QA certification. Priorities below are proposed implementation order. “Confirmed gap” means a mismatch in the committed source, not a browser failure reproduced during this review.

@@ -100,7 +100,13 @@ Apply the private, repeatable `database/migrations/003_bracket_runner_snapshots.
 
 Existing background checkpoint/outbox processing and frontend polling remain in use. Import still requires the player to be an entrant in a singles bracket. Team entrants and incomplete feeder-set graphs are rejected explicitly.
 
-## Frontend implementation still needed
+## Legacy import and account integration reference
+
+The account and import flows below are already implemented in the reviewed frontend
+(`813cb93`, December 6 context review). Preserve them rather than treating this list as a
+new implementation backlog. They describe the legacy import workflow, not the current
+saved-watch generation contract above. See [current context](current-context.md) for open
+matchup-context work and completed-run acceptance evidence.
 
 1. Add real login/logout/account restoration. All account requests use `withCredentials: true` / `credentials: 'include'`. Fetch `GET /api/user/Csrf`, retain `requestToken` in memory, and include `X-CSRF-TOKEN` on protected POSTs. Fetch a new CSRF token after login/logout. Never store passwords or session cookies in browser storage.
 2. Change registration from text to JSON. `POST /api/user/CreateUser` accepts `userName`, `email`, `password` (existing topic 401 may remain). Password length is 12–1024. Response contains local IDs, but registration does not log in. Call `POST /api/user/Login` with email/password, then restore account state using `GET /api/user/Session`.
@@ -116,12 +122,11 @@ Existing background checkpoint/outbox processing and frontend polling remain in 
 Preview remains `POST /api/user/SyncStartggDataToPlayer`. Its `verified` field is false; account verification is read only from the authenticated Link endpoint. Existing public preview associations are never automatically promoted to verified ownership.
 
 Provider now enforces CSRF on every unsafe HTTP method, including this public preview.
-Before deploying that backend change, update `UserService.previewStartggProfile` in the
-frontend to use its existing `protectedPost<StartggProfilePreview>(
-'/user/SyncStartggDataToPlayer', body)` helper instead of raw `http.post`, keeping the
-existing response mapping. This helper supports anonymous CSRF acquisition as well as
-signed-in requests. Update its HTTP test to expect the CSRF bootstrap/header. The currently
-inspected frontend checkout still uses raw `http.post` here and needs this companion change.
+The reviewed frontend (`813cb93`) now uses its existing
+`protectedPost<StartggProfilePreview>('/user/SyncStartggDataToPlayer', body)` helper in
+`UserService.previewStartggProfile`. Preserve that helper and response mapping; it supports
+anonymous CSRF acquisition as well as signed-in requests. The earlier raw-`http.post`
+warning is resolved in source, not a new deployed-browser verification claim.
 See [the security contract](account-authentication.md#provider-security-defaults-and-administrative-routes)
 for the administrative permissions and report GET-to-POST change.
 

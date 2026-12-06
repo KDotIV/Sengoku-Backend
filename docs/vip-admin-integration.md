@@ -122,10 +122,18 @@ Retain these information logs in the normal operational sink with appropriate ac
 Junes separately audits the gateway identity and persisted definition/version. A lost acknowledgement may leave only
 the Junes audit, which must be reconciled when investigating ambiguous writes.
 
-Before activation, deploy the reviewed Backend change and Junes API, apply Junes private
-migration 004 and runtime grants through the migration identity, verify readiness/TLS and supply
-the matching secret. This proxy needs no Backend SQL migration or additional package dependency.
-Junes's database assets remain `Sengoku.Junes.DatabaseAssets 1.0.0-rc.2`; the proxy adds no SQL.
+Before activation, deploy the reviewed Backend change and Junes API, apply the private
+migrations and runtime grants required by that exact Junes build through the migration
+identity, verify readiness/TLS and supply the matching secret. Migration 004 introduced
+the VIP registry; this proxy needs no Backend SQL migration or additional package dependency.
+At the December 6 context review, Junes `c317e34` pins
+`Sengoku.Junes.DatabaseAssets 1.0.0-rc.3` and requires migration 005 plus
+`grant-content-eligibility.sql` for schema-5 readiness. Its deployment record says those
+changes are not yet applied to QA. The recorded healthy schema-4 Worker is not proof that
+the newer build is ready. See [current Junes context](current-context.md#junes-integration-and-rollout).
+VIP windows remain discovery hints; fresh liveness, an unambiguous game and positive
+tournament/podcast evidence are independently required for public live results. Enabling
+a VIP does not approve every session, and the Provider DTO is unchanged by that gate.
 Keep discovery opt-in and provider credentials/source review as separate rollout gates.
 Restrict the internal gateway's network exposure where deployment permits. No live verification,
 production key continuity, QA migration or deployed compatibility is claimed by local tests.
@@ -142,7 +150,7 @@ The merged PR #15 revision has successful [Provider QA deployment/readiness](htt
 [Dispatcher QA deployment/readiness](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47663773462)
 and [automatic library publication](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47664257153).
 These checks do not exercise the optional Junes gateway. Before real source insertion, verify
-Junes readiness and TLS, private migration 004 and runtime grants, and matching server settings.
+Junes readiness and TLS, migrations/grants for its deployed version, and matching server settings.
 Then use an admin session to list the registry. A 503 may mean the optional integration is
 unconfigured; do not work around it by putting the gateway credential in Postman.
 Enabling sources/discovery and supplying provider credentials remain separate rollout choices.

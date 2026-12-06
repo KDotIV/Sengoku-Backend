@@ -1,10 +1,42 @@
 # Sengoku backend working agreements
 
 Apply these standards to every change; the user does not need to repeat “best practices.”
-Use the existing feature branch. Keep changes off `master` unless explicitly requested.
+Work directly on `master` for future changes until the user asks to resume the PR workflow.
+Do not create a feature branch or PR unless requested. Verification and security standards
+still apply to direct changes.
 Complete authorized work through verification. Ask early about product ambiguity or
 compatibility decisions; continue independent work while waiting. Do not add repeated
 approval gates for routine edits or tests. Report incomplete checks honestly.
+
+## Current context and cross-repository work
+
+- Start with [docs/current-context.md](docs/current-context.md) for reviewed revisions,
+  current contracts, open handoffs and evidence limits. Check the checkout revisions and
+  newer handoffs before carrying a dated status into a new task. Keep that map current
+  when implementing cross-repository changes; keep detailed contracts in their owning docs.
+- Treat sibling Sengoku-FrontEnd and Sengoku-Junes checkouts as read-only references unless
+  the user authorizes changes there. A handoff can describe proposed work without making
+  it an implemented API or authorizing migrations, deployments or source activation.
+- Use the .NET 10 SDK pinned in `global.json`. Provider owns the browser/session boundary;
+  Dispatcher owns background execution. Preserve coordinated startup/shutdown and deploy
+  both hosts from the same revision. Junes API/Worker deploy independently.
+- The current BracketRunner is the saved-watch/snapshot workflow, distinct from legacy
+  account-owned imports. Snapshot generation requires session/CSRF but not ownership of
+  the selected Start.gg player. Public reads must remain storage-only. Preserve shared
+  watch/card-cache leases, cooldowns, last-good captures and completed-set ordering.
+  Only `playedSetsStatus: Complete` plus an actual array establishes captured history;
+  null/missing history is unknown. Do not invent prefixes or matchup prerequisites.
+- Junes owns VIP scheduling and broadcast eligibility. Provider supplies an Admin/session/
+  CSRF proxy, not a browser gateway key. VIP PUT replaces a complete versioned document;
+  preserve required false/zero-valued JSON members and reconcile ambiguous writes before
+  retrying. Enabling a VIP is not approval of every live session.
+- Social/stream/Matcherino storage is still a staged Junes transfer. Do not drop legacy
+  columns, enable Junes ownership or change writers until compatibility readers, grants,
+  cutover triggers and release verification are coordinated.
+- Private library versions are immutable. Automatic publication requires both Backend
+  deployment/readiness checks for the same commit; it does not upgrade consumer pins.
+  Keep package Reader/Publisher identities separate from application Admin and database
+  roles, and use selective service registration instead of broad host startup in consumers.
 
 ## Architecture and contracts
 
@@ -91,6 +123,10 @@ approval gates for routine edits or tests. Report incomplete checks honestly.
   See `docs/local-testing.md` for other runtimes. Without private fixtures, build the solution
   and run `./tests/Run-RegressionTests.ps1 -Configuration Release`; report database checks as
   skipped. Never aim local harnesses at QA/production.
+- `Run-RegressionTests.ps1` also runs library release automation checks. For Postman or
+  package changes, run the additional checks documented in `docs/local-testing.md` and
+  `docs/library-packages.md`; they are separate from the six harnesses. Documentation-only
+  edits require link/reference and diff checks, not claims that runtime suites were rerun.
 - Review security boundaries, resource ownership, concurrency, client compatibility and
   negative tests. Flag security regressions even if happy-path tests pass. Report what
   changed, verification results, remaining limitations and deployment requirements.
