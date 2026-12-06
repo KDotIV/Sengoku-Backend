@@ -56,3 +56,6 @@ private-database-fixtures*
 # Generated .NET output, including the disposable local test host.
 **/bin/
 **/obj/
+
+# Private generated NuGet artifacts and verification evidence.
+/artifacts/

@@ -1,4 +1,4 @@
-﻿using SengokuProvider.Library.Models.Events;
+using SengokuProvider.Library.Models.Events;
 using SengokuProvider.Library.Models.Players;
 using SengokuProvider.Library.Models.User;
 
@@ -21,6 +21,7 @@ namespace SengokuProvider.Library.Services.Players
         Task<PhaseGroupGraphQL> QueryBracketSnapshotGroup(int bracketId, CancellationToken ct);
         Task<BracketLookupResult> LookupBracketPlayers(BracketLookupRequest request, CancellationToken ct);
         Task<BracketEventContext> QueryBracketEvent(string eventSlug, int playerId, CancellationToken ct);
+        Task<List<SetNode>> QueryBracketPlayedSets(int entrantId, int eventId, CancellationToken ct);
         Task<BracketPlayerCard> QueryBracketPlayerCard(int playerId, DateTimeOffset asOf, CancellationToken ct);
         public Task<List<PlayerStandingResult>> GetStandingsDataByPlayerIds(int[] playerIds, int[] tournamentIds);
         public Task<List<Links>> GetPlayersByEntrantLinks(int[] entrantId);

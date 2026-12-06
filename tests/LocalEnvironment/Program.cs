@@ -25,6 +25,21 @@ while (root != null && !File.Exists(Path.Combine(root.FullName, "SengokuProvider
 if (root == null) throw new DirectoryNotFoundException("Run the local harness from a source checkout.");
 Directory.SetCurrentDirectory(root.FullName);
 var serve = args.Contains("--serve");
+var liveIndex = Array.IndexOf(args, "--live-startgg-settings");
+string? liveToken = null;
+if (liveIndex >= 0)
+{
+    if (!serve || liveIndex + 1 >= args.Length) throw new ArgumentException("Live Start.gg requires --serve and a private settings file.");
+    using var credentials = JsonDocument.Parse(await File.ReadAllTextAsync(args[liveIndex + 1]));
+    var graphql = credentials.RootElement.GetProperty("GraphQLSettings");
+    if (graphql.TryGetProperty("PlayerBearer", out var playerToken) && playerToken.ValueKind == JsonValueKind.String)
+        liveToken = playerToken.GetString();
+    if (string.IsNullOrWhiteSpace(liveToken) && graphql.TryGetProperty("Bearer", out var bearers))
+        liveToken = bearers.ValueKind == JsonValueKind.Array
+            ? bearers.EnumerateArray().Where(value => value.ValueKind == JsonValueKind.String).Select(value => value.GetString()).FirstOrDefault(value => !string.IsNullOrWhiteSpace(value))
+            : bearers.ValueKind == JsonValueKind.String ? bearers.GetString() : null;
+    if (string.IsNullOrWhiteSpace(liveToken)) throw new ArgumentException("A private Start.gg bearer is required for live mode.");
+}
 if (!serve) await ControllerBoundaryChecks.Run();
 using var settings = JsonDocument.Parse(await File.ReadAllTextAsync(args[0]));
 var connection = settings.RootElement.GetProperty("ConnectionStrings").GetProperty("AlexandriaConnectionString").GetString()!;
@@ -66,6 +81,8 @@ using var generatedCertificate = certificateRequest.CreateSelfSigned(DateTimeOff
 // Schannel requires an imported key handle; do not install a trusted certificate or weaken HTTPS cookies.
 using var certificate = X509CertificateLoader.LoadPkcs12(generatedCertificate.Export(X509ContentType.Pfx), (string?)null, X509KeyStorageFlags.Exportable);
 var external = new ExternalServices();
+var graphQlEndpoint = liveToken == null ? "https://startgg.local.test/graphql" : "https://api.start.gg/gql/alpha";
+var liveFailureFile = Path.Combine(runtime, "startgg-unavailable");
 var bus = new MemoryBus();
 const string serviceKey = "local-only-dispatcher-key-12345678901234567890";
 string? artworkHost = null;
@@ -85,7 +102,9 @@ WebApplicationBuilder Builder(bool dispatcher, int port)
         ["Authentication:DataProtectionKeyPath"] = Path.Combine(runtime, "keys", dispatcher ? "dispatcher" : "provider"),
         ["StartggOAuth:ClientId"] = "local-only", ["StartggOAuth:ClientSecret"] = "local-only",
         ["StartggOAuth:RedirectUri"] = "https://localhost:4200/api/user/Startgg/Callback",
-        ["GraphQLSettings:Endpoint"] = "https://startgg.local.test/graphql", ["GraphQLSettings:EventBearer"] = "local-only",
+        ["GraphQLSettings:Endpoint"] = graphQlEndpoint, ["GraphQLSettings:EventBearer"] = liveToken ?? "local-only",
+        ["GraphQLSettings:PlayerBearer"] = liveToken ?? "local-only", ["GraphQLSettings:Bearer:0"] = liveToken ?? "local-only",
+        ["Authentication:AllowedOrigins:0"] = "https://localhost:4200",
         ["ServiceBusSettings:AzureWebJobsServiceBus"] = "Endpoint=sb://unused/;SharedAccessKeyName=unused;SharedAccessKey=dGVzdA==",
         ["ServiceBusSettings:CommsDeliverablesConnection"] = "Endpoint=sb://unused/;SharedAccessKeyName=unused;SharedAccessKey=dGVzdA==",
         ["ServiceBusSettings:EventReceivedQueue"] = "events", ["ServiceBusSettings:PlayerReceivedQueue"] = "players", ["ServiceBusSettings:LegendReceivedQueue"] = "legends"
@@ -104,8 +123,8 @@ void ExternalOverrides(IServiceCollection services)
     services.AddHttpClient("DiscordFeedOAuth").ConfigurePrimaryHttpMessageHandler(external.Handler);
     services.AddHttpClient<IEventFeedOutlet, DiscordEventFeedOutlet>().ConfigurePrimaryHttpMessageHandler(external.Handler).RemoveAllLoggers();
     services.AddHttpClient<IDiscordWebhookHandler, DiscordWebhookHandler>().ConfigurePrimaryHttpMessageHandler(external.Handler).RemoveAllLoggers();
-    services.AddScoped(_ => new GraphQLHttpClient(new GraphQLHttpClientOptions { EndPoint = new Uri("https://startgg.local.test/graphql") },
-        new NewtonsoftJsonSerializer(), new HttpClient(external.Handler())));
+    services.AddScoped(_ => new GraphQLHttpClient(new GraphQLHttpClientOptions { EndPoint = new Uri(graphQlEndpoint), EnableAutomaticPersistedQueries = _ => false },
+        new NewtonsoftJsonSerializer(), new HttpClient(liveToken == null ? external.Handler() : new LiveStartggTransport(liveFailureFile))));
 }
 static string Address(WebApplication app) => app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
 var dispatcher = DispatcherApplication.Build(Builder(true, serve ? 7081 : 0), ExternalOverrides);
@@ -115,12 +134,14 @@ var providerBuilder = Builder(false, serve ? 7028 : 0);
 providerBuilder.Configuration["Dispatcher:BaseUrl"] = dispatcherUrl;
 await using var provider = ProviderApplication.Build(providerBuilder, ExternalOverrides);
 provider.MapGet("/_local/messages", () => Results.Ok(external.Digests.ToArray()));
+provider.MapGet("/_local/environment", () => Results.Ok(new { startgg = liveToken == null ? "synthetic" : "live", database = "isolated", deliveries = "captured" }));
 await provider.StartAsync();
 artworkHost = Address(provider);
 dispatcher.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<DiscordFeedPresentationOptions>>().Value.AssetsBaseUrl = artworkHost;
 // This route and all mock transports exist only in the test executable, never in either deployment.
 Console.WriteLine($"Local Provider: {Address(provider)}; Dispatcher: {dispatcherUrl}");
-Console.WriteLine("Synthetic login: admin@local.test / LocalOnly-12345!; external Discord and start.gg calls are captured locally.");
+Console.WriteLine("Synthetic login: admin@local.test / LocalOnly-12345!; Discord and Service Bus remain captured locally.");
+Console.WriteLine(liveToken == null ? "Start.gg transport: synthetic." : "Start.gg transport: LIVE read-only GraphQL; OAuth remains synthetic.");
 
 try
 {

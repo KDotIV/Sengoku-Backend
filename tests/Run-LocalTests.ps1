@@ -2,11 +2,16 @@ param(
     [ValidateSet('Auto','Native','Docker')][string] $DatabaseRuntime = 'Auto',
     [string] $PostgresBin,
     [string] $DatabaseSettings,
+    [string] $LiveStartggSettings,
     [ValidateSet('Debug','Release')][string] $Configuration = 'Debug',
     [switch] $Serve,
     [switch] $NoBuild
 )
 $ErrorActionPreference = 'Stop'
+if ($LiveStartggSettings) {
+    if (!$Serve) { throw 'Live Start.gg is an explicit serve-only mode; regression/integration suites remain isolated.' }
+    $LiveStartggSettings = (Resolve-Path -LiteralPath $LiveStartggSettings).Path
+}
 $repo = (Resolve-Path "$PSScriptRoot/..").Path
 Push-Location $repo
 $ownedCluster = $null
@@ -93,6 +98,7 @@ try {
     }
     $arguments = @('run','--project','tests/LocalEnvironment/LocalEnvironment.csproj','--configuration',$Configuration,'--no-build','--no-launch-profile','--',$DatabaseSettings)
     if ($Serve) { $arguments += '--serve' }
+    if ($LiveStartggSettings) { $arguments += @('--live-startgg-settings', $LiveStartggSettings) }
     & dotnet @arguments
     if ($LASTEXITCODE -ne 0) { throw 'Local workflow checks failed.' }
 }

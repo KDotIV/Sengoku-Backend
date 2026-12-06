@@ -129,3 +129,52 @@ pwsh ./tests/Run-RegressionTests.ps1
 The November 4 local Dispatcher protected the destination with a key absent from Azure. Azure recorded `Failed / SecretUnavailable`, and the completion function disabled the subscription. Reconnecting through Azure encrypted the destination with its persistent ring. A new delivery was confirmed `Sent` at 22:21:09 UTC (5:21:09 PM Eastern) on November 11. No schema changes or bulk replay were needed.
 
 See [deployment checks](../.github/DEPLOYMENT.md) for key persistence and readiness. Recovery is live; new code/workflow checks take effect after deployment.
+
+## Opt-in live Start.gg browser acceptance
+
+The default harness remains synthetic. To exercise the real frontend → Provider →
+Start.gg → stored snapshot → anonymous share flow, explicitly enable serve-only live
+GraphQL while retaining the disposable database and captured delivery transports:
+
+```powershell
+pwsh ./tests/Run-LocalTests.ps1 -Serve -Configuration Release `
+  -DatabaseRuntime Native -PostgresBin 'C:/Program Files/PostgreSQL/18/bin' `
+  -LiveStartggSettings 'C:/private/startgg-live.json'
+```
+
+The private file needs only `GraphQLSettings:PlayerBearer` (or the existing `Bearer`
+fallback). The harness copies only that token into memory. It does not inherit the
+file's database, Azure, Discord, OAuth or telemetry configuration. Never commit it.
+Only read-only POST queries to the official `https://api.start.gg/gql/alpha` endpoint
+can leave this transport; redirects are disabled. Delivery/OAuth transports stay
+synthetic. Local Provider `/_local/environment` identifies `live` versus `synthetic`
+Start.gg and confirms isolated storage/captured deliveries. This route exists only
+in the local test host.
+
+From the companion frontend checkout, run its dedicated acceptance script:
+
+```powershell
+$env:SENGOKU_LIVE_STARTGG = '1'
+$env:SENGOKU_LIVE_FAILURE_FILE = '<backend>/.local-e2e/<current-run>/startgg-unavailable'
+npm run test:e2e:live-startgg
+```
+
+Use the current run directory reported by the backend harness. The fault file forces
+only the live test transport to return 503; the test removes it in `finally`. It proves
+that a failed refresh retains the complete saved history. Do not point it at any
+deployment. The browser suite owns a separate HTTPS frontend on port 4201 and requires
+the local proxy to Provider port 7028. It creates an ordinary local account through
+the existing registration/CSRF flow; no real OAuth consent or profile ownership is
+required. No cookies/tokens are recorded. Public minimal evidence and screenshots go
+under the frontend's ignored `test-results/` directory.
+
+The concrete case is event `1766465`, external player `2954919`, entrant `25470127`:
+Lucky's 1st of 26 finish, eight matches (7–1) across two pools, six distinct opponents,
+three Hyde matches, grand-final reset, and one separate bye. The suite checks both
+URL forms and name syntax, public reload, cooldown, terminal polling, navigation,
+last-good preservation, set links, and responsive rendering. Regression/contract
+fixtures separately cover ambiguous names, incomplete downloads, unsupported formats,
+missing scores/times, DQs, private profiles and legacy snapshots.
+
+This is live upstream integration evidence in an isolated local application, not QA
+deployment, real OAuth consent, Azure key continuity, or production delivery evidence.

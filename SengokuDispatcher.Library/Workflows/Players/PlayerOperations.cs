@@ -57,7 +57,9 @@ namespace SengokuDispatcher.Library.Workflows.Players
                 var entrant = ev.UserEntrant ?? throw new ArgumentException("No confirmed entrant is available.");
                 var snapshot = new BracketSnapshot { WatchId=lease.WatchId, EventId=ev.Id, EventSlug=lease.EventSlug,
                     EventName=ev.Name ?? "Unknown", StartggPlayerId=lease.StartggPlayerId, EntrantId=entrant.Id,
-                    CapturedAt=DateTimeOffset.UtcNow, StartTime=Timestamp(ev.StartAt) };
+                    CapturedAt=DateTimeOffset.UtcNow, StartTime=Timestamp(ev.StartAt),
+                    FinalPlacement=entrant.Standing?.IsFinal == true && entrant.Standing.Placement > 0 ? entrant.Standing.Placement : null,
+                    EntrantCount=ev.NumEntrants > 0 ? ev.NumEntrants : null };
                 bool final = entrant.IsDisqualified == true || entrant.Standing?.IsFinal == true || ev.State == "COMPLETED";
                 var seeds = (entrant.Seeds ?? []).Where(s => s.PhaseGroup?.Id > 0).DistinctBy(s => s.PhaseGroup!.Id).ToList();
                 if (seeds.Count > 1 && seeds.Any(s => s.Phase?.PhaseOrder == null && s.PhaseGroup?.Phase?.PhaseOrder == null))
@@ -70,6 +72,8 @@ namespace SengokuDispatcher.Library.Workflows.Players
                 {
                     selected = seed.PhaseGroup!;
                     selected.Phase ??= seed.Phase;
+                    if (selected.BracketType is not ("SINGLE_ELIMINATION" or "DOUBLE_ELIMINATION" or "ROUND_ROBIN"))
+                        throw new ArgumentException("This singles bracket format is not supported.");
                     if (final) continue;
                     var downloaded = await query.QueryBracketSnapshotGroup(selected.Id, ct);
                     selected.Sets = downloaded.PhaseGroup?.Sets ?? throw new ApplicationException("Incomplete pool download.");
@@ -92,7 +96,15 @@ namespace SengokuDispatcher.Library.Workflows.Players
                     ? entrant.Standing?.Placement == 1 ? "Completed" : "Eliminated"
                     : selected == null ? "AwaitingAssignment" : waitingForSeeding ? "AwaitingSeeding"
                     : active ? selected?.State != 2 && snapshot.StartTime > DateTimeOffset.UtcNow ? "Scheduled" : "Active" : "AwaitingNextRound";
-                var players = snapshot.Path.Select(p => p.PlayerLink).Prepend(lease.StartggPlayerId).Distinct().ToArray();
+                var history = BracketCardBuilder.BuildPlayedHistory(
+                    await query.QueryBracketPlayedSets(entrant.Id, ev.Id, ct), entrant.Id, lease.EventSlug);
+                snapshot.PlayedSets=history.Sets;
+                snapshot.ByeCount=history.Byes;
+                snapshot.PlayedSetsOrder=history.Order;
+                snapshot.PlayedSetsStatus="Complete";
+                var players = snapshot.Path.Select(p => p.PlayerLink)
+                    .Concat(history.Sets.Select(set => set.OpponentStartggPlayerId))
+                    .Prepend(lease.StartggPlayerId).Distinct().ToArray();
                 if (players.Length > 256) throw new ArgumentException("This pool exceeds the supported snapshot size of 256 players.");
                 foreach (var playerId in players) snapshot.Players.Add(await PlayerCard(playerId, ct));
                 // A full snapshot replaces the last successful one atomically, only while this lease is owned.

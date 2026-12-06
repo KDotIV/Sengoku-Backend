@@ -64,6 +64,21 @@ public sealed class ExternalServices
                     payload=new {data=new {tournament=new {id=900001,events=new[] {
                         new {id=900002,slug="tournament/local-anime/event/strive",name="Strive",type=1,teamRosterSize=(object?)null,videogame=new {name="Strive"}},
                         new {id=900003,slug="tournament/local-anime/event/granblue",name="Granblue",type=1,teamRosterSize=(object?)null,videogame=new {name="Granblue"}}}}}};
+                else if (query.Contains("BracketEventDiscovery",StringComparison.Ordinal))
+                    payload=new {data=new {@event=new {id=900002,slug="tournament/local-anime/event/strive",name="Strive",type=1,teamRosterSize=(object?)null,videogame=new {name="Strive"}}}};
+                else if (query.Contains("BracketPlayedSets",StringComparison.Ordinal))
+                {
+                    object[] sets = state.BracketPhase > 0 ? [new {
+                        id=900100, identifier="A", state=3, round=1, fullRoundText="Final", winnerId=100,
+                        completedAt=now.AddMinutes(-10).ToUnixTimeSeconds(), @event=new {id=900002},
+                        phaseGroup=new {id=900010,displayIdentifier="Pool 1",bracketType="SINGLE_ELIMINATION",phase=new {id=1,name="Round 1",phaseOrder=1}},
+                        slots=new[] {
+                            new {id="a",entrant=new {id=100,name="Mirror",participants=new[] {new {player=new {id=900502,gamerTag="Mirror"}}}}},
+                            new {id="b",entrant=new {id=200,name="Mirror",participants=new[] {new {player=new {id=900503,gamerTag="Mirror"}}}}}}
+                    }] : [];
+                    payload=new {data=new {entrant=new {id=100,@event=new {id=900002},paginatedSets=new {
+                        pageInfo=new {total=sets.Length,totalPages=sets.Length==0?0:1,page=1},nodes=sets}}}};
+                }
                 else if (query.Contains("BracketEntrants",StringComparison.Ordinal))
                     payload=new {data=new {@event=new {id=900002,type=1,teamRosterSize=(object?)null,entrants=new {
                         pageInfo=new {total=2,totalPages=1,page=1},nodes=new[] {
@@ -126,5 +141,23 @@ public sealed class ExternalServices
             else throw new InvalidOperationException("Local external-service stub rejected an unexpected destination.");
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(payload) };
         }
+    }
+}
+
+
+// Only this opt-in local test host can reach live Start.gg. Never load the caller's
+// database, Azure, Discord, OAuth or telemetry configuration from the credential file.
+public sealed class LiveStartggTransport(string failureFile) : DelegatingHandler(new HttpClientHandler { AllowAutoRedirect = false })
+{
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+    {
+        if (request.Method != HttpMethod.Post || request.RequestUri?.AbsoluteUri != "https://api.start.gg/gql/alpha")
+            throw new InvalidOperationException("Live verification only permits the official Start.gg GraphQL endpoint.");
+        using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+        var query = body.RootElement.GetProperty("query").GetString()?.TrimStart();
+        if (query == null || !(query.StartsWith("query ", StringComparison.Ordinal) || query.StartsWith('{')))
+            throw new InvalidOperationException("Live verification permits read-only GraphQL queries.");
+        if (File.Exists(failureFile)) return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+        return await base.SendAsync(request, ct);
     }
 }

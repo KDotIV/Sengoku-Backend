@@ -1,0 +1,19 @@
+<Project>
+  <PropertyGroup>
+    <IsPackable>true</IsPackable>
+    <Version Condition="'$(SengokuPackageVersion)' == ''">1.0.0-rc.1</Version>
+    <Version Condition="'$(SengokuPackageVersion)' != ''">$(SengokuPackageVersion)</Version>
+    <PackageVersion>$(Version)</PackageVersion>
+    <Authors>Sengoku</Authors>
+    <RepositoryUrl>https://github.com/KDotIV/Sengoku-Backend</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
+    <Deterministic>true</Deterministic>
+    <IncludeSymbols>false</IncludeSymbols>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="$(MSBuildThisFileDirectory)../docs/library-packages.md" Pack="true" PackagePath="README.md" />
+  </ItemGroup>
+</Project>

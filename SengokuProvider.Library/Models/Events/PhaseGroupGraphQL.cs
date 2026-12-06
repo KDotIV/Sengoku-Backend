@@ -1,4 +1,4 @@
-﻿using Newtonsoft.Json;
+using Newtonsoft.Json;
 
 namespace SengokuProvider.Library.Models.Events
 {
@@ -52,6 +52,11 @@ namespace SengokuProvider.Library.Models.Events
 
         [JsonProperty("winnerId")]
         public int? WinnerId { get; set; }
+        public long? CompletedAt { get; set; }
+        public long? StartedAt { get; set; }
+        public string? DisplayScore { get; set; }
+        public PhaseGroup? PhaseGroup { get; set; }
+        public BracketEventContext? Event { get; set; }
         [JsonProperty("slots")]
         public List<Slot>? Slots { get; set; }
     }
@@ -71,6 +76,7 @@ namespace SengokuProvider.Library.Models.Events
         [JsonProperty("entrant")]
         public Entrant? Entrant { get; set; }
         public BracketSeed? Seed { get; set; }
+        public Standing? Standing { get; set; }
     }
 
     public class Entrant
@@ -90,8 +96,15 @@ namespace SengokuProvider.Library.Models.Events
     {
         public int? Placement { get; set; }
         public bool? IsFinal { get; set; }
+        public BracketStandingStats? Stats { get; set; }
         [JsonProperty("player")]
         public Player? Player { get; set; }
+    }
+    public sealed class BracketStandingStats { public BracketScore? Score { get; set; } }
+    public sealed class BracketScore
+    {
+        public double? Value { get; set; }
+        public string? DisplayValue { get; set; }
     }
     public class Player
     {
@@ -134,6 +147,7 @@ namespace SengokuProvider.Library.Models.Events
         public int? Type { get; set; }
         public long? StartAt { get; set; }
         public BracketRosterSize? TeamRosterSize { get; set; }
+        public int? NumEntrants { get; set; }
         public Entrant? UserEntrant { get; set; }
     }
     public sealed class BracketRosterSize { public int? MaxPlayers { get; set; } }

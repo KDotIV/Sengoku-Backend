@@ -221,6 +221,7 @@ static class PostgresChecks
         bool finished=false; int histories=0; bool failDownload=false;
         var query=Stub.For<SengokuProvider.Library.Services.Players.IPlayerQueryService>((name,args)=>name switch {
             "QueryBracketEvent"=>Task.FromResult(ev),
+            "QueryBracketPlayedSets"=>PlayedSets(),
             "QueryBracketSnapshotGroup"=>Group((int)args![0]!),
             "QueryBracketPlayerCard"=>Card((int)args![0]!),
             _=>throw new Exception(name)
@@ -231,6 +232,13 @@ static class PostgresChecks
             var set=Fixture.Set("s1",1,Fixture.Slot("a",100,50),Fixture.Slot("b",200,60));
             if (finished && id==17) {set.State=3;set.WinnerId=100;}
             return Task.FromResult(new SengokuProvider.Library.Models.Events.PhaseGroupGraphQL {PhaseGroup=new() {Id=id,BracketType="SINGLE_ELIMINATION",Sets=new() {Nodes=[set]}}});
+        }
+        Task<List<SengokuProvider.Library.Models.Events.SetNode>> PlayedSets()
+        {
+            if (failDownload) throw new ApplicationException("Incomplete history page");
+            var set=Fixture.Set("1",1,Fixture.Slot("a",100,50),Fixture.Slot("b",200,60));
+            set.State=3; set.WinnerId=100; set.PhaseGroup=first;
+            return Task.FromResult(finished ? new List<SengokuProvider.Library.Models.Events.SetNode> {set} : []);
         }
         Task<BracketPlayerCard> Card(int id) {histories++;return Task.FromResult(new BracketPlayerCard {StartggPlayerId=id,GamerTag="Player "+id,AsOf=DateTimeOffset.UtcNow});}
         var service=new SengokuDispatcher.Library.Workflows.Players.BracketRunnerService(query,store,new(),
@@ -258,6 +266,12 @@ static class PostgresChecks
         failDownload=false; entrant.Standing=new() {IsFinal=true,Placement=5};
         result=await Refresh();
         Assert(result.Snapshot!.State=="Eliminated" && result.NextCheckAt==null && result.Snapshot.Path.Count==0,"confirmed final standing stops automatic refresh");
+        Assert(result.Snapshot.PlayedSetsStatus=="Complete" && result.Snapshot.PlayedSets?.Count==1 && result.Snapshot.FinalPlacement==5,
+            "final capture persists completed history and authoritative placement");
+        var goodHistory=result.Snapshot.SnapshotId; failDownload=true;
+        result=await Refresh();
+        Assert(result.Snapshot!.SnapshotId==goodHistory && result.Snapshot.PlayedSets?.Count==1 && result.LastError!=null,
+            "failed history download retains the complete previous terminal history");
         Console.WriteLine("PASS snapshot service current pool, awaiting progression, confirmed next assignment, scheduled cadence, cached player history and terminal standing");
     }
 }

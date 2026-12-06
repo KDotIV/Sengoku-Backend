@@ -175,3 +175,75 @@ Regression suites cover hashing/session/CSRF/CORS, account ownership, OAuth stat
 Before release, test the registered OAuth application's real consent/callback/state round trip over HTTPS, cross-origin cookie behavior in target browsers, and a real verified-account import through deployed Service Bus workers. Neither a live OAuth consent nor a deployed queue/browser E2E run was performed by this change.
 
 Official references: [Start.gg OAuth](https://developer.start.gg/docs/oauth/oauth-overview/), [OAuth scopes](https://developer.start.gg/docs/oauth/scopes/), [event schema](https://smashgg-schema.netlify.app/reference/event.doc.html).
+
+## Completed-run history contract (December 2026)
+
+The snapshot API now returns actual completed sets across **every pool visited by the
+selected entrant**, including first-time captures after the event ends. `path` still
+means the current pool's future win-through candidates. Do not reconstruct played
+matches from `path`, or label historical cards as next opponents.
+
+Lookup accepts a parent tournament or full event URL. Event-only discovery (no player
+filter) returns event choices for either form. Name lookup matches exactly, ignoring
+case, against `gamerTag`, `prefix gamerTag`, or `prefix | gamerTag`; the prefix is an
+actual Start.gg field, never guessed or stripped. Choices include optional `prefix`.
+Duplicate names remain separate choices with external player/entrant IDs. Selecting
+an event is required when a tournament has multiple singles events.
+
+New additive snapshot fields:
+
+| Field | Meaning |
+| --- | --- |
+| `finalPlacement: number \| null` | Positive placement only when Start.gg marks the standing final. |
+| `entrantCount: number \| null` | Published positive event field size. |
+| `playedSetsStatus: string` | `Complete` for a fully captured history; `NotCaptured` for legacy captures. |
+| `playedSets: BracketPlayedSet[] \| null` | Ordered actual completed head-to-head sets. `Complete` plus `[]` is a verified zero-match history; missing/null is not. |
+| `byeCount: number \| null` | Explicitly published completed byes, separate from played matches and win/loss totals. |
+| `playedSetsOrder: string \| null` | `PhaseProgressionCompletion`, or `PhaseProgressionFallback` when completion timestamps are missing. |
+
+Each `BracketPlayedSet` contains `setId`, `setUrl`, one-based `sequence`, `phaseId`,
+`phaseGroupId`, optional `phaseName`/`poolName`, `roundLabel`, signed `round`,
+`opponentEntrantId`, `opponentStartggPlayerId`, `opponentName`, `result`
+(`Win`, `Loss`, `Unresolved` from the selected player's perspective), nullable
+`playerScore`/`opponentScore`, `displayScore`, `completedAt`, and `startedAt`.
+Links identify actual Start.gg sets. Repeated opponents and grand-final resets remain
+separate rows; `players` includes each historical opponent's dossier only once.
+
+History uses `entrant.paginatedSets` with completed-state and explicit bye filters,
+verifies entrant/event identities, and downloads every page before publishing. Phase
+order precedes pool identity; within a pool, published set prerequisites precede
+completion timestamps, then stable set ID breaks ties. Missing timestamps remain null
+and the fallback is explicit. A cycle, incomplete page, missing opponent identity or
+inconsistent winner aborts the capture. Existing single elimination, double elimination
+and round robin support applies; other formats fail validation. Cancellation and
+deliberate validation errors retain their classification.
+
+A bye requires an empty opponent slot explicitly marked as a bye and the selected
+entrant confirmed as advancing. An absent opponent alone is not a bye. Completed
+sets without a published winner remain `Unresolved`. DQ outcomes retain published
+result/display text; negative or absent game scores are null. Winner-only results
+never become invented 2–0 scores. DQ exclusion in six-month card statistics is unchanged.
+
+Existing shared database leases, cooldowns, stable watch IDs, atomic snapshot storage,
+last-good retention, and public GETs are unchanged. Generation/refresh requires an
+ordinary signed-in account and CSRF, not ownership or a linked Start.gg account.
+Terminal captures stop automatic polling. Old saved captures remain readable and
+display an explicit history-not-captured message; a deliberate signed-in refresh can
+populate their history subject to cooldown.
+
+No new SQL migration is required: these additive fields are persisted in the existing
+snapshot JSON payload. Deploy the updated backend before the frontend. The existing
+private `003_bracket_runner_snapshots.sql` prerequisite still applies. Azure key
+persistence and application identity configuration are unchanged.
+
+The live Lucky case has a future published event start timestamp despite authoritative
+completed state. Display completion and final standing; label the timestamp as the
+published bracket start. Six-month card statistics continue excluding future-dated
+events; do not silently change their eligibility to include this tournament.
+
+Schema references reviewed and checked through live read-only GraphQL:
+[entrant](https://smashgg-schema.netlify.app/reference/entrant.doc.html),
+[set](https://smashgg-schema.netlify.app/reference/set.doc.html),
+[set filters](https://smashgg-schema.netlify.app/reference/setfilters.doc.html),
+[player](https://smashgg-schema.netlify.app/reference/player.doc.html), and
+[score](https://smashgg-schema.netlify.app/reference/score.doc.html).
