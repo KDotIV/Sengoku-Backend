@@ -1,0 +1,109 @@
+name: Publish private libraries
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Coordinated immutable NuGet version
+        required: true
+        default: 1.0.0-rc.1
+        type: string
+      publish:
+        description: Publish from reviewed master (false only validates)
+        required: true
+        default: false
+        type: boolean
+      release_notes:
+        description: Release notes retained with checksums and source commit
+        required: true
+        default: Initial coordinated .NET 10 library prerelease
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: private-library-release
+  cancel-in-progress: false
+env:
+  PACKAGE_VERSION: ${{ inputs.version }}
+  AZURE_CORE_OUTPUT: none
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          global-json-file: global.json
+      - name: Validate release context
+        shell: pwsh
+        env:
+          PUBLISH_REQUESTED: ${{ inputs.publish }}
+        run: |
+          if ($env:PUBLISH_REQUESTED -eq 'true' -and ($env:GITHUB_REPOSITORY -ne 'KDotIV/Sengoku-Backend' -or $env:GITHUB_REF -ne 'refs/heads/master')) {
+            throw 'Publishing requires the reviewed master branch; feature branches can validate only.'
+          }
+      - name: Build and run all regression harnesses
+        shell: pwsh
+        run: |
+          dotnet build SengokuProvider.API/SengokuProvider.API.sln -c Release
+          if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
+          ./tests/Run-RegressionTests.ps1 -Configuration Release
+      - name: Pack, inspect and verify clean consumers
+        shell: pwsh
+        run: ./scripts/Build-LibraryPackages.ps1 -Version $env:PACKAGE_VERSION -OutputDirectory artifacts/nuget
+  publish:
+    needs: validate
+    if: inputs.publish && github.repository == 'KDotIV/Sengoku-Backend' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          global-json-file: global.json
+      - name: Build verified release packages on the publishing runner
+        shell: pwsh
+        run: ./scripts/Build-LibraryPackages.ps1 -Version $env:PACKAGE_VERSION -OutputDirectory artifacts/nuget
+      - name: Install pinned Azure Artifacts Credential Provider
+        shell: pwsh
+        run: |
+          $toolPath = Join-Path $env:RUNNER_TEMP 'sengoku-credential-provider'
+          dotnet tool install Microsoft.Artifacts.CredentialProvider.NuGet.Tool --version 2.0.5 --tool-path $toolPath --source https://api.nuget.org/v3/index.json
+          if ($LASTEXITCODE -ne 0) { throw 'Credential provider installation failed.' }
+          $toolPath | Add-Content -LiteralPath $env:GITHUB_PATH
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: b33c99fb-812f-4eac-b0ee-20c6a146116e
+          tenant-id: 22d4bb2e-1538-4fc1-a991-586254084c2e
+          allow-no-subscriptions: true
+      - name: Publish with short-lived publisher credentials and verify downloads
+        shell: pwsh
+        run: ./scripts/Publish-LibraryPackages.ps1 -Version $env:PACKAGE_VERSION -PackageDirectory artifacts/nuget
+      - name: Record release notes
+        shell: pwsh
+        env:
+          RELEASE_NOTES: ${{ inputs.release_notes }}
+        run: |
+          $env:RELEASE_NOTES | Set-Content -LiteralPath artifacts/nuget/evidence/release-notes.md
+          @("### Private library release $env:PACKAGE_VERSION", "Source: $env:GITHUB_SHA", 'Publisher restore passed. Reader/negative acceptance and view promotion remain separate gates.') | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+      # The repository is public: never attach private nupkg files or credential caches.
+      - name: Retain non-secret release evidence only
+        if: success()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: library-release-evidence-${{ github.run_id }}
+          retention-days: 90
+          path: |
+            artifacts/nuget/evidence/package-manifest.json
+            artifacts/nuget/evidence/publish-verification.json
+            artifacts/nuget/evidence/Provider.packages.lock.json
+            artifacts/nuget/evidence/Dispatcher.packages.lock.json
+            artifacts/nuget/evidence/private-feed/consumer-verification.json
+            artifacts/nuget/evidence/release-notes.md

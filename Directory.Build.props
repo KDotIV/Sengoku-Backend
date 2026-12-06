@@ -1,0 +1,6 @@
+<Project>
+  <!-- Only the three explicitly opted-in libraries are release packages. -->
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+</Project>

@@ -1,7 +1,9 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
+    <PackageId>SengokuProvider.Library</PackageId>
+    <Description>Sengoku Provider models and leaf services. Consumers opt in to individual capabilities and configuration.</Description>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <Configurations>Debug;Release;QA</Configurations>
@@ -22,4 +24,5 @@
     <PackageReference Include="Npgsql" Version="9.0.4" />
   </ItemGroup>
 
+  <Import Project="../build/LibraryPackages.props" />
 </Project>

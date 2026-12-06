@@ -26,6 +26,9 @@ jobs:
       - name: Run regression and HTTP security checks without private fixtures
         shell: pwsh
         run: ./tests/Run-RegressionTests.ps1 -Configuration Release
+      - name: Verify library package contents and clean consumers
+        shell: pwsh
+        run: ./scripts/Build-LibraryPackages.ps1 -Version 0.0.0-ci.${{ github.run_id }} -OutputDirectory artifacts/nuget-ci
   local-e2e:
     # Private database definitions are never provided to pull-request/fork code.
     if: github.repository == 'KDotIV/Sengoku-Backend' && github.ref == 'refs/heads/master'
