@@ -35,27 +35,67 @@ environment jobs emit a different subject. The existing Junes
 [connectivity run](https://github.com/KDotIV/Sengoku-Junes/actions/runs/47601848673)
 proved reader OIDC/feed-index access, not an actual package restore.
 
-## Deliberate release
+## Automatic publication after deployment
 
-For a future release, dispatch **Publish private libraries** on `master` with a new
-unique coordinated version, `publish: true`, and release notes. Version `1.0.0-rc.1`
-is already published and must not be reused. Dispatch with `publish: false` to
-validate only. Nothing is published on pushes or pull requests. The existing required
-`Regression and security boundaries` PR job also verifies package contents/consumers.
+`Publish private libraries` listens for completion of **API QA-Deploy** and
+**Dispatcher QA-Deploy** on `master`. Either completion wakes the gate; publication
+requires successful runs of **both workflows for the same exact commit**. The gate
+checks the real repository IDs, workflow paths, master branch, allowed push/manual
+events, latest run and attempt, deploy job, configuration preflight, deployment step,
+and explicit revision/readiness step. Missing, failed, cancelled, skipped, stale or
+incomplete evidence prevents publication. A pending sibling is a documented skip;
+its later completion triggers another check. API failures fail closed.
 
-The workflow builds and runs six regression harnesses without private SQL secrets,
-packs the three explicit libraries, inspects contents/manifests and tests standalone
-consumers. The publishing job repeats package verification on its own clean runner,
-installs pinned Credential Provider 2.0.5, and uses pinned Azure Login 3.1.0 with
-`allow-no-subscriptions`. It authenticates only as the publisher; no subscription role,
-human PAT, client secret or persistent NuGet password is introduced.
+The gate uses read-only GitHub permissions and trusted workflow code before selecting
+source. Validation and packaging check out the verified deployment SHA, even if
+`master` has since advanced. The publisher rechecks the latest deployment attempts
+before login and again before using the feed identity. Existing Entra trust remains
+restricted to Backend `master`; no fork, pull-request or feature-branch publisher
+binding is added.
 
-`Publish-LibraryPackages.ps1` refuses local/other-repository/other-branch/non-dispatch
-execution, dirty source, mismatched source commits/checksums, and existing immutable
-versions. It preflights every package, then uploads Observability → Provider → Dispatcher
-without `--skip-duplicate`. If a later upload fails, report the partial release and
-choose a new coordinated version; do not overwrite, hide collisions or assume package
-publication is transactional.
+Automatic versions have the form
+`<major.minor.patch>-ci.<UTC-commit-Unix-seconds>.g<full-commit-SHA>`, for example
+`1.0.0-ci.1796530226.gbd9940b01204cb58e26a20c8bee9505e4f0353b1`.
+The base comes from `build/LibraryPackages.props` at that commit. Both completion
+events and all retries derive the same version; different commits remain distinct
+even when their timestamps match. These are development prereleases, not stable
+releases or automatic upgrades of the existing `1.0.0-rc.1` consumer pins.
+
+The pack step explicitly sets NuGet `DeterministicTimestamp` to the source commit's
+Unix timestamp and validates every ZIP entry timestamp. The pinned .NET 10 SDK
+otherwise retains variable ZIP timestamps even with deterministic assemblies.
+
+Publication is serialized per commit and per package version. The feed's immutable
+versions are the final collision boundary. Before uploading any package, the script
+checks all three IDs and downloads every existing matching version to compare its
+SHA-256 with the verified build. An identical complete release skips all uploads and
+still runs clean restore/anonymous-denial checks. An identical partial release uploads
+only missing packages in dependency order. Different bytes, deleted versions,
+incomplete inventory or a server-side collision fail visibly; there is no overwrite
+or `--skip-duplicate`. Uploading three packages is not a transaction. Retry a failed
+publication to verify/resume it; investigate a checksum conflict instead of deleting
+or replacing a version.
+
+## Deliberate releases and verification
+
+Manual dispatch remains available. Set an explicit new coordinated version,
+`publish: true`, and release notes on `master`; **the same two-deployment readiness
+gate applies**. Set `publish: false` for feature-branch validation without feed
+credentials. Direct pushes and pull requests do not publish packages.
+
+The workflow builds and runs the six regression harnesses plus release-automation
+regressions without private SQL secrets, packs the three explicit libraries,
+inspects contents/manifests and tests standalone consumers. The publishing job
+repeats package verification on its own clean runner, installs pinned Credential
+Provider 2.0.5, and uses pinned Azure Login 3.1.0 with `allow-no-subscriptions`.
+It authenticates only as the publisher; no subscription role, human PAT, client
+secret or persistent NuGet password is introduced.
+
+`Publish-LibraryPackages.ps1` rejects unsupported contexts, dirty source, a checkout
+different from the deployed SHA, or mismatched package source/checksums. Deployment
+run IDs, attempt numbers, readiness steps, uploaded IDs and verified existing IDs are
+recorded alongside package hashes. The required PR regression check exercises failure
+paths, pagination, retry/version stability and duplicate/partial-release handling.
 
 Tokens for `https://app.vssps.visualstudio.com/.default` are acquired immediately before
 upload and again before clean private-feed restores. They are masked, held in process
@@ -64,9 +104,11 @@ are disabled. The job verifies the actual Azure DevOps publisher identity, resto
 consumers from fresh caches, and checks anonymous download denial for all three packages.
 
 Private `.nupkg` files stay in Azure Artifacts, not public GitHub Actions artifacts.
-Only release notes, source commit, package SHA-256/dependency manifests, locks, and
-sanitized acceptance JSON are retained as Actions evidence. Package publication does
-not invoke Backend deployment workflows or update Junes references. Merging a source
+Only release notes, source commit, deployment gate evidence, package SHA-256/dependency
+manifests, locks, and sanitized acceptance JSON are retained as Actions evidence. Package publication does
+not invoke Backend deployment workflows or update any consumer references/lock files.
+Automatic packages are immediately available through the private base feed (Local view);
+reader acceptance and promotion to Prerelease/Release remain separate. Merging a source
 change still follows the repository's existing application CI/deployment rules.
 
 ## Reader and negative-access release gates

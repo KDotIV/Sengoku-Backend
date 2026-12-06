@@ -1,49 +1,72 @@
 name: Publish private libraries
 on:
+  workflow_run:
+    workflows: [API QA-Deploy, Dispatcher QA-Deploy]
+    branches: [master]
+    types: [completed]
   workflow_dispatch:
     inputs:
       version:
-        description: Coordinated immutable NuGet version
+        description: New immutable version for a deliberate release (automatic builds derive their own)
         required: true
-        default: 1.0.0-rc.1
         type: string
       publish:
-        description: Publish from reviewed master (false only validates)
+        description: Publish only after both deployments and readiness checks pass
         required: true
         default: false
         type: boolean
       release_notes:
         description: Release notes retained with checksums and source commit
         required: true
-        default: Initial coordinated .NET 10 library prerelease
+        default: Coordinated library release
         type: string
 permissions:
   contents: read
+  actions: read
+# The two completion events serialize per commit; unrelated commits do not cancel each other.
 concurrency:
-  group: private-library-release
+  group: private-library-commit-${{ github.event.workflow_run.head_sha || github.sha }}
   cancel-in-progress: false
 env:
-  PACKAGE_VERSION: ${{ inputs.version }}
   AZURE_CORE_OUTPUT: none
 jobs:
+  gate:
+    if: github.repository == 'KDotIV/Sengoku-Backend'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      ready: ${{ steps.resolve.outputs.ready }}
+      publish: ${{ steps.resolve.outputs.publish }}
+      source: ${{ steps.resolve.outputs.source }}
+      version: ${{ steps.resolve.outputs.version }}
+    steps:
+      # Gate code is taken from the trusted workflow revision, before selecting source.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Require both deployments and readiness for the same commit
+        id: resolve
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_VERSION: ${{ inputs.version }}
+          PUBLISH_REQUESTED: ${{ inputs.publish }}
+        run: ./scripts/Resolve-LibraryRelease.ps1 -RequestedVersion $env:REQUESTED_VERSION -Publish:($env:PUBLISH_REQUESTED -eq 'true')
   validate:
+    needs: gate
+    if: needs.gate.outputs.ready == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      PACKAGE_VERSION: ${{ needs.gate.outputs.version }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          ref: ${{ needs.gate.outputs.source }}
           persist-credentials: false
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
           global-json-file: global.json
-      - name: Validate release context
-        shell: pwsh
-        env:
-          PUBLISH_REQUESTED: ${{ inputs.publish }}
-        run: |
-          if ($env:PUBLISH_REQUESTED -eq 'true' -and ($env:GITHUB_REPOSITORY -ne 'KDotIV/Sengoku-Backend' -or $env:GITHUB_REF -ne 'refs/heads/master')) {
-            throw 'Publishing requires the reviewed master branch; feature branches can validate only.'
-          }
       - name: Build and run all regression harnesses
         shell: pwsh
         run: |
@@ -54,16 +77,25 @@ jobs:
         shell: pwsh
         run: ./scripts/Build-LibraryPackages.ps1 -Version $env:PACKAGE_VERSION -OutputDirectory artifacts/nuget
   publish:
-    needs: validate
-    if: inputs.publish && github.repository == 'KDotIV/Sengoku-Backend' && github.ref == 'refs/heads/master'
+    needs: [gate, validate]
+    if: needs.gate.outputs.publish == 'true' && github.repository == 'KDotIV/Sengoku-Backend' && github.ref == 'refs/heads/master'
+    # Manual and automatic attempts for the same version must not race across commits.
+    concurrency:
+      group: private-library-version-${{ needs.gate.outputs.version }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
+      actions: read
       id-token: write
+    env:
+      PACKAGE_VERSION: ${{ needs.gate.outputs.version }}
+      RELEASE_SOURCE: ${{ needs.gate.outputs.source }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          ref: ${{ needs.gate.outputs.source }}
           persist-credentials: false
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
@@ -71,6 +103,11 @@ jobs:
       - name: Build verified release packages on the publishing runner
         shell: pwsh
         run: ./scripts/Build-LibraryPackages.ps1 -Version $env:PACKAGE_VERSION -OutputDirectory artifacts/nuget
+      - name: Recheck current deployment attempts before publisher login
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/Resolve-LibraryRelease.ps1 -RequestedVersion $env:PACKAGE_VERSION -Publish -RequireReady
       - name: Install pinned Azure Artifacts Credential Provider
         shell: pwsh
         run: |
@@ -85,15 +122,18 @@ jobs:
           allow-no-subscriptions: true
       - name: Publish with short-lived publisher credentials and verify downloads
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: ./scripts/Publish-LibraryPackages.ps1 -Version $env:PACKAGE_VERSION -PackageDirectory artifacts/nuget
       - name: Record release notes
         shell: pwsh
         env:
           RELEASE_NOTES: ${{ inputs.release_notes }}
         run: |
-          $env:RELEASE_NOTES | Set-Content -LiteralPath artifacts/nuget/evidence/release-notes.md
-          @("### Private library release $env:PACKAGE_VERSION", "Source: $env:GITHUB_SHA", 'Publisher restore passed. Reader/negative acceptance and view promotion remain separate gates.') | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
-      # The repository is public: never attach private nupkg files or credential caches.
+          $notes = if ($env:RELEASE_NOTES) { $env:RELEASE_NOTES } else { "Automatic library build from deployed commit $env:RELEASE_SOURCE." }
+          $notes | Set-Content -LiteralPath artifacts/nuget/evidence/release-notes.md
+          @("### Private library release $env:PACKAGE_VERSION", "Source: $env:RELEASE_SOURCE", 'Both deployments/readiness passed. Publisher restore passed. Consumer dependency updates and release-view promotion remain separate.') | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+      # This repository is public: never attach private nupkg files or credential caches.
       - name: Retain non-secret release evidence only
         if: success()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -103,6 +143,7 @@ jobs:
           path: |
             artifacts/nuget/evidence/package-manifest.json
             artifacts/nuget/evidence/publish-verification.json
+            artifacts/nuget/evidence/deployment-verification.json
             artifacts/nuget/evidence/Provider.packages.lock.json
             artifacts/nuget/evidence/Dispatcher.packages.lock.json
             artifacts/nuget/evidence/private-feed/consumer-verification.json
