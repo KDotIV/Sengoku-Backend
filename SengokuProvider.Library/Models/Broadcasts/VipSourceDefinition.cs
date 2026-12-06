@@ -1,11 +1,24 @@
 using System.Globalization;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
 namespace SengokuProvider.Library.Models.Broadcasts;
 
-public sealed record VipWeeklyWindow(int DayOfWeek, string StartsAt, int DurationMinutes, int? GameId);
-public sealed record VipSourceDefinition(string Key, string Name, string Kind, string ExternalId, string TimeZone,
-    bool Enabled, VipWeeklyWindow[] Windows, int Version);
+// PUT replaces a complete document. Missing false/zero-valued members must not silently alter it.
+public sealed record VipWeeklyWindow(
+    [property: JsonRequired] int DayOfWeek,
+    [property: JsonRequired] string StartsAt,
+    [property: JsonRequired] int DurationMinutes,
+    int? GameId);
+public sealed record VipSourceDefinition(
+    [property: JsonRequired] string Key,
+    [property: JsonRequired] string Name,
+    [property: JsonRequired] string Kind,
+    [property: JsonRequired] string ExternalId,
+    [property: JsonRequired] string TimeZone,
+    [property: JsonRequired] bool Enabled,
+    [property: JsonRequired] VipWeeklyWindow[] Windows,
+    [property: JsonRequired] int Version);
 
 public static partial class VipSourceValidation
 {

@@ -26,6 +26,8 @@ jobs:
       - name: Run regression and HTTP security checks without private fixtures
         shell: pwsh
         run: ./tests/Run-RegressionTests.ps1 -Configuration Release
+      - name: Verify Postman request safeguards
+        run: node tests/Test-PostmanCollection.cjs
       - name: Verify library package contents and clean consumers
         shell: pwsh
         run: ./scripts/Build-LibraryPackages.ps1 -Version 0.0.0-ci.${{ github.run_id }} -OutputDirectory artifacts/nuget-ci
