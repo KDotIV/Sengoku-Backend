@@ -7,6 +7,7 @@ public interface IEventIntakeService
     Task<int> InsertNewTournamentData(int totalSuccess, List<TournamentData> currentBatch);
     Task<int> InsertNewAddressData(List<AddressData> data);
     Task<int> InsertNewEventsData(List<EventData> data);
+    Task<EventCatalogIntakeResult> InsertEventCatalogData(IReadOnlyList<EventCatalogEntry> data, CancellationToken cancellationToken = default);
     Task<int> InsertNewRegionData(RegionData newData);
     Task<bool> UpdateEventData(UpdateEventCommand command);
 }

@@ -1,3 +1,5 @@
+using Sengoku.Observability;
+
 namespace SengokuDispatcher.Library.DiscordServices
 {
     public sealed class DiscordStartupService : IHostedService
@@ -19,7 +21,7 @@ namespace SengokuDispatcher.Library.DiscordServices
             }
             catch (Exception ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 _log.LogError(ex, "Error during Discord socket initialization.");
                 throw;
             }

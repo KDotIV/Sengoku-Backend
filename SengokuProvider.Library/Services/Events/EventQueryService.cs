@@ -3,6 +3,7 @@ using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using Npgsql;
 using NpgsqlTypes;
+using Sengoku.Observability;
 using SengokuProvider.Library.Models.Common;
 using SengokuProvider.Library.Models.Events;
 using SengokuProvider.Library.Models.Regions;
@@ -59,12 +60,12 @@ namespace SengokuProvider.Library.Services.Events
             }
             catch (NpgsqlException ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 throw new ApplicationException("Database error occurred: ", ex);
             }
             catch (Exception ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 throw new ApplicationException("Unexpected Error Occurred: ", ex);
             }
         }
@@ -100,12 +101,12 @@ namespace SengokuProvider.Library.Services.Events
             }
             catch (NpgsqlException ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 throw new ApplicationException("Database error occurred: ", ex);
             }
             catch (Exception ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 throw new ApplicationException("Unexpected Error Occurred: ", ex);
             }
         }
@@ -175,12 +176,12 @@ namespace SengokuProvider.Library.Services.Events
             }
             catch (NpgsqlException ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 throw new ApplicationException($"Database error occurred: {ex.Message}", ex);
             }
             catch (Exception ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 Console.WriteLine($"Error While Processing: {ex.Message} - {ex.StackTrace}");
             }
             return null;
@@ -223,12 +224,12 @@ namespace SengokuProvider.Library.Services.Events
             }
             catch (NpgsqlException ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 throw new ApplicationException("Database error occurred: ", ex);
             }
             catch (Exception ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 throw new ApplicationException("Unexpected Error Occurred: ", ex);
             }
         }
@@ -247,9 +248,13 @@ namespace SengokuProvider.Library.Services.Events
                         {
                             while (await reader.ReadAsync())
                             {
-                                addressData.Address = reader.GetString(reader.GetOrdinal("address"));
-                                addressData.Longitude = reader.GetDouble(reader.GetOrdinal("longitude"));
-                                addressData.Latitude = reader.GetDouble(reader.GetOrdinal("latitude"));
+                                addressData.Id = reader.GetInt32(reader.GetOrdinal("id"));
+                                addressData.Address = reader.IsDBNull(reader.GetOrdinal("address"))
+                                    ? null : reader.GetString(reader.GetOrdinal("address"));
+                                addressData.Longitude = reader.IsDBNull(reader.GetOrdinal("longitude"))
+                                    ? null : reader.GetDouble(reader.GetOrdinal("longitude"));
+                                addressData.Latitude = reader.IsDBNull(reader.GetOrdinal("latitude"))
+                                    ? null : reader.GetDouble(reader.GetOrdinal("latitude"));
                             }
                         }
                     }
@@ -258,12 +263,12 @@ namespace SengokuProvider.Library.Services.Events
             }
             catch (NpgsqlException ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 throw new ApplicationException("Database error occurred: ", ex);
             }
             catch (Exception ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 throw new ApplicationException("Unexpected Error Occurred: ", ex);
             }
         }
@@ -298,12 +303,12 @@ namespace SengokuProvider.Library.Services.Events
             }
             catch (NpgsqlException ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 throw new ApplicationException($"Database error occurred: {ex.InnerException}", ex);
             }
             catch (Exception ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 throw new ApplicationException($"Unexpected Error Occurred: {ex.StackTrace}", ex);
             }
         }
@@ -341,12 +346,12 @@ namespace SengokuProvider.Library.Services.Events
             }
             catch (NpgsqlException ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 throw new ApplicationException($"Database error occurred: {ex.InnerException}", ex);
             }
             catch (Exception ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 throw new ApplicationException($"Unexpected Error Occurred: {ex.StackTrace}", ex);
             }
         }
@@ -445,12 +450,12 @@ namespace SengokuProvider.Library.Services.Events
             }
             catch (NpgsqlException ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 throw new ApplicationException($"Database error occurred: {ex.InnerException}", ex);
             }
             catch (Exception ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 throw new ApplicationException($"Unexpected Error Occurred: {ex.StackTrace}", ex);
             }
         }
@@ -492,7 +497,7 @@ namespace SengokuProvider.Library.Services.Events
                 }
                 catch (GraphQLHttpRequestException ex) when (ex.StatusCode == HttpStatusCode.TooManyRequests)
                 {
-                    Sengoku.Observability.OperationLog.Event("Dependency.Retry", ("Retryable", true));
+                    OperationLog.Event("Dependency.Retry", ("Retryable", true));
                     var errorContent = ex.Content;
                     Console.WriteLine($"Rate limit exceeded: {errorContent}");
                     retryCount++;
@@ -506,7 +511,7 @@ namespace SengokuProvider.Library.Services.Events
                 }
                 catch (Exception ex)
                 {
-                    Sengoku.Observability.OperationLog.Failure(ex);
+                    OperationLog.Failure(ex);
                     Console.WriteLine(ex.Message + ": " + ex.StackTrace);
                     throw;
                 }
@@ -559,7 +564,7 @@ namespace SengokuProvider.Library.Services.Events
                 }
                 catch (GraphQLHttpRequestException ex) when (ex.StatusCode == HttpStatusCode.TooManyRequests)
                 {
-                    Sengoku.Observability.OperationLog.Event("Dependency.Retry", ("Retryable", true));
+                    OperationLog.Event("Dependency.Retry", ("Retryable", true));
                     var errorContent = ex.Content;
                     Console.WriteLine($"Rate limit exceeded: {errorContent}");
                     retryCount++;
@@ -573,7 +578,7 @@ namespace SengokuProvider.Library.Services.Events
                 }
                 catch (Exception ex)
                 {
-                    Sengoku.Observability.OperationLog.Failure(ex);
+                    OperationLog.Failure(ex);
                     Console.WriteLine(ex.Message + ": " + ex.StackTrace);
                     throw;
                 }
@@ -627,14 +632,14 @@ namespace SengokuProvider.Library.Services.Events
             }
             catch (NpgsqlException ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 Console.WriteLine($"NpgsqlException: {ex.Message}");
                 Console.WriteLine($"StackTrace: {ex.StackTrace}");
                 throw;
             }
             catch (Exception ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 Console.WriteLine($"Exception: {ex.Message}");
                 Console.WriteLine($"StackTrace: {ex.StackTrace}");
                 throw;
@@ -679,14 +684,14 @@ namespace SengokuProvider.Library.Services.Events
             }
             catch (NpgsqlException ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 Console.WriteLine($"NpgsqlException: {ex.Message}");
                 Console.WriteLine($"StackTrace: {ex.StackTrace}");
                 throw;
             }
             catch (Exception ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 Console.WriteLine($"Exception: {ex.Message}");
                 Console.WriteLine($"StackTrace: {ex.StackTrace}");
                 throw;
@@ -732,12 +737,12 @@ namespace SengokuProvider.Library.Services.Events
             }
             catch (NpgsqlException ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 throw new ApplicationException($"Database error occurred: {ex.InnerException}", ex);
             }
             catch (Exception ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 throw new ApplicationException($"Unexpected Error Occurred: {ex.StackTrace}", ex);
             }
         }
@@ -779,12 +784,12 @@ namespace SengokuProvider.Library.Services.Events
             }
             catch (NpgsqlException ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 throw new ApplicationException($"Database error occurred: {ex.InnerException}", ex);
             }
             catch (Exception ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 throw new ApplicationException($"Unexpected Error Occurred: {ex.StackTrace}", ex);
             }
         }

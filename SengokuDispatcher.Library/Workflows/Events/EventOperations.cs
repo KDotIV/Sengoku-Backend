@@ -14,10 +14,10 @@ using SengokuProvider.Library.Services.Common;
 using SengokuProvider.Library.Services.Common.Interfaces;
 using SengokuProvider.Library.Services.Events;
 using SengokuDispatcher.Library.Models.Messaging;
-using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
+using Sengoku.Observability;
 
 namespace SengokuDispatcher.Library.Workflows.Events
 {
@@ -32,7 +32,6 @@ namespace SengokuDispatcher.Library.Workflows.Events
         private readonly IEventIntakeService _intakeService;
 
         private readonly string _connectionString;
-        private ConcurrentDictionary<string, int> _addressCache;
         public EventOperations(string connectionString, IConfiguration configuration, GraphQLHttpClient client, IEventQueryService eventQueryService,
             IAzureBusApiService busApiService, IntakeValidator validator, RequestThrottler throttler, IEventIntakeService intakeService)
         {
@@ -44,7 +43,6 @@ namespace SengokuDispatcher.Library.Workflows.Events
             _requestThrottler = throttler;
             _azureBusApiService = busApiService;
             _intakeService = intakeService;
-            _addressCache = new ConcurrentDictionary<string, int>();
 
             _client.HttpClient.DefaultRequestHeaders.Clear();
             _client.HttpClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", _config["GraphQLSettings:EventBearer"]);
@@ -54,8 +52,7 @@ namespace SengokuDispatcher.Library.Workflows.Events
         {
             try
             {
-                EventGraphQLResult? newEventData = await QueryStartggTournamentsByState(intakeCommand);
-                if (newEventData == null) { return new List<int> { 0, 0, 0 }; }
+                EventGraphQLResult newEventData = await QueryStartggTournamentsByState(intakeCommand);
 
                 var intakeResult = new List<int>();
                 var eventsResult = await ProcessEventData(newEventData);
@@ -68,10 +65,12 @@ namespace SengokuDispatcher.Library.Workflows.Events
 
                 return intakeResult;
             }
+            catch (ArgumentException) { throw; }
+            catch (OperationCanceledException) { throw; }
             catch (Exception ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
-                throw new ApplicationException($"Unexpected Error Occurred: {ex.StackTrace}", ex);
+                OperationLog.Failure(ex);
+                throw;
             }
         }
         public async Task<int> IntakeTournamentIdData(LinkTournamentByEventIdCommand command)
@@ -109,12 +108,14 @@ namespace SengokuDispatcher.Library.Workflows.Events
             }
             catch (NpgsqlException ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 throw new ApplicationException($"Database error occurred: {ex.StackTrace}", ex);
             }
+            catch (ArgumentException) { throw; }
+            catch (OperationCanceledException) { throw; }
             catch (Exception ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 Console.WriteLine($"Error While Processing: {ex.Message} - {ex.StackTrace}");
                 return 0;
             }
@@ -128,9 +129,11 @@ namespace SengokuDispatcher.Library.Workflows.Events
 
                 return await ProcessTournamentData(newEventData);
             }
+            catch (ArgumentException) { throw; }
+            catch (OperationCanceledException) { throw; }
             catch (Exception ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 throw new ApplicationException($"Unexpected Error Occurred: {ex.StackTrace}", ex);
             }
         }
@@ -164,7 +167,7 @@ namespace SengokuDispatcher.Library.Workflows.Events
             }
             catch (Exception ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 throw new ApplicationException($"Unexpected Error Occurred: {ex.StackTrace}", ex);
             }
         }
@@ -201,13 +204,13 @@ namespace SengokuDispatcher.Library.Workflows.Events
             }
             catch (Exception ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 throw new ApplicationException($"Unexpected Error Occurred: {ex.StackTrace}", ex);
             }
         }
         private async Task<bool> SendTournamentPlayerIntakeMessage(int tournamentLink)
         {
-            return await Sengoku.Observability.OperationLog.RunAsync<bool>("EventOperations.SendTournamentPlayerIntakeMessage", async () =>
+            return await OperationLog.RunAsync<bool>("EventOperations.SendTournamentPlayerIntakeMessage", async () =>
             {
                 if (string.IsNullOrEmpty(_config["ServiceBusSettings:PlayerReceivedQueue"]) || _config == null)
                 {
@@ -237,14 +240,14 @@ namespace SengokuDispatcher.Library.Workflows.Events
                 }
                 catch (Exception ex)
                 {
-                    Sengoku.Observability.OperationLog.Failure(ex);
+                    OperationLog.Failure(ex);
                     throw new ApplicationException($"Unexpected Error Occurred: {ex.StackTrace}", ex);
                 }
             });
         }
         private async Task<int> ProcessTournamentData(EventGraphQLResult newEventData)
         {
-            return await Sengoku.Observability.OperationLog.RunAsync<int>("EventOperations.ProcessTournamentData", async () =>
+            return await OperationLog.RunAsync<int>("EventOperations.ProcessTournamentData", async () =>
             {
                 var totalSuccess = 0;
                 try
@@ -262,12 +265,14 @@ namespace SengokuDispatcher.Library.Workflows.Events
                 }
                 catch (NpgsqlException ex)
                 {
-                    Sengoku.Observability.OperationLog.Failure(ex);
+                    OperationLog.Failure(ex);
                     throw new ApplicationException($"Database error occurred: {ex.StackTrace}", ex);
                 }
+                catch (ArgumentException) { throw; }
+                catch (OperationCanceledException) { throw; }
                 catch (Exception ex)
                 {
-                    Sengoku.Observability.OperationLog.Failure(ex);
+                    OperationLog.Failure(ex);
                     Console.WriteLine($"Error While Processing: {ex.Message} - {ex.StackTrace}");
                 }
                 return totalSuccess;
@@ -275,18 +280,23 @@ namespace SengokuDispatcher.Library.Workflows.Events
         }
         private List<TournamentData>? BuildTournamentData(EventGraphQLResult newEventData)
         {
-            return Sengoku.Observability.OperationLog.Run<List<TournamentData>?>("EventOperations.BuildTournamentData", () =>
+            return OperationLog.Run<List<TournamentData>?>("EventOperations.BuildTournamentData", () =>
             {
-                if (newEventData == null) { return null; }
+                ArgumentNullException.ThrowIfNull(newEventData);
+                if (newEventData.Events?.Nodes is null)
+                    throw new ArgumentException("Tournament capture is missing its parent records.", nameof(newEventData));
                 var tournamentBatch = new List<TournamentData>();
+                var childIds = new HashSet<int>();
 
                 foreach (var currentEvent in newEventData.Events.Nodes)
                 {
-                    if (currentEvent.Tournaments == null) continue;
+                    if (currentEvent?.Tournaments is null)
+                        throw new InvalidOperationException("Start.gg returned incomplete child tournament data.");
                     if (currentEvent.Tournaments.Count == 0) continue;
 
                     foreach (var tournament in currentEvent.Tournaments)
                     {
+                        if (tournament is null) throw new InvalidOperationException("Start.gg returned a missing child tournament.");
                         TournamentData newTournamentData = new TournamentData
                         {
                             Id = tournament.Id,
@@ -297,19 +307,23 @@ namespace SengokuDispatcher.Library.Workflows.Events
                             StartTimeUtc = tournament?.StartAt is > 0 ? DateTimeOffset.FromUnixTimeSeconds(tournament.StartAt.Value).UtcDateTime : null,
                             LastUpdated = DateTime.UtcNow
                         };
+                        newTournamentData.ValidateForIntake();
+                        if (!childIds.Add(newTournamentData.Id))
+                            throw new ArgumentException("Tournament capture contains duplicate child identities.", nameof(newEventData));
                         tournamentBatch.Add(newTournamentData);
                     }
                 }
-                Sengoku.Observability.OperationLog.Data(("ItemCount", tournamentBatch.Count));
+                OperationLog.Data(("ItemCount", tournamentBatch.Count));
                 return tournamentBatch;
             });
         }
         private List<TournamentData> BuildTournamentData(List<TournamentLinkGraphQLResult?> newEventData)
         {
-            return Sengoku.Observability.OperationLog.Run<List<TournamentData>>("EventOperations.BuildTournamentData", () =>
+            return OperationLog.Run<List<TournamentData>>("EventOperations.BuildTournamentData", () =>
             {
                 if (newEventData == null || newEventData.Count == 0) { throw new ArgumentNullException("Event Data cannot be Null"); }
                 var tournamentBatch = new List<TournamentData>();
+                var childIds = new HashSet<int>();
 
                 foreach (var currentLink in newEventData)
                 {
@@ -324,142 +338,80 @@ namespace SengokuDispatcher.Library.Workflows.Events
                         StartTimeUtc = currentLink.TournamentLink?.StartAt is > 0 ? DateTimeOffset.FromUnixTimeSeconds(currentLink.TournamentLink.StartAt.Value).UtcDateTime : null,
                         LastUpdated = DateTime.UtcNow
                     };
+                    newTournamentData.ValidateForIntake();
+                    if (!childIds.Add(newTournamentData.Id))
+                        throw new ArgumentException("Tournament capture contains duplicate child identities.", nameof(newEventData));
                     tournamentBatch.Add(newTournamentData);
                 }
-                Sengoku.Observability.OperationLog.Data(("ItemCount", tournamentBatch.Count));
+                OperationLog.Data(("ItemCount", tournamentBatch.Count));
                 return tournamentBatch;
             });
         }
         private async Task<Tuple<int, int>> ProcessEventData(EventGraphQLResult queryData)
         {
-            return await Sengoku.Observability.OperationLog.RunAsync<Tuple<int, int>>("EventOperations.ProcessEventData", async () =>
+            return await OperationLog.RunAsync<Tuple<int, int>>("EventOperations.ProcessEventData", async () =>
             {
-                var addressMap = new Dictionary<string, int>(); // Map to store address and its ID
-                var addresses = new List<AddressData>();
-                var events = new List<EventData>();
-
-                for (int i = 0; i < queryData.Events.Nodes.Count; i++)
-                {
-                    var newAddress = await HandleNewAddress(addressMap, queryData.Events.Nodes[i]);
-                    addresses.Add(newAddress);
-                    queryData.Events.Nodes[i].VenueAddress = newAddress.Address;
-                }
-
-                // Insert all new addresses and cache the generated IDs
-                int addressSuccesses = await _intakeService.InsertNewAddressData(addresses);
-
-                // Update cache with new IDs
-                foreach (var address in addresses)
-                {
-                    _addressCache[address.Address ?? string.Empty] = address.Id;
-                    addressMap[address.Address ?? string.Empty] = address.Id;
-                }
-
-                // Process events after all addresses are handled
+                if (queryData.Events?.Nodes is null)
+                    throw new ArgumentException("Tournament capture is missing its parent records.");
+                _ = BuildTournamentData(queryData); // Validate child identities before parent/address persistence.
+                var captures = new List<EventCatalogEntry>(queryData.Events.Nodes.Count);
                 foreach (var node in queryData.Events.Nodes)
                 {
-                    if (!await CheckDuplicateEvents(node.Id))
+                    if (node is null || node.StartAt <= 0)
+                        throw new ArgumentException("Tournament capture is missing a valid parent start time.");
+                    var requiresAddress = !(node.IsOnline is true && node.HasOfflineEvents is false);
+                    var address = string.IsNullOrWhiteSpace(node.VenueAddress) ? null : new AddressData
                     {
-                        string regionId = await GetRegionId(node.City);
-                        int addressId = addressMap.TryGetValue(node.VenueAddress ?? string.Empty, out var id) ? id : 0; // Use the confirmed address ID from the map or give default if online event
-
-                        var newEventData = new EventData
-                        {
-                            LinkID = node.Id,
-                            EventName = node.Name,
-                            City = node.City,
-                            AddrState = node.AddrState,
-                            CountryCode = node.CountryCode,
-                            EventDescription = "Sample description",
-                            Region = regionId,
-                            AddressID = addressId,
-                            StartTime = DateTimeOffset.FromUnixTimeSeconds(node.StartAt).DateTime,
-                            EndTime = DateTimeOffset.FromUnixTimeSeconds(node.EndAt).DateTime,
-                            ClosingRegistration = node.RegistrationClosesAt > 0 ? DateTimeOffset.FromUnixTimeSeconds(node.RegistrationClosesAt).DateTime : null,
-                            IsRegistrationOpen = node.IsRegistrationOpen,
-                            IsOnline = node.IsOnline,
-                            LastUpdate = DateTime.UtcNow,
-                            UrlSlug = node.Slug
-                        };
-                        events.Add(newEventData);
-                    }
-                    else
+                        Address = node.VenueAddress.Trim(), Latitude = node.Lat, Longitude = node.Lng
+                    };
+                    var data = new EventData
                     {
-                        var updatedEventData = new EventData
-                        {
-                            LinkID = node.Id,
-                            EventName = node.Name,
-                            City = node.City,
-                            AddrState = node.AddrState,
-                            CountryCode = node.CountryCode,
-                            EventDescription = "Sample description",
-                            StartTime = DateTimeOffset.FromUnixTimeSeconds(node.StartAt).DateTime,
-                            EndTime = DateTimeOffset.FromUnixTimeSeconds(node.EndAt).DateTime,
-                            ClosingRegistration = node.RegistrationClosesAt > 0 ? DateTimeOffset.FromUnixTimeSeconds(node.RegistrationClosesAt).DateTime : null,
-                            IsRegistrationOpen = node.IsRegistrationOpen,
-                            IsOnline = node.IsOnline,
-                            LastUpdate = DateTime.UtcNow,
-                            UrlSlug = node.Slug
-                        };
-                        events.Add(updatedEventData);
-                    }
+                        LinkID = node.Id, EventName = node.Name, UrlSlug = node.Slug,
+                        City = node.City, AddrState = node.AddrState, CountryCode = node.CountryCode,
+                        StartTime = DateTimeOffset.FromUnixTimeSeconds(node.StartAt).UtcDateTime,
+                        EndTime = node.EndAt > 0 ? DateTimeOffset.FromUnixTimeSeconds(node.EndAt).UtcDateTime : null,
+                        ClosingRegistration = node.RegistrationClosesAt > 0
+                            ? DateTimeOffset.FromUnixTimeSeconds(node.RegistrationClosesAt).UtcDateTime : null,
+                        IsRegistrationOpen = node.IsRegistrationOpen, IsOnline = node.IsOnline,
+                        HasOfflineEvents = node.HasOfflineEvents, LastUpdate = DateTime.UtcNow
+                    };
+                    var capture = new EventCatalogEntry(data, address, requiresAddress);
+                    capture.Validate();
+                    captures.Add(capture);
                 }
+                if (captures.Select(x => x.Event.LinkID).Distinct().Count() != captures.Count)
+                    throw new ArgumentException("Tournament capture contains duplicate parent identities.");
 
-                // Insert events data
-                int eventSuccesses = await _intakeService.InsertNewEventsData(events);
-
-                return Tuple.Create(addressSuccesses, eventSuccesses);
+                // Validate the complete capture before any writes. Address resolution and parent
+                // persistence then share a database transaction, without a connection over HTTP.
+                foreach (var capture in captures)
+                    capture.Event.Region = await GetRegionId(capture.Event.City);
+                var addresses = 0;
+                var events = 0;
+                foreach (var batch in captures.Chunk(1000))
+                {
+                    var result = await _intakeService.InsertEventCatalogData(batch);
+                    addresses += result.Addresses;
+                    events += result.Events;
+                }
+                return Tuple.Create(addresses, events);
             });
         }
-        private async Task<AddressData> HandleNewAddress(Dictionary<string, int> addressMap, EventNode node)
+        private async Task<string?> GetRegionId(string? city)
         {
-            return await Sengoku.Observability.OperationLog.RunAsync<AddressData>("EventOperations.HandleNewAddress", async () =>
+            return await OperationLog.RunAsync<string?>("EventOperations.GetRegionId", async () =>
             {
-                var addressData = new AddressData();
-                if (string.IsNullOrEmpty(node.VenueAddress))
-                {
-                    addressData.Address = "online";
-                    addressData.Latitude = 0.0;
-                    addressData.Longitude = 0.0;
-
-                    addressMap["online"] = 0;
-                    return addressData;
-                }
-                if (!_addressCache.TryGetValue(node.VenueAddress, out int addressId))
-                {
-                    if (!addressMap.ContainsKey(node.VenueAddress))
-                    {
-                        addressId = await CheckDuplicateAddress(node.VenueAddress);
-                        if (addressId == 0)
-                        {
-                            addressData.Address = node.VenueAddress;
-                            addressData.Latitude = node.Lat;
-                            addressData.Longitude = node.Lng;
-                        }
-                        addressMap[node.VenueAddress] = addressId; // Cache or re-cache the id
-                    }
-                }
-                else
-                {
-                    addressMap[node.VenueAddress] = addressId;
-                }
-                return addressData;
-            });
-        }
-        private async Task<string> GetRegionId(string? city)
-        {
-            return await Sengoku.Observability.OperationLog.RunAsync<string>("EventOperations.GetRegionId", async () =>
-            {
-                var queryResult = await _queryService.QueryRegion(new GetRegionCommand { QueryParameter = new Tuple<string, string>("name", city ?? string.Empty) });
-                Sengoku.Observability.OperationLog.Data(("RegionId", queryResult?.Id), ("Outcome", queryResult == null ? "RegionNotFound" : "ExistingRegion"));
-                return queryResult?.Id ?? "00000";
+                if (string.IsNullOrWhiteSpace(city)) return null;
+                var queryResult = await _queryService.QueryRegion(new GetRegionCommand { QueryParameter = new Tuple<string, string>("name", city) });
+                OperationLog.Data(("RegionId", queryResult?.Id), ("Outcome", queryResult == null ? "RegionNotFound" : "ExistingRegion"));
+                return queryResult?.Id;
             });
         }
         public async Task<string> IntakeNewRegion(AddressData addressData)
         {
             if (string.IsNullOrEmpty(addressData.Address))
             {
-                Sengoku.Observability.OperationLog.Current?.Reject("RegionInputMissing");
+                OperationLog.Current?.Reject("RegionInputMissing");
                 return "00000";
             }
 
@@ -486,7 +438,7 @@ namespace SengokuDispatcher.Library.Workflows.Events
 
             var cityQuery = new GetRegionCommand { QueryParameter = new Tuple<string, string>("name", tempCity) };
             var result = await VerifyRegion(cityQuery);
-            Sengoku.Observability.OperationLog.Event("Region.Lookup", ("HasResult", result != null), ("RegionId", result?.Id));
+            OperationLog.Event("Region.Lookup", ("HasResult", result != null), ("RegionId", result?.Id));
 
             if (result == null)
             {
@@ -505,13 +457,13 @@ namespace SengokuDispatcher.Library.Workflows.Events
 
                     if (insertResult > 0)
                     {
-                        Sengoku.Observability.OperationLog.Event("Region.Created", ("RegionId", tempZipCode), ("Created", true), ("RowsAffected", insertResult));
+                        OperationLog.Event("Region.Created", ("RegionId", tempZipCode), ("Created", true), ("RowsAffected", insertResult));
                         return tempZipCode;
                     }
                 }
                 catch (Exception ex)
                 {
-                    Sengoku.Observability.OperationLog.Failure(ex);
+                    OperationLog.Failure(ex);
                     Console.WriteLine($"Error While Inserting Region Data: {ex.Message} - {ex.StackTrace}");
                 }
             }
@@ -556,11 +508,11 @@ namespace SengokuDispatcher.Library.Workflows.Events
         #region Query Commands
         private async Task<EventGraphQLResult?> QueryStartggTournamentDataByEventLink(int eventLinkId)
         {
-            return await Sengoku.Observability.OperationLog.RunAsync<EventGraphQLResult?>("EventOperations.QueryStartggTournamentDataByEventLink", async () =>
+            return await OperationLog.RunAsync<EventGraphQLResult?>("EventOperations.QueryStartggTournamentDataByEventLink", async () =>
             {
                 var tempQuery = @"query TournamentQuery($tournamentId: ID) {
                                 tournaments(query: {filter: {id: $tournamentId}}) {
-                                    nodes { id, name, addrState,countryCode, lat, lng, registrationClosesAt, isRegistrationOpen, city, isOnline, venueAddress, startAt, endAt, slug,
+                                    nodes { id, name, addrState,countryCode, lat, lng, registrationClosesAt, isRegistrationOpen, city, isOnline, hasOfflineEvents, venueAddress, startAt, endAt, slug,
                                         events { id, slug, startAt, numEntrants, videogame { id }}}}}";
 
                 var request = new GraphQLHttpRequest
@@ -584,6 +536,7 @@ namespace SengokuDispatcher.Library.Workflows.Events
                     try
                     {
                         var response = await _client.SendQueryAsync<JObject>(request);
+                        if (response.Errors is { Length: > 0 }) throw new InvalidOperationException("Start.gg returned an incomplete tournament response.");
                         if (response.Data == null) throw new Exception($"Failed to retrieve tournament data.");
 
                         var tempJson = JsonConvert.SerializeObject(response.Data, Formatting.Indented);
@@ -594,7 +547,7 @@ namespace SengokuDispatcher.Library.Workflows.Events
                     }
                     catch (GraphQLHttpRequestException ex) when (ex.StatusCode == HttpStatusCode.TooManyRequests)
                     {
-                        Sengoku.Observability.OperationLog.Event("Dependency.Retry", ("Retryable", true));
+                        OperationLog.Event("Dependency.Retry", ("Retryable", true));
                         var errorContent = ex.Content;
                         Console.WriteLine($"Rate limit exceeded: {errorContent}");
                         retryCount++;
@@ -608,18 +561,18 @@ namespace SengokuDispatcher.Library.Workflows.Events
                     }
                     catch (Exception ex)
                     {
-                        Sengoku.Observability.OperationLog.Failure(ex);
+                        OperationLog.Failure(ex);
                         Console.WriteLine(ex.Message + ": " + ex.StackTrace);
                         throw;
                     }
                 }
-                Sengoku.Observability.OperationLog.Current?.Reject("DependencyRetriesExhausted");
+                OperationLog.Current?.Reject("DependencyRetriesExhausted");
                 return null;
             });
         }
         private async Task<EventGraphQLResult?> QueryStartggEventsByGameId(IntakeEventsByGameIdCommand intakeCommand)
         {
-            return await Sengoku.Observability.OperationLog.RunAsync<EventGraphQLResult?>("EventOperations.QueryStartggEventsByGameId", async () =>
+            return await OperationLog.RunAsync<EventGraphQLResult?>("EventOperations.QueryStartggEventsByGameId", async () =>
             {
                 var tempQuery = @"query TournamentQuery($perPage: Int, $videogameIds: [ID], $state: String!, $yearStart: Timestamp, $yearEnd: Timestamp) {
                           tournaments(query: {
@@ -627,7 +580,7 @@ namespace SengokuDispatcher.Library.Workflows.Events
                             filter: {
                               videogameIds: $videogameIds, addrState: $state, afterDate: $yearStart, beforeDate: $yearEnd
                             }}) {
-                            nodes { id name slug startAt endAt addrState countryCode city lat lng venueAddress registrationClosesAt isRegistrationOpen isOnline events { id, slug, startAt, numEntrants, videogame { id }}}}}";
+                            nodes { id name slug startAt endAt addrState countryCode city lat lng venueAddress registrationClosesAt isRegistrationOpen isOnline hasOfflineEvents events { id, slug, startAt, numEntrants, videogame { id }}}}}";
 
                 var request = new GraphQLHttpRequest
                 {
@@ -654,6 +607,7 @@ namespace SengokuDispatcher.Library.Workflows.Events
                     try
                     {
                         var response = await _client.SendQueryAsync<JObject>(request);
+                        if (response.Errors is { Length: > 0 }) throw new InvalidOperationException("Start.gg returned an incomplete tournament response.");
                         if (response.Data == null) throw new Exception($"Failed to retrieve tournament data.");
 
                         var tempJson = JsonConvert.SerializeObject(response.Data, Formatting.Indented);
@@ -664,7 +618,7 @@ namespace SengokuDispatcher.Library.Workflows.Events
                     }
                     catch (GraphQLHttpRequestException ex) when (ex.StatusCode == HttpStatusCode.TooManyRequests)
                     {
-                        Sengoku.Observability.OperationLog.Event("Dependency.Retry", ("Retryable", true));
+                        OperationLog.Event("Dependency.Retry", ("Retryable", true));
                         var errorContent = ex.Content;
                         Console.WriteLine($"Rate limit exceeded: {errorContent}");
                         retryCount++;
@@ -678,18 +632,18 @@ namespace SengokuDispatcher.Library.Workflows.Events
                     }
                     catch (Exception ex)
                     {
-                        Sengoku.Observability.OperationLog.Failure(ex);
+                        OperationLog.Failure(ex);
                         Console.WriteLine(ex.Message + ": " + ex.StackTrace);
                         throw;
                     }
                 }
-                Sengoku.Observability.OperationLog.Current?.Reject("DependencyRetriesExhausted");
+                OperationLog.Current?.Reject("DependencyRetriesExhausted");
                 return null;
             });
         }
-        private async Task<EventGraphQLResult?> QueryStartggTournamentsByState(IntakeEventsByLocationCommand command)
+        private async Task<EventGraphQLResult> QueryStartggTournamentsByState(IntakeEventsByLocationCommand command)
         {
-            return await Sengoku.Observability.OperationLog.RunAsync<EventGraphQLResult?>("EventOperations.QueryStartggTournamentsByState", async () =>
+            return await OperationLog.RunAsync<EventGraphQLResult>("EventOperations.QueryStartggTournamentsByState", async () =>
             {
                 var tempQuery = @"query TournamentQuery($perPage: Int, $pagenum:Int, $state: String!, $yearStart: Timestamp, $yearEnd: Timestamp)
         { tournaments(query: {
@@ -697,7 +651,7 @@ namespace SengokuDispatcher.Library.Workflows.Events
             filter: {
                 addrState: $state,afterDate: $yearStart,beforeDate: $yearEnd
                     }}) {
-                    nodes { id,name,addrState,countryCode,lat,lng,registrationClosesAt,isRegistrationOpen,city,isOnline,venueAddress,startAt,endAt, slug, events { id, slug, startAt, numEntrants, videogame { id }}}
+                    nodes { id,name,addrState,countryCode,lat,lng,registrationClosesAt,isRegistrationOpen,city,isOnline,hasOfflineEvents,venueAddress,startAt,endAt, slug, events { id, slug, startAt, numEntrants, videogame { id }}}
                     pageInfo { total totalPages page perPage }}}";
 
                 var allNodes = new List<EventNode>();
@@ -731,24 +685,22 @@ namespace SengokuDispatcher.Library.Workflows.Events
                         try
                         {
                             var response = await _client.SendQueryAsync<JObject>(request);
-                            if (response.Data == null) throw new Exception($"Failed to retrieve tournament data. {response.Errors}");
+                            if (response.Errors is { Length: > 0 }) throw new InvalidOperationException("Start.gg returned an incomplete tournament response.");
+                            if (response.Data == null) throw new InvalidOperationException("Start.gg returned no tournament data.");
 
                             var tempJson = JsonConvert.SerializeObject(response.Data, Formatting.Indented);
                             var eventData = JsonConvert.DeserializeObject<EventGraphQLResult>(tempJson);
 
-                            if (eventData?.Events?.Nodes != null)
-                            {
-                                allNodes.AddRange(eventData.Events.Nodes);
-                            }
-
-                            var pageInfo = eventData.Events.PageInfo;
+                            if (eventData?.Events?.Nodes is null || eventData.Events.PageInfo is not { } pageInfo)
+                                throw new InvalidOperationException("Start.gg returned incomplete tournament page metadata.");
+                            allNodes.AddRange(eventData.Events.Nodes);
                             totalPages = pageInfo.TotalPages;
                             Console.WriteLine($"On Location Events Page: {currentPage}");
                             success = true;
                         }
                         catch (GraphQLHttpRequestException ex) when (ex.StatusCode == HttpStatusCode.TooManyRequests)
                         {
-                            Sengoku.Observability.OperationLog.Event("Dependency.Retry", ("Retryable", true));
+                            OperationLog.Event("Dependency.Retry", ("Retryable", true));
                             var errorContent = ex.Content;
                             Console.WriteLine($"Rate limit exceeded: {errorContent}");
                             retryCount++;
@@ -756,18 +708,20 @@ namespace SengokuDispatcher.Library.Workflows.Events
                             {
                                 Console.WriteLine("Max retries reached. Pausing further requests.");
                                 await _requestThrottler.PauseRequests(_client);
+                                OperationLog.Current?.Reject("DependencyRetriesExhausted");
+                                throw;
                             }
                             Console.WriteLine($"Too many requests. Retrying in {delay}ms... Attempt {retryCount}/{maxRetries}");
                             await Task.Delay(delay);
                         }
                         catch (Exception ex)
                         {
-                            Sengoku.Observability.OperationLog.Failure(ex);
+                            OperationLog.Failure(ex);
                             Console.WriteLine(ex.Message + ": " + ex.StackTrace);
-                            return null;
+                            throw;
                         }
                     }
-                    if (!success) Sengoku.Observability.OperationLog.Current?.Reject("DependencyRetriesExhausted");
+                    if (!success) throw new InvalidOperationException("Start.gg returned an incomplete tournament capture.");
                 }
                 var eventResult = new EventGraphQLResult
                 {
@@ -778,11 +732,11 @@ namespace SengokuDispatcher.Library.Workflows.Events
         }
         private async Task<TournamentLinkGraphQLResult?> QueryStartggTournamentDataByLinkId(int tournamentLink)
         {
-            return await Sengoku.Observability.OperationLog.RunAsync<TournamentLinkGraphQLResult?>("EventOperations.QueryStartggTournamentDataByLinkId", async () =>
+            return await OperationLog.RunAsync<TournamentLinkGraphQLResult?>("EventOperations.QueryStartggTournamentDataByLinkId", async () =>
             {
                 var tempQuery = @"query getEventById($id: ID) {
                                         event(id: $id) { id slug startAt numEntrants videogame { id }
-                                            tournament { id, name, addrState,countryCode, lat, lng, registrationClosesAt, isRegistrationOpen, city, isOnline, venueAddress, startAt, endAt, slug }}}";
+                                            tournament { id, name, addrState,countryCode, lat, lng, registrationClosesAt, isRegistrationOpen, city, isOnline, hasOfflineEvents, venueAddress, startAt, endAt, slug }}}";
                 var request = new GraphQLHttpRequest
                 {
                     Query = tempQuery,
@@ -804,6 +758,7 @@ namespace SengokuDispatcher.Library.Workflows.Events
                     try
                     {
                         var response = await _client.SendQueryAsync<JObject>(request);
+                        if (response.Errors is { Length: > 0 }) throw new InvalidOperationException("Start.gg returned an incomplete tournament response.");
                         if (response.Data == null) throw new Exception($"Failed to retrieve tournament data.");
 
                         var tempJson = JsonConvert.SerializeObject(response.Data, Formatting.Indented);
@@ -814,7 +769,7 @@ namespace SengokuDispatcher.Library.Workflows.Events
                     }
                     catch (GraphQLHttpRequestException ex) when (ex.StatusCode == HttpStatusCode.TooManyRequests)
                     {
-                        Sengoku.Observability.OperationLog.Event("Dependency.Retry", ("Retryable", true));
+                        OperationLog.Event("Dependency.Retry", ("Retryable", true));
                         var errorContent = ex.Content;
                         Console.WriteLine($"Rate limit exceeded: {errorContent}");
                         retryCount++;
@@ -828,17 +783,16 @@ namespace SengokuDispatcher.Library.Workflows.Events
                     }
                     catch (Exception ex)
                     {
-                        Sengoku.Observability.OperationLog.Failure(ex);
+                        OperationLog.Failure(ex);
                         Console.WriteLine(ex.Message + ": " + ex.StackTrace);
                         throw;
                     }
                 }
-                Sengoku.Observability.OperationLog.Current?.Reject("DependencyRetriesExhausted");
+                OperationLog.Current?.Reject("DependencyRetriesExhausted");
                 return null;
             });
         }
         #endregion
-
         #region Update Commands
         #endregion
 
@@ -847,14 +801,14 @@ namespace SengokuDispatcher.Library.Workflows.Events
 
         private async Task<RegionData?> VerifyRegion(GetRegionCommand regionQuery)
         {
-            return await Sengoku.Observability.OperationLog.RunAsync<RegionData?>("EventOperations.VerifyRegion", async () =>
+            return await OperationLog.RunAsync<RegionData?>("EventOperations.VerifyRegion", async () =>
             {
                 return await _queryService.QueryRegion(regionQuery);
             });
         }
         private async Task<bool> VerifyTournamentLink(int tournamentLinkId)
         {
-            return await Sengoku.Observability.OperationLog.RunAsync<bool>("EventOperations.VerifyTournamentLink", async () =>
+            return await OperationLog.RunAsync<bool>("EventOperations.VerifyTournamentLink", async () =>
             {
                 try
                 {
@@ -871,76 +825,15 @@ namespace SengokuDispatcher.Library.Workflows.Events
                 }
                 catch (NpgsqlException ex)
                 {
-                    Sengoku.Observability.OperationLog.Failure(ex);
+                    OperationLog.Failure(ex);
                     throw new ApplicationException($"Database error occurred: {ex.StackTrace}", ex);
                 }
                 catch (Exception ex)
                 {
-                    Sengoku.Observability.OperationLog.Failure(ex);
+                    OperationLog.Failure(ex);
                     Console.WriteLine($"Error While Processing: {ex.Message} - {ex.StackTrace}");
                 }
                 return false;
-            });
-        }
-        private async Task<int> CheckDuplicateAddress(string address)
-        {
-            return await Sengoku.Observability.OperationLog.RunAsync<int>("EventOperations.CheckDuplicateAddress", async () =>
-            {
-                try
-                {
-                    if (_addressCache.TryGetValue(address, out int addressId) && addressId != 0) return addressId;
-                    using (var conn = new NpgsqlConnection(_connectionString))
-                    {
-                        await conn.OpenAsync();
-
-                        var newQuery = @"SELECT id FROM addresses WHERE address = @Input";
-                        addressId = await conn.QueryFirstOrDefaultAsync<int>(newQuery, new { Input = address });
-
-                        if (addressId != 0) _addressCache.TryAdd(address, addressId);
-
-                        return addressId;
-                    }
-                }
-                catch (NpgsqlException ex)
-                {
-                    Sengoku.Observability.OperationLog.Failure(ex);
-                    throw new ApplicationException($"Database error occurred: {ex.StackTrace}", ex);
-                }
-                catch (Exception ex)
-                {
-                    Sengoku.Observability.OperationLog.Failure(ex);
-                    Console.WriteLine($"Error While Processing: {ex.Message} - {ex.StackTrace}");
-                }
-                return 0;
-            });
-        }
-        private async Task<bool> CheckDuplicateEvents(int linkId)
-        {
-            return await Sengoku.Observability.OperationLog.RunAsync<bool>("EventOperations.CheckDuplicateEvents", async () =>
-            {
-                try
-                {
-                    using (var conn = new NpgsqlConnection(_connectionString))
-                    {
-                        conn.Open();
-
-                        var newQuery = @"SELECT id FROM events WHERE link_id = @Input";
-                        var result = await conn.QueryFirstOrDefaultAsync<int>(newQuery, new { Input = linkId });
-
-                        if (result != 0) return true;
-                    }
-                    return false;
-                }
-                catch (NpgsqlException ex)
-                {
-                    Sengoku.Observability.OperationLog.Failure(ex);
-                    throw new ApplicationException($"Database error occurred: {ex.StackTrace}", ex);
-                }
-                catch (Exception ex)
-                {
-                    Sengoku.Observability.OperationLog.Failure(ex);
-                    throw new ApplicationException($"Unexpected Error Occurred: {ex.StackTrace}", ex);
-                }
             });
         }
         #endregion

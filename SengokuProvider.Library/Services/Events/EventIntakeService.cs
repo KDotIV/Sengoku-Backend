@@ -4,17 +4,28 @@ using SengokuProvider.Library.Models.Events;
 using SengokuProvider.Library.Models.Common;
 using SengokuProvider.Library.Models.Regions;
 using System.Text;
-using System.Collections.Concurrent;
+using System.Text.Json;
+using System.Globalization;
+using Sengoku.Observability;
 
 namespace SengokuProvider.Library.Services.Events;
 
 public sealed class EventIntakeService : IEventIntakeService
 {
     private readonly string _connectionString;
-    private readonly ConcurrentDictionary<string, int> _addressCache = new();
     public EventIntakeService(string connectionString) => _connectionString = connectionString;
     public async Task<int> InsertNewTournamentData(int totalSuccess, List<TournamentData> currentBatch)
         {
+            ArgumentNullException.ThrowIfNull(currentBatch);
+            if (currentBatch.Count == 0) return 0;
+            var childIds = new HashSet<int>();
+            foreach (var tournament in currentBatch)
+            {
+                ArgumentNullException.ThrowIfNull(tournament);
+                tournament.ValidateForIntake();
+                if (!childIds.Add(tournament.Id))
+                    throw new ArgumentException("Tournament batches cannot contain duplicate child identities.", nameof(currentBatch));
+            }
             Console.WriteLine($"Current Tournament Intake Batch:{currentBatch.Count}");
             try
             {
@@ -61,134 +72,116 @@ public sealed class EventIntakeService : IEventIntakeService
                             }
                         }
                         await transaction.CommitAsync();
-                        Sengoku.Observability.OperationLog.Event("Database.Committed", ("Committed", true));
+                        OperationLog.Event("Database.Committed", ("Committed", true));
                     }
                 }
             }
             catch (NpgsqlException ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 throw new ApplicationException($"Database error occurred: {ex.StackTrace}", ex);
             }
             catch (Exception ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
-                Console.WriteLine($"Error While Processing: {ex.Message} - {ex.StackTrace}");
+                OperationLog.Failure(ex);
+                throw;
             }
             return totalSuccess;
         }
     public async Task<int> InsertNewAddressData(List<AddressData> data)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+        if (data.Count == 0) return 0;
+        if (data.Count > 1000) throw new ArgumentException("Address batches cannot exceed 1000 records.", nameof(data));
+        foreach (var address in data) EventCatalogEntry.ValidateAddress(address);
+        var payload = JsonSerializer.Serialize(data.Select(address => new
         {
-            var totalSuccess = 0;
+            address = address.Address!.Trim(), latitude = address.Latitude, longitude = address.Longitude
+        }));
+        await using var connection = new NpgsqlConnection(_connectionString);
+        await connection.OpenAsync();
+        await using var transaction = await connection.BeginTransactionAsync();
+        await using var command = new NpgsqlCommand(
+            "SELECT ordinal, address_id, created FROM public.event_catalog_resolve_addresses(@records)", connection, transaction);
+        command.Parameters.AddWithValue("records", NpgsqlTypes.NpgsqlDbType.Jsonb, payload);
+        var resolved = new List<(int Ordinal, int Id, bool Created)>();
+        await using (var reader = await command.ExecuteReaderAsync())
+            while (await reader.ReadAsync()) resolved.Add((reader.GetInt32(0), reader.GetInt32(1), reader.GetBoolean(2)));
+        if (resolved.Count != data.Count || resolved.Any(x => x.Ordinal < 0 || x.Ordinal >= data.Count || x.Id <= 0) ||
+            resolved.Select(x => x.Ordinal).Distinct().Count() != data.Count)
+            throw new InvalidOperationException("Address resolution returned an incomplete result.");
+        await transaction.CommitAsync();
+        foreach (var row in resolved) data[row.Ordinal].Id = row.Id;
+        OperationLog.Event("Database.Committed", ("Committed", true));
+        return resolved.Count(x => x.Created);
+    }
 
-            if (data == null || data.Count == 0) return 0;
-
-            try
-            {
-                using (var conn = new NpgsqlConnection(_connectionString))
-                {
-                    await conn.OpenAsync();
-                    using (var transaction = conn.BeginTransaction())
-                    {
-                        foreach (var newAddress in data)
-                        {
-                            var createNewInsertCommand = @"
-                                INSERT INTO addresses (address, latitude, longitude)
-                                VALUES (@Address, @Latitude, @Longitude) RETURNING id;";
-
-                            using (var command = new NpgsqlCommand(createNewInsertCommand, conn))
-                            {
-                                command.Transaction = transaction;
-                                command.Parameters.AddWithValue("@Address", newAddress.Address ?? (object)DBNull.Value);
-                                command.Parameters.AddWithValue("@Latitude", newAddress.Latitude ?? (object)DBNull.Value);
-                                command.Parameters.AddWithValue("@Longitude", newAddress.Longitude ?? (object)DBNull.Value);
-
-                                var result = await command.ExecuteScalarAsync();
-                                if (result != null && int.TryParse(result.ToString(), out int addressId) && addressId > 0)
-                                {
-                                    _addressCache.TryAdd(newAddress.Address ?? string.Empty, addressId);
-                                    newAddress.Id = addressId;
-                                    totalSuccess++;
-                                }
-                            }
-                        }
-                        transaction.Commit();
-                        Sengoku.Observability.OperationLog.Event("Database.Committed", ("Committed", true));
-                    }
-                }
-            }
-            catch (NpgsqlException ex)
-            {
-                Sengoku.Observability.OperationLog.Failure(ex);
-                throw new ApplicationException($"Database error occurred: {ex.StackTrace}", ex);
-            }
-            catch (Exception ex)
-            {
-                Sengoku.Observability.OperationLog.Failure(ex);
-                Console.WriteLine($"Error While Processing: {ex.Message} - {ex.StackTrace}");
-            }
-            return totalSuccess;
+    public async Task<EventCatalogIntakeResult> InsertEventCatalogData(
+        IReadOnlyList<EventCatalogEntry> data, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+        if (data.Count == 0) return new(0, 0);
+        if (data.Count > 1000) throw new ArgumentException("Catalog batches cannot exceed 1000 records.", nameof(data));
+        foreach (var capture in data) { ArgumentNullException.ThrowIfNull(capture); capture.Validate(); }
+        if (data.Select(x => x.Event.LinkID).Distinct().Count() != data.Count)
+            throw new ArgumentException("Catalog batches cannot contain duplicate parent identities.", nameof(data));
+        var payload = JsonSerializer.Serialize(data.Select(capture => new
+        {
+            link_id = capture.Event.LinkID, event_name = capture.Event.EventName,
+            event_description = capture.Event.EventDescription, region = capture.Event.Region,
+            start_time = JsonUtcClock(capture.Event.StartTime), end_time = JsonUtcClock(capture.Event.EndTime),
+            closing_registration_date = JsonUtcClock(capture.Event.ClosingRegistration),
+            registration_open = capture.Event.IsRegistrationOpen, online_tournament = capture.Event.IsOnline,
+            has_offline_events = capture.Event.HasOfflineEvents, url_slug = capture.Event.UrlSlug,
+            last_updated = JsonUtcClock(capture.Event.LastUpdate), city = capture.Event.City,
+            addr_state = capture.Event.AddrState, country_code = capture.Event.CountryCode,
+            address = capture.Address?.Address?.Trim(), latitude = capture.Address?.Latitude, longitude = capture.Address?.Longitude
+        }));
+        await using var connection = new NpgsqlConnection(_connectionString);
+        await connection.OpenAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await using var command = new NpgsqlCommand(
+            "SELECT events_written, addresses_created FROM public.event_catalog_intake(@records)", connection, transaction);
+        command.Parameters.AddWithValue("records", NpgsqlTypes.NpgsqlDbType.Jsonb, payload);
+        EventCatalogIntakeResult result;
+        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+        {
+            if (!await reader.ReadAsync(cancellationToken))
+                throw new InvalidOperationException("Catalog persistence returned no result.");
+            result = new EventCatalogIntakeResult(reader.GetInt32(0), reader.GetInt32(1));
+            if (result.Events != data.Count || await reader.ReadAsync(cancellationToken))
+                throw new InvalidOperationException("Catalog persistence returned an incomplete result.");
         }
+        await transaction.CommitAsync(cancellationToken);
+        OperationLog.Event("Database.Committed", ("Committed", true));
+        return result;
+    }
+
+    private static string? JsonUtcClock(DateTime? value) => value.HasValue
+        ? DateTime.SpecifyKind((DateTime)UtcClock(value), DateTimeKind.Utc).ToString("O", CultureInfo.InvariantCulture)
+        : null;
+
     public async Task<int> InsertNewEventsData(List<EventData> data)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+        if (data.Count == 0) return 0;
+        foreach (var row in data)
+            if (row is null || row.AddressID is not > 0)
+                throw new ArgumentException("Legacy parent intake requires an existing venue address; use catalog intake for online-only tournaments.");
+        Dictionary<int, AddressData> addresses;
+        await using (var connection = new NpgsqlConnection(_connectionString))
         {
-            var totalSuccess = 0;
-
-            if (data == null || data.Count == 0) return 0;
-
-            try
-            {
-                using (var conn = new NpgsqlConnection(_connectionString))
-                {
-                    await conn.OpenAsync();
-                    using (var transaction = conn.BeginTransaction())
-                    {
-                        foreach (var newEvent in data)
-                        {
-                            if (newEvent == null) continue;
-                            await EnsureLinkIdExists(newEvent.LinkID, conn);
-
-                            var createNewInsertCommand = @"SELECT event_feed_intake_event(@Event_Name,@Event_Description,@Region,@Address_Id,
-                                @Start_Time,@End_Time,@Link_Id,@ClosingRegistration,@IsRegistrationOpen,@IsOnline,@Slug,@Updated,@City,@State,@Country)";
-                            using (var command = new NpgsqlCommand(createNewInsertCommand, conn))
-                            {
-                                command.Transaction = transaction;
-                                command.Parameters.AddWithValue("@City", newEvent.City ?? string.Empty);
-                                command.Parameters.AddWithValue("@State", newEvent.AddrState?.ToUpperInvariant() ?? string.Empty);
-                                command.Parameters.AddWithValue("@Country", newEvent.CountryCode?.ToUpperInvariant() ?? string.Empty);
-                                command.Parameters.AddWithValue("@Event_Name", newEvent.EventName ?? string.Empty);
-                                command.Parameters.AddWithValue(@"Event_Description", newEvent.EventDescription ?? string.Empty);
-                                command.Parameters.AddWithValue(@"Region", newEvent.Region ?? string.Empty);
-                                command.Parameters.AddWithValue("@Address_Id", newEvent.AddressID);
-                                command.Parameters.AddWithValue(@"Start_Time", NpgsqlTypes.NpgsqlDbType.Timestamp, UtcClock(newEvent.StartTime));
-                                command.Parameters.AddWithValue(@"End_Time", NpgsqlTypes.NpgsqlDbType.Timestamp, UtcClock(newEvent.EndTime));
-                                command.Parameters.AddWithValue(@"Link_Id", newEvent.LinkID);
-                                command.Parameters.AddWithValue(@"ClosingRegistration", NpgsqlTypes.NpgsqlDbType.Timestamp, UtcClock(newEvent.ClosingRegistration));
-                                command.Parameters.AddWithValue(@"IsRegistrationOpen", newEvent.IsRegistrationOpen ?? default);
-                                command.Parameters.AddWithValue(@"IsOnline", newEvent.IsOnline ?? false);
-                                command.Parameters.AddWithValue(@"Slug", newEvent.UrlSlug ?? string.Empty);
-                                command.Parameters.AddWithValue(@"Updated", NpgsqlTypes.NpgsqlDbType.Timestamp, UtcClock(newEvent.LastUpdate));
-                                var result = Convert.ToInt32(await command.ExecuteScalarAsync());
-                                if (result > 0) totalSuccess++;
-                                Console.WriteLine($"Updated Event: {newEvent.LinkID} {newEvent.EventName}");
-                            }
-                        }
-                        await transaction.CommitAsync();
-                        Sengoku.Observability.OperationLog.Event("Database.Committed", ("Committed", true));
-                    }
-                }
-            }
-            catch (NpgsqlException ex)
-            {
-                Sengoku.Observability.OperationLog.Failure(ex);
-                throw new ApplicationException($"Database error occurred: {ex.StackTrace}", ex);
-            }
-            catch (Exception ex)
-            {
-                Sengoku.Observability.OperationLog.Failure(ex);
-                Console.WriteLine($"Error While Processing: {ex.Message} - {ex.StackTrace}");
-            }
-            return totalSuccess;
+            var rows = await connection.QueryAsync<AddressData>(
+                "SELECT id, address, latitude, longitude FROM public.addresses WHERE id=ANY(@Ids)",
+                new { Ids = data.Select(x => x.AddressID!.Value).Distinct().ToArray() });
+            addresses = rows.ToDictionary(x => x.Id);
         }
+        var captures = data.Select(row => new EventCatalogEntry(row,
+            addresses.GetValueOrDefault(row.AddressID!.Value), !(row.IsOnline is true && row.HasOfflineEvents is false))).ToArray();
+        if (captures.Any(x => x.Address is null)) throw new ArgumentException("The supplied venue address does not exist.");
+        return (await InsertEventCatalogData(captures)).Events;
+    }
+
     public async Task<int> InsertNewRegionData(RegionData newData)
         {
             try
@@ -207,19 +200,19 @@ public sealed class EventIntakeService : IEventIntakeService
                         cmd.Parameters.AddWithValue("@ProvInput", newData.Province);
 
                         var result = await cmd.ExecuteNonQueryAsync();
-                        Sengoku.Observability.OperationLog.Data(("RegionId", newData.Id), ("RowsAffected", result), ("Created", result > 0));
+                        OperationLog.Data(("RegionId", newData.Id), ("RowsAffected", result), ("Created", result > 0));
                         return result;
                     }
                 }
             }
             catch (NpgsqlException ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 throw new ApplicationException($"Database error occurred: {ex.StackTrace}", ex);
             }
             catch (Exception ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 Console.WriteLine($"Error While Processing: {ex.Message} - {ex.StackTrace}");
             }
             return 0;
@@ -293,12 +286,12 @@ public sealed class EventIntakeService : IEventIntakeService
             }
             catch (NpgsqlException ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 throw new ApplicationException($"Database error occurred: {ex.Message}", ex);
             }
             catch (Exception ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 Console.WriteLine($"Error While Processing: {ex.Message} - {ex.StackTrace}");
             }
 
@@ -309,41 +302,4 @@ public sealed class EventIntakeService : IEventIntakeService
             ? DateTime.SpecifyKind(value.Value.Kind == DateTimeKind.Local ? value.Value.ToUniversalTime() : value.Value, DateTimeKind.Unspecified)
             : DBNull.Value;
 
-        private async Task EnsureLinkIdExists(int linkId, NpgsqlConnection conn)
-        {
-            var cmdText = @"
-                SELECT EXISTS (
-                    SELECT 1 FROM tournament_links WHERE id = @linkId
-                );";
-            try
-            {
-                using (var cmd = new NpgsqlCommand(cmdText, conn))
-                {
-                    cmd.Parameters.AddWithValue("@linkId", linkId);
-                    var result = await cmd.ExecuteScalarAsync();
-                    bool exists = result != null && (bool)result;
-
-                    if (!exists)
-                    {
-                        // Insert into tournament_links if not exists
-                        var insertCmdText = "INSERT INTO tournament_links (id) VALUES (@linkId) ON CONFLICT (id) DO NOTHING;";
-                        using (var insertCmd = new NpgsqlCommand(insertCmdText, conn))
-                        {
-                            insertCmd.Parameters.AddWithValue("@linkId", linkId);
-                            await insertCmd.ExecuteNonQueryAsync();
-                        }
-                    }
-                }
-            }
-            catch (NpgsqlException ex)
-            {
-                Sengoku.Observability.OperationLog.Failure(ex);
-                throw new ApplicationException($"Database error occurred: {ex.StackTrace}", ex);
-            }
-            catch (Exception ex)
-            {
-                Sengoku.Observability.OperationLog.Failure(ex);
-                Console.WriteLine($"Error While Processing: {ex.Message} - {ex.StackTrace}");
-            }
-        }
 }

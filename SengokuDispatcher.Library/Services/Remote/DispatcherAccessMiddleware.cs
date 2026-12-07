@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.AspNetCore.Http;
+using Sengoku.Observability;
 using SengokuDispatcher.Library.Models.Feeds;
 using SengokuDispatcher.Library.Models.Messaging;
 
@@ -30,7 +31,7 @@ public sealed class DispatcherAccessMiddleware(RequestDelegate next, IConfigurat
         catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested) { throw; }
         catch (Exception ex) when (!context.Response.HasStarted)
         {
-            Sengoku.Observability.OperationLog.Failure(ex);
+            OperationLog.Failure(ex);
             context.Response.StatusCode = ex switch
             {
                 FeedConflictException => StatusCodes.Status409Conflict,

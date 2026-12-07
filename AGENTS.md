@@ -1,9 +1,9 @@
 # Sengoku backend working agreements
 
 Apply these standards to every change; the user does not need to repeat “best practices.”
-Work directly on `master` for future changes until the user asks to resume the PR workflow.
-Do not create a feature branch or PR unless requested. Verification and security standards
-still apply to direct changes.
+Use the existing feature branch. Keep changes off `master` unless explicitly requested.
+The user resumed the PR workflow for the Admin-history/catalog audit (draft PR #18);
+do not carry the earlier direct-to-master preference across that change in scope.
 Complete authorized work through verification. Ask early about product ambiguity or
 compatibility decisions; continue independent work while waiting. Do not add repeated
 approval gates for routine edits or tests. Report incomplete checks honestly.
@@ -74,6 +74,15 @@ passwords, tokens or keys in chat; use local sign-in or the existing secret-mana
   games and cleared unranked rows. Public standings GET is storage-only; Admin PUT and
   Dispatcher refresh share the publisher. See `docs/league-scoring.md`; private migration
   004 and deployment/backfill acceptance are separate from local synthetic database tests.
+- Catalog integrity is being repaired one priority at a time. See
+  `docs/catalog-integrity-repair.md` before intake, cleanup or online-discovery work.
+  Parent Start.gg tournament IDs must never reserve child game-event rows. Only proven
+  online-only captures may omit an address; offline, hybrid and unknown attendance need
+  a non-placeholder venue/street field. Never fabricate addresses or zero coordinates.
+  Preserve referenced history; repair incomplete addresses from Start.gg or retain them
+  for review. The owner permits removing invalid feed-candidate work only with otherwise
+  unreferenced strict placeholders. Recheck dependencies and retain rollback preimages.
+  Keep polling disabled and intake concurrency unchanged until separately addressed.
 
 ## Architecture and contracts
 
@@ -81,6 +90,8 @@ passwords, tokens or keys in chat; use local sign-in or the existing secret-mana
   response mapping. Put workflow, ownership, database, scheduling and cache decisions in
   application services/stores. Never expose database/store objects through a controller.
 - Reuse existing categories/files when practical; do not create unnecessary `.cs` files.
+- Prefer `using` directives over fully qualified type names when the name is unambiguous.
+  Qualify a type only when needed to resolve a naming conflict or another compiler requirement.
 - Keep class-level constants/static fields and instance fields together at the top of the
   class, before constructors and methods. Follow the file's existing member ordering and
   formatting; do not insert shared query constants between unrelated methods. Preserve
@@ -133,6 +144,12 @@ passwords, tokens or keys in chat; use local sign-in or the existing secret-mana
   `docs/local-database-artifacts.md` for the trusted producer and initial artifact setup.
   A hash proves artifact integrity, not sanitization; do not mark a QA dataset safe without
   reviewed private policies and actual restore/validation evidence.
+- `Export-PrivateDatabaseFixtures.ps1` and `Publish-LocalDatabaseSnapshot.ps1` are private,
+  Git-ignored tools distributed in the pinned Azure artifact. Never restore them to Git.
+  Use `scripts/Sync-PrivateDatabaseTools.ps1` and the public `Invoke-PrivateDatabaseTool.ps1`
+  wrapper; executable local overrides fail closed instead of being silently preserved.
+  Review and publish changed private tool bytes before updating the manifest pin. Public PR
+  checks must remain synthetic; private release/bootstrap checks run only in trusted CI.
 - QA was PostgreSQL 16.15 at the December 6 rollout preflight; the local scaffold uses 18.
   Verify database changes against the deployed major version as well as the standard local
   harness. A logical QA dataset does not establish server-version parity or authorize an upgrade.

@@ -4,6 +4,13 @@
 
 ## Readiness gates
 
+Catalog intake requires private migration `005_CatalogIntegrity.sql` from the pinned
+artifact before the corrected hosts run. Follow [the catalog cutover sequence](../docs/catalog-integrity-repair.md#private-migration-and-deployment-order):
+pause the old Dispatcher writer, apply the reviewed migration/privileges, then merge and
+deploy both hosts. Keep the required Service Bus flags enabled; use the reviewed host
+maintenance procedure instead. Historical cleanup follows matching-host acceptance and
+does not run automatically in deployment or local snapshot startup.
+
 League scoring requires private `database/migrations/004_league_scoring.sql` before deploying
 the new hosts. Dispatcher readiness verifies its publication/read/refresh function signatures
 and, when enabled, the scoring worker heartbeat. Stage the rollout with

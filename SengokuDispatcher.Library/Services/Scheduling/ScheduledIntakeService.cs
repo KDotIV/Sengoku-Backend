@@ -8,6 +8,7 @@ using SengokuProvider.Library.Services.Players;
 using SengokuDispatcher.Library.Workflows.Players;
 using System.Text;
 using System.Text.Json;
+using Sengoku.Observability;
 
 namespace SengokuDispatcher.Library.Services.Scheduling
 {
@@ -96,7 +97,7 @@ namespace SengokuDispatcher.Library.Services.Scheduling
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
                 catch (Exception ex)
                 {
-                    Sengoku.Observability.OperationLog.Failure(ex);
+                    OperationLog.Failure(ex);
                     currentResult.Errors.Add(circuit.LeagueId, ex.Message);
                 }
             }
@@ -145,7 +146,7 @@ namespace SengokuDispatcher.Library.Services.Scheduling
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
                 catch (Exception ex)
                 {
-                    Sengoku.Observability.OperationLog.Failure(ex);
+                    OperationLog.Failure(ex);
                     currentResult.Errors.Add(state, $"Error Intaking State: {ex.Message} - {ex.InnerException}");
                     continue;
                 }

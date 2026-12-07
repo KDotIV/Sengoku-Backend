@@ -2,6 +2,7 @@ using Dapper;
 using GraphQL.Client.Http;
 using Npgsql;
 using NpgsqlTypes;
+using Sengoku.Observability;
 using SengokuProvider.Library.Models.Orgs;
 using SengokuProvider.Library.Services.Common;
 using SengokuProvider.Library.Services.Common.Interfaces;
@@ -74,12 +75,12 @@ namespace SengokuProvider.Library.Workflows.Orgs
             }
             catch (NpgsqlException ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 throw new ApplicationException("Database error occurred: ", ex);
             }
             catch (Exception ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 throw new ApplicationException("Unexpected Error Occurred: ", ex);
             }
         }

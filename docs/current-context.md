@@ -49,8 +49,40 @@ code 0. The encrypted local session, receiver lock and generated collection were
 removed. No desktop control, QA mutation requests or shared-session revocation occurred.
 This acceptance does not establish live CSRF-write or feature-specific audit behavior.
 
+Delivery history now requires Admin **and** ownership at the existing
+`GET /api/event-feeds/subscriptions/{subscriptionId}/deliveries` route. The newest-50
+`FeedDelivery[]` response and ordinary subscriber flows are unchanged; permission removal
+takes effect on the next request, malformed identity fails closed, and no database migration
+is required. See the [history contract and response codes](event-feeds.md#admin-only-delivery-history).
+The full six-harness Docker/PostgreSQL/HTTPS run and 48 release automation checks passed
+locally, including real-session role revocation and history ordering. Hosted verification
+for its code commit is recorded below; this change has not been deployed to QA.
+
+The December 6 [Service Bus intake audit](service-bus-ingestion-audit.md) confirmed live QA
+consumption and a draining player backlog, but found false-success, commit/publication,
+retry/settlement, missing-parent and concurrency hazards. Its KQL, queue observations and
+phased repair plan are recorded separately from the Admin-history change. The owner chose
+assessment first: intake concurrency remains one and no Service Bus behavior, queue settings,
+DLQ replay or polling was changed. The temporary receiver grant was removed after read-only,
+bounded peeks. Additional callback parallelism requires replay-safe writes and coordination
+across messages, scheduled/direct paths and replicas.
+
+The follow-up [catalog integrity and online-event audit](catalog-integrity-audit.md)
+measured 6,500 ID-only child rows whose IDs all match parent tournament IDs, consistent
+with `EnsureLinkIdExists` mixing the two identity domains. QA has 78 parents without game
+associations, 1,007,482 blank address rows and no nonnull-parent orphans; the TNS pilot
+`980392` is absent from Backend and Junes catalog records. Online discovery remains incomplete because automatic intake
+uses state filters. The audit separates these blockers from historical missing child starts
+and unused `player_ids`, which Junes does not require. Stop creating incomplete rows and
+repair validated parent/child persistence before historical reconciliation or concurrency.
+The assessment is read-only; no cleanup, migration, intake, polling or source activation
+was performed. The Admin-history fix is proposed in
+[draft PR #18](https://github.com/KDotIV/Sengoku-Backend/pull/18); its code commit `a74cf1c`
+passed hosted regression, synthetic session-handoff and CodeQL checks. The private hosted
+database job was skipped for the PR; isolated Docker/PostgreSQL/HTTPS passed locally.
+
 Local database scaffolding uses a persistent PostgreSQL 18 Docker volume backed by the
-pinned private Azure artifact `1.0.0-qa.20261206.1`. Tests use fresh databases and the same
+pinned private Azure artifact `1.0.0-qa.20261207.2`. Tests use fresh databases and the same
 artifact's SQL assets. Scaffold commit `69323d4` and scoring commit `99e7e06` are on
 master; both revisions passed hosted checks and matching QA deployments. The
 [one-time bootstrap](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47724015248)
@@ -64,6 +96,42 @@ recurring snapshot release acceptance are tracked separately in
 [database artifacts](local-database-artifacts.md). Publication extends the existing
 post-deployment library workflow; no separate private repository or pipeline is required.
 Local consumers never connect to QA.
+
+The first [catalog integrity repair](catalog-integrity-repair.md) is implemented on the
+existing PR branch: no parent-ID child reservations, validated child metadata, atomic
+parent/address batches, shared venue resolution and explicit online-only null addresses.
+Offline, hybrid and unknown attendance require a venue/street field. Private migration
+005 is required; it has passed local PostgreSQL 16/18 application and repeatability checks.
+The P2 follow-up full Docker regression/PostgreSQL/HTTPS run passed, including 87 catalog checks
+and 48 release automation checks. This is local evidence: the repair is not deployed and
+QA migration/cleanup have not run. Private artifact `1.0.0-qa.20261207.2` was published and
+verified by a fresh download: it adds 005 and reviewed policies over byte-identical prior
+sanitized data, with fresh restore/validation evidence and original provenance retained.
+It also distributes the fixture exporter/snapshot publisher privately, as requested;
+the public wrapper verifies their manifest before use, and trusted CI hydrates them before
+dependent checks. Both scripts remain Git-ignored and automatic snapshots remain enabled.
+The private cleanup operator passed million-row backup/delete/restore rehearsal and final
+focused schema/control safeguards; its reviewed script hashes and evidence are frozen.
+Read-only QA fingerprint differences were explained by historical physical metadata and
+reproduced locally before deriving the post-005 guard. No live cleanup has occurred.
+The owner approved removing invalid feed-candidate work only for otherwise
+unreferenced strict placeholders; referenced addresses/history remain protected for repair
+or review. Broader online discovery, child/outbox atomicity and queue reliability remain
+later priorities; intake concurrency and disabled Junes polling are unchanged.
+The location-worker PR finding was reproduced on `af21ce9` and corrected: incomplete
+pages and exhausted 429 retries propagate their original failure instead of completing
+as empty intake. The original message reaches the existing dead-letter path; valid empty
+captures still complete. This does not implement automatic replay or a new retry policy.
+The worker regressions cover later-page GraphQL errors/missing data/metadata, bounded
+429 exhaustion, zero database/send effects, original-message settlement and valid controls.
+Namespace cleanup uses `using` directives; AGENTS.md now records that convention. The
+final incremental solution build after those edits passed with zero warnings/errors.
+Code commit `af21ce9` passed [hosted CI](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47757463429)
+and [CodeQL](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47757460010), including
+public artifact/Docker/package checks. Private integration was skipped on the PR; the
+full private workflow passed locally. CodeQL reported no new alerts in the changed code.
+Read-only QA inspection confirmed the prerequisites for Dispatcher-only maintenance while
+keeping Provider artwork and SCM available. Maintenance, migration and cleanup have not run.
 
 | Change / evidence | Current meaning |
 | --- | --- |

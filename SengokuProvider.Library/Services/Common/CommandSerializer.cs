@@ -5,6 +5,7 @@ using SengokuProvider.Library.Models.Events;
 using SengokuProvider.Library.Models.Legends;
 using SengokuProvider.Library.Models.Leagues;
 using SengokuProvider.Library.Models.Players;
+using Sengoku.Observability;
 
 namespace SengokuProvider.Library.Services.Common
 {
@@ -102,7 +103,7 @@ namespace SengokuProvider.Library.Services.Common
             }
             catch (JsonSerializationException ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 Console.WriteLine($"Error during command deserialization: {ex.Message}");
                 return null;
             }

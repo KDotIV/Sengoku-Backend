@@ -17,6 +17,7 @@ param(
     [Parameter(Mandatory)][string] $PolicyVersion,
     [Parameter(Mandatory)][string] $SourceRevision,
     [Parameter(Mandatory)][ValidateSet('sanitized-qa','synthetic')][string] $DatasetKind,
+    [string] $PrivateToolRoot,
     [switch] $Publish
 )
 Set-StrictMode -Version Latest
@@ -47,6 +48,14 @@ try {
     foreach ($file in @($sqlEntries | Where-Object { !$_.PSIsContainer -and $_.Extension -ceq '.sql' })) {
         $relative = 'database/' + [IO.Path]::GetRelativePath($sqlRoot, $file.FullName).Replace('\','/')
         $copyItems += [pscustomobject]@{Source=$file.FullName; Relative=$relative}
+    }
+    if ($PrivateToolRoot) {
+        $toolRoot=Assert-LocalArtifactPath $PrivateToolRoot
+        foreach ($name in @('Export-PrivateDatabaseFixtures.ps1','Publish-LocalDatabaseSnapshot.ps1')) {
+            $toolPath=Resolve-LocalArtifactFile $toolRoot $name
+            if (!(Test-Path -LiteralPath $toolPath -PathType Leaf)) { throw "Missing reviewed private tool $name." }
+            $copyItems += [pscustomobject]@{Source=$toolPath;Relative="tooling/$name"}
+        }
     }
     foreach ($copy in $copyItems | Sort-Object Relative -CaseSensitive) {
         $target = Resolve-LocalArtifactFile $staging $copy.Relative

@@ -185,6 +185,35 @@ static class ProviderBoundaryChecks
                 Games = [new LeagueGameStandings { GameId = null, Players = [new LeaguePlayerStanding { PlayerId = 900601, Rank = 1, CurrentScore = 0, PreviousScore = null, ScoreChange = null, ScoringResultCount = 1 }] }]
             });
         }));
+        var adminSubscription = new EventFeedSubscriptionView(Guid.NewGuid(), "Admin feed", "Discord", new(),
+            new() { Mode = "OnInsert" }, true, null, 1, "Connected", null, null) { FeedId = Guid.NewGuid() };
+        var memberSubscription = adminSubscription with { Id = Guid.NewGuid(), Name = "Member feed" };
+        IReadOnlyList<FeedDelivery> deliveries = [new() {
+            Id = Guid.NewGuid(), FeedId = adminSubscription.FeedId, SubscriptionId = adminSubscription.Id,
+            Status = "Sent", Attempts = 2, ScheduledFor = new DateTime(2026, 12, 1, 12, 0, 0, DateTimeKind.Utc),
+            CompletedAt = new DateTime(2026, 12, 1, 12, 0, 1, DateTimeKind.Utc), MessageId = "synthetic-message", Outcome = null
+        }];
+        var subscriptionReads = 0;
+        var historyReads = 0;
+        builder.Services.AddSingleton(BoundaryServiceProxy.For<IEventFeedStore>((method, args) => {
+            var actor = (int)args![0]!;
+            if (method?.Name == nameof(IEventFeedStore.Subscriptions))
+                return Task.FromResult<IReadOnlyList<EventFeedSubscriptionView>>(actor == 7 ? [memberSubscription] : [adminSubscription]);
+            var subscription = (Guid)args[1]!;
+            Check(args[2] is CancellationToken, "History and ownership reads propagate cancellation");
+            if (method?.Name == nameof(IEventFeedStore.GetSubscription))
+            {
+                subscriptionReads++;
+                return Task.FromResult<EventFeedSubscriptionView?>(actor == 9 && subscription == adminSubscription.Id ? adminSubscription
+                    : actor == 7 && subscription == memberSubscription.Id ? memberSubscription : null);
+            }
+            Check(method?.Name == nameof(IEventFeedStore.History), "Unexpected feed operation");
+            historyReads++;
+            return Task.FromResult(deliveries);
+        }));
+        builder.Services.AddSingleton(BoundaryServiceProxy.For<SengokuProvider.Library.Services.Events.IEventFeedQueryService>((_, _) => throw new Exception("Unexpected feed preview")));
+        builder.Services.AddSingleton(BoundaryServiceProxy.For<IDiscordFeedConnection>((_, _) => throw new Exception("Unexpected Discord access")));
+        builder.Services.AddSingleton(BoundaryServiceProxy.For<IDiscordWebhookConnection>((_, _) => throw new Exception("Unexpected webhook access")));
         await using var app = builder.Build();
         // Like the account harness, emulate TLS termination on loopback; retain production cookie policy.
         app.Use((context, next) => { context.Request.Scheme = "https"; return next(context); });
@@ -221,6 +250,41 @@ static class ProviderBoundaryChecks
             using var response = await Send(method, path, role, csrf, body, rawJson);
             Check(response.StatusCode == expected, $"{method} {path} ({role ?? "anonymous"}): expected {expected}, got {response.StatusCode}");
         }
+        var adminHistory = $"/api/event-feeds/subscriptions/{adminSubscription.Id}/deliveries";
+        var memberHistory = $"/api/event-feeds/subscriptions/{memberSubscription.Id}/deliveries";
+        await Status(HttpMethod.Get, memberHistory, HttpStatusCode.Unauthorized);
+        await Status(HttpMethod.Get, memberHistory, HttpStatusCode.Forbidden, "User");
+        await Status(HttpMethod.Get, adminHistory, HttpStatusCode.Unauthorized, "Revoked");
+        foreach (var role in new[] { "AdminMissingId", "AdminMalformedId", "AdminZeroId", "AdminNegativeId", "AdminOverflowId", "AdminDuplicateId" })
+            await Status(HttpMethod.Get, adminHistory, HttpStatusCode.Unauthorized, role);
+        using (var forged = new HttpRequestMessage(HttpMethod.Get, memberHistory + "?userId=9&isAdmin=true&userName=Admin"))
+        {
+            forged.Headers.Add("X-Test-Role", "User");
+            forged.Headers.Add("X-Role", "Admin");
+            forged.Headers.Add("X-User-Id", "9");
+            using var response = await client.SendAsync(forged);
+            Check(response.StatusCode == HttpStatusCode.Forbidden, "Client identity/role fields cannot grant history access");
+        }
+        Check(subscriptionReads == 0 && historyReads == 0, "Denied history requests cannot reach ownership or delivery reads");
+        using (var response = await Send(HttpMethod.Get, adminHistory, "Admin"))
+        {
+            Check(response.StatusCode == HttpStatusCode.OK, "Admin owner can read history without CSRF on GET");
+            var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+            var row = body[0];
+            Check(body.ValueKind == JsonValueKind.Array && body.GetArrayLength() == 1 &&
+                row.GetProperty("id").GetGuid() == deliveries[0].Id && row.GetProperty("feedId").GetGuid() == adminSubscription.FeedId &&
+                row.GetProperty("subscriptionId").GetGuid() == adminSubscription.Id && row.GetProperty("status").GetString() == "Sent" &&
+                row.GetProperty("attempts").GetInt32() == 2 && row.GetProperty("scheduledFor").GetDateTime() == deliveries[0].ScheduledFor &&
+                row.GetProperty("completedAt").GetDateTime() == deliveries[0].CompletedAt && row.GetProperty("messageId").GetString() == "synthetic-message" &&
+                row.GetProperty("outcome").ValueKind == JsonValueKind.Null && row.EnumerateObject().Count() == 9,
+                "History preserves the existing FeedDelivery array wire contract");
+        }
+        await Status(HttpMethod.Get, memberHistory + "?userId=7", HttpStatusCode.NotFound, "Admin");
+        await Status(HttpMethod.Get, $"/api/event-feeds/subscriptions/{Guid.NewGuid()}/deliveries", HttpStatusCode.NotFound, "Admin");
+        Check(subscriptionReads == 3 && historyReads == 1, "Admin retains ownership checks; unavailable subscriptions never read history");
+        await Status(HttpMethod.Get, "/api/event-feeds/subscriptions", HttpStatusCode.OK, "User");
+        await Status(HttpMethod.Get, $"/api/event-feeds/subscriptions/{memberSubscription.Id}", HttpStatusCode.OK, "User");
+        Console.WriteLine("PASS HTTP history Admin/identity gates before reads, owner-only success and unchanged subscriber access");
         var anonymousCsrf = await Csrf(null);
         var userCsrf = await Csrf("User");
         var adminCsrf = await Csrf("Admin");
@@ -370,7 +434,7 @@ static class ProviderBoundaryChecks
             var anonymous = action.EndpointMetadata.OfType<IAllowAnonymous>().Any();
             if (methods.Any(m => m is not ("GET" or "HEAD" or "OPTIONS" or "TRACE")) && !publicPosts.Contains(id))
                 Check(auth.Length > 0 && !anonymous, "Unreviewed public write action: " + id);
-            if (bulkActions.Contains(id) || action.ControllerName is "ExclusiveInsights" or "VipSources")
+            if (bulkActions.Contains(id) || id == "EventFeeds.History" || action.ControllerName is "ExclusiveInsights" or "VipSources")
                 Check(auth.Any(a => a.Roles?.Split(',').Contains("Admin") == true) && !anonymous, "Admin protection missing: " + id);
             if (id == "League.UpdateLeaderboardStandingsByLeagueId")
                 Check(auth.Any(a => a.Policy == "LeagueScoringAdmin"), "Scoring requires a trusted administrator before model validation");

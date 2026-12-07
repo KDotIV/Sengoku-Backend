@@ -37,7 +37,7 @@ namespace SengokuProvider.Library.Models.Events
         public double? Lng { get; set; } = null;
 
         [JsonProperty("venueAddress")]
-        public string? VenueAddress { get; set; } = "default";
+        public string? VenueAddress { get; set; }
 
         [JsonProperty("startAt")]
         public long StartAt { get; set; }
@@ -53,7 +53,9 @@ namespace SengokuProvider.Library.Models.Events
         [JsonProperty("isRegistrationOpen")]
         public bool IsRegistrationOpen { get; set; }
         [JsonProperty("isOnline")]
-        public bool IsOnline { get; set; }
+        public bool? IsOnline { get; set; }
+        [JsonProperty("hasOfflineEvents")]
+        public bool? HasOfflineEvents { get; set; }
         [JsonProperty("city")]
         public string City { get; set; } = string.Empty;
     }

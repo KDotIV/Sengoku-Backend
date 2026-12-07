@@ -56,12 +56,6 @@ jobs:
       - name: Verify snapshot sanitization pipeline
         shell: pwsh
         run: ./tests/Test-LocalDatabaseProducer.ps1
-      - name: Verify database release safeguards
-        shell: pwsh
-        run: ./tests/Test-LocalDatabaseRelease.ps1
-      - name: Verify one-time private SQL bootstrap safeguards
-        shell: pwsh
-        run: ./tests/Test-PrivateDatabaseBootstrap.ps1
       - name: Verify library package contents and clean consumers
         shell: pwsh
         run: ./scripts/Build-LibraryPackages.ps1 -Version 0.0.0-ci.${{ github.run_id }} -OutputDirectory artifacts/nuget-ci
@@ -116,6 +110,19 @@ jobs:
         env:
           PRIVATE_DATABASE_FIXTURES_B64: ${{ secrets.PRIVATE_DATABASE_FIXTURES_B64 }}
         run: ./scripts/Import-PrivateDatabaseFixtures.ps1 -FromEnvironment
+      - name: Verify and hydrate pinned private database tools
+        shell: pwsh
+        run: |
+          # SQL-only legacy fixtures cannot supply executable producer tools.
+          # Fail closed until a reviewed tool-bearing private artifact is pinned.
+          if ('${{ steps.dataset.outputs.pinned }}' -ne 'true') { throw 'Private database safeguards require a pinned artifact containing reviewed tooling.' }
+          ./scripts/Sync-PrivateDatabaseTools.ps1
+      - name: Verify database release safeguards with private tools
+        shell: pwsh
+        run: ./tests/Test-LocalDatabaseRelease.ps1
+      - name: Verify one-time private SQL bootstrap safeguards with private tools
+        shell: pwsh
+        run: ./tests/Test-PrivateDatabaseBootstrap.ps1
       - name: Run regression and local HTTP workflows
         shell: pwsh
         run: |

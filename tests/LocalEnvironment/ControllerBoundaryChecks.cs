@@ -1,10 +1,15 @@
 using System.Reflection;
+using System.Net;
+using System.Net.Http.Json;
+using System.Security.Cryptography.X509Certificates;
+using System.Text.Json;
 using Microsoft.AspNetCore.Mvc;
 using Dapper;
 using Npgsql;
 using System.Security.Claims;
 using Microsoft.Extensions.Logging.Abstractions;
 using SengokuDispatcher.Library.DiscordServices;
+using SengokuDispatcher.Library.Models.Feeds;
 using SengokuDispatcher.Library.Workflows.Events;
 using SengokuDispatcher.Library.Workflows.Players;
 using SengokuProvider.API.Controllers;
@@ -150,6 +155,143 @@ static class ControllerBoundaryChecks
             Console.WriteLine("PASS PostgreSQL co-op ownership, single-connection pool reuse and deterministic concurrent-ID collision protection");
         }
         finally { await admin.ExecuteAsync($"DROP SCHEMA {schema} CASCADE"); }
+    }
+
+    public static async Task CheckFeedHistoryAccess(HttpClient admin, X509Certificate2 certificate,
+        NpgsqlConnection db, Guid feedId, Guid adminSubscriptionId)
+    {
+        var address = admin.BaseAddress!;
+        using var anonymous = Client(new CookieContainer());
+        var memberCookies = new CookieContainer();
+        using var member = Client(memberCookies);
+        HttpClient Client(CookieContainer cookies) => new(new HttpClientHandler {
+            CookieContainer = cookies,
+            ServerCertificateCustomValidationCallback = (_, presented, _, _) => presented?.Thumbprint == certificate.Thumbprint
+        }) { BaseAddress = address };
+        static string History(Guid subscription) => $"/api/event-feeds/subscriptions/{subscription}/deliveries";
+        static async Task Csrf(HttpClient client)
+        {
+            using var response = await client.GetAsync("/api/user/Csrf");
+            response.EnsureSuccessStatusCode();
+            var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+            client.DefaultRequestHeaders.Remove("X-CSRF-TOKEN");
+            client.DefaultRequestHeaders.Add("X-CSRF-TOKEN", body.GetProperty("requestToken").GetString());
+        }
+        static async Task Status(HttpClient client, string path, HttpStatusCode expected)
+        {
+            using var response = await client.GetAsync(path);
+            Check(response.StatusCode == expected, "History/session authorization preserves expected HTTP " + (int)expected);
+        }
+        using var identityResponse = await admin.GetAsync("/api/user/Session");
+        identityResponse.EnsureSuccessStatusCode();
+        var identity = await identityResponse.Content.ReadFromJsonAsync<AccountIdentity>();
+        Check(identity is { IsAdmin: true }, "History integration starts with the actual Admin session");
+        var adminId = identity!.UserId;
+        var permissions = (await db.QueryAsync<int>("SELECT user_type FROM user_permissions WHERE id=@adminId", new { adminId })).ToArray();
+        Guid? memberSubscriptionId = null;
+        Guid[] extraDeliveries = [];
+        var memberLoggedIn = false;
+        try
+        {
+            await Status(anonymous, History(adminSubscriptionId), HttpStatusCode.Unauthorized);
+            await Csrf(member);
+            using (var login = await member.PostAsJsonAsync("/api/user/Login", new { email = "subscriber@local.test", password = "LocalOnly-12345!" }))
+                login.EnsureSuccessStatusCode();
+            memberLoggedIn = true;
+            await Csrf(member);
+            using (var subscribed = await member.PostAsJsonAsync($"/api/event-feeds/{feedId}/subscriptions", new { provider = "Discord" }))
+            {
+                subscribed.EnsureSuccessStatusCode();
+                memberSubscriptionId = (await subscribed.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+            }
+            await Status(member, History(memberSubscriptionId.Value), HttpStatusCode.Forbidden);
+            using (var forged = new HttpRequestMessage(HttpMethod.Get, History(memberSubscriptionId.Value) + $"?userId={adminId}&isAdmin=true&userName=Admin"))
+            {
+                forged.Headers.Add("X-Role", "Admin");
+                forged.Headers.Add("X-User-Id", adminId.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                using var response = await member.SendAsync(forged);
+                Check(response.StatusCode == HttpStatusCode.Forbidden, "Real regular session cannot forge history privileges");
+            }
+            await Status(admin, History(memberSubscriptionId.Value), HttpStatusCode.NotFound);
+            await Status(admin, History(Guid.NewGuid()), HttpStatusCode.NotFound);
+            await Status(member, "/api/event-feeds/options", HttpStatusCode.OK);
+            await Status(member, "/api/event-feeds", HttpStatusCode.OK);
+            await Status(member, "/api/event-feeds/subscriptions", HttpStatusCode.OK);
+            await Status(member, $"/api/event-feeds/subscriptions/{memberSubscriptionId}", HttpStatusCode.OK);
+            using (var preview = await member.PostAsJsonAsync("/api/event-feeds/preview", new {
+                gameIds = new[] { 33945, 48548 }, regionIds = new[] { "southeast" }, maxEvents = 5
+            })) preview.EnsureSuccessStatusCode();
+
+            // Clone only a completed synthetic delivery. Preserve required private
+            // storage fields while giving every fixture a unique ID/schedule; these
+            // Sent rows cannot become worker jobs or external sends.
+            extraDeliveries = (await db.QueryAsync<Guid>("""
+                INSERT INTO event_feed_deliveries
+                SELECT (jsonb_populate_record(NULL::event_feed_deliveries,
+                    to_jsonb(d) || jsonb_build_object('id', gen_random_uuid(),
+                        'scheduled_for', CURRENT_TIMESTAMP - n * INTERVAL '1 minute',
+                        'completed_at', CURRENT_TIMESTAMP - n * INTERVAL '1 minute' + INTERVAL '1 second'))).*
+                FROM (SELECT * FROM event_feed_deliveries WHERE subscription_id=@adminSubscriptionId AND status='Sent' LIMIT 1) d
+                CROSS JOIN generate_series(1,60) n
+                RETURNING id;
+                """, new { adminSubscriptionId })).ToArray();
+            Check(extraDeliveries.Length == 60, "History limit fixture requires more than fifty persisted outcomes");
+            var expected = (await db.QueryAsync<Guid>("SELECT id FROM event_feed_deliveries WHERE subscription_id=@adminSubscriptionId ORDER BY scheduled_for DESC LIMIT 50",
+                new { adminSubscriptionId })).ToArray();
+            using (var response = await admin.GetAsync(History(adminSubscriptionId)))
+            {
+                response.EnsureSuccessStatusCode();
+                var rows = await response.Content.ReadFromJsonAsync<FeedDelivery[]>();
+                Check(rows is { Length: 50 } && rows.Select(row => row.Id).SequenceEqual(expected) &&
+                    rows.All(row => row.FeedId == feedId && row.SubscriptionId == adminSubscriptionId),
+                    "Production history retains owner scope, newest-first ordering and exact fifty-row limit");
+            }
+            var historyCount = await db.ExecuteScalarAsync<int>("SELECT count(*) FROM event_feed_deliveries WHERE subscription_id=@adminSubscriptionId", new { adminSubscriptionId });
+            await db.ExecuteAsync("UPDATE user_permissions SET user_type=2 WHERE id=@adminId AND user_type=0", new { adminId });
+            await Status(admin, History(adminSubscriptionId), HttpStatusCode.Forbidden);
+            await Status(admin, $"/api/event-feeds/subscriptions/{adminSubscriptionId}", HttpStatusCode.OK);
+            using (var current = await admin.GetAsync("/api/user/Session"))
+            {
+                current.EnsureSuccessStatusCode();
+                Check((await current.Content.ReadFromJsonAsync<AccountIdentity>()) is { IsAdmin: false },
+                    "Existing session observes permission removal without relogin");
+            }
+            await db.ExecuteAsync("DELETE FROM user_permissions WHERE id=@adminId", new { adminId });
+            await Status(admin, History(adminSubscriptionId), HttpStatusCode.Forbidden);
+            await db.ExecuteAsync("INSERT INTO user_permissions(id,user_type) VALUES(@adminId,0)", new { adminId });
+            await Status(admin, History(adminSubscriptionId), HttpStatusCode.OK);
+            Check(await db.ExecuteScalarAsync<int>("SELECT count(*) FROM event_feed_deliveries WHERE subscription_id=@adminSubscriptionId", new { adminSubscriptionId }) == historyCount,
+                "History reads and permission denials never alter persisted delivery outcomes");
+
+            member.DefaultRequestHeaders.Remove("X-CSRF-TOKEN");
+            using (var denied = await member.DeleteAsync($"/api/event-feeds/subscriptions/{memberSubscriptionId}"))
+                Check(denied.StatusCode == HttpStatusCode.BadRequest, "Normal subscriber writes retain CSRF protection");
+            await Csrf(member);
+            using (var removed = await member.DeleteAsync($"/api/event-feeds/subscriptions/{memberSubscriptionId}"))
+                Check(removed.StatusCode == HttpStatusCode.NoContent, "Non-admin owner retains unsubscribe access");
+            var replay = memberCookies.GetCookies(address)[SessionAuthenticationHandler.CookieName]!.Value;
+            using (var logout = await member.PostAsync("/api/user/Logout", null)) logout.EnsureSuccessStatusCode();
+            memberLoggedIn = false;
+            memberCookies.Add(address, new Cookie(SessionAuthenticationHandler.CookieName, replay, "/") { Secure = true, HttpOnly = true });
+            await Status(member, History(adminSubscriptionId), HttpStatusCode.Unauthorized);
+            Console.WriteLine("PASS production HTTPS delivery history: real role revocation/missing permission, Admin ownership/newest50, member denial/spoofing, revoked sessions and unchanged subscriber/CSRF access");
+        }
+        finally
+        {
+            await db.ExecuteAsync("DELETE FROM user_permissions WHERE id=@adminId", new { adminId });
+            foreach (var userType in permissions)
+                await db.ExecuteAsync("INSERT INTO user_permissions(id,user_type) VALUES(@adminId,@userType)", new { adminId, userType });
+            if (extraDeliveries.Length > 0)
+                await db.ExecuteAsync("DELETE FROM event_feed_deliveries WHERE id=ANY(@ids)", new { ids = extraDeliveries });
+            if (memberSubscriptionId is { } subscriptionId)
+                await db.ExecuteAsync("DELETE FROM event_feed_subscriptions WHERE id=@subscriptionId", new { subscriptionId });
+            if (memberLoggedIn)
+            {
+                await Csrf(member);
+                using var logout = await member.PostAsync("/api/user/Logout", null);
+                logout.EnsureSuccessStatusCode();
+            }
+        }
     }
 
     private static CreateTravelCoOpCommand CoOp(int userId) => new() {

@@ -73,7 +73,7 @@ namespace SengokuDispatcher.Library.Handlers
                 }
                 catch (Exception ex)
                 {
-                    Sengoku.Observability.OperationLog.Failure(ex);
+                    OperationLog.Failure(ex);
                     _log.LogError($"Error renewing message lock: {ex.Message}", ex);
                 }
             }
@@ -124,7 +124,7 @@ namespace SengokuDispatcher.Library.Handlers
             }
             catch (Exception ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 _log.LogError("Command processing failed for message {MessageId} ({ErrorType})", args.Message.MessageId, ex.GetType().Name);
                 if (currentMessage.Command.Topic == CommandRegistry.ResumeBracketProcessing &&
                     ex is not ArgumentException && ex is not NotSupportedException)
@@ -196,7 +196,7 @@ namespace SengokuDispatcher.Library.Handlers
             }
             catch (JsonException ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 _log.LogError(ex.Message);
             }
             return null;

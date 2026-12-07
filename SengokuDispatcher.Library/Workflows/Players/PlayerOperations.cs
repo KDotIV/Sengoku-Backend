@@ -17,11 +17,12 @@ using SengokuProvider.Library.Services.Players;
 using SengokuDispatcher.Library.Models.Messaging;
 using System.Collections.Concurrent;
 using System.Text;
+using Sengoku.Observability;
 
 namespace SengokuDispatcher.Library.Workflows.Players
 {
     public sealed class BracketRunnerService(IPlayerQueryService query, IBracketRunnerStore store,
-        BracketRunnerOptions options, Microsoft.Extensions.Logging.ILogger<BracketRunnerService> logger) : IBracketRunnerService
+        BracketRunnerOptions options, ILogger<BracketRunnerService> logger) : IBracketRunnerService
     {
         public async Task<BracketLookupResult> Lookup(BracketLookupRequest request, CancellationToken ct)
         {
@@ -112,7 +113,7 @@ namespace SengokuDispatcher.Library.Workflows.Players
                 int delay = snapshot.State != "Active" && snapshot.StartTime > snapshot.CapturedAt ? options.PrestartMinutes*60 : options.ActiveMinutes*60;
                 if (!await store.Complete(lease, snapshot, delay, final, ct))
                     throw new ApplicationException("A newer refresh owns this snapshot; the stale result was discarded.");
-                Sengoku.Observability.OperationLog.Event("BracketRunner.SnapshotSaved", ("WatchId",lease.WatchId),
+                OperationLog.Event("BracketRunner.SnapshotSaved", ("WatchId",lease.WatchId),
                     ("PhaseGroupId",snapshot.PhaseGroupId), ("State",snapshot.State), ("PlayerCount",players.Length));
             }
             catch (Exception ex)
@@ -121,10 +122,10 @@ namespace SengokuDispatcher.Library.Workflows.Players
                 using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(5));
                 try { await store.Fail(lease, ex is ArgumentException ? ex.Message : "Refresh unavailable; the previous snapshot is retained.",
                     options.ActiveMinutes*60, ex is ArgumentException and not IncompleteBracketException, cleanup.Token); }
-                catch (Exception cleanupError) { Microsoft.Extensions.Logging.LoggerExtensions.LogWarning(logger, cleanupError, "Could not release snapshot lease {WatchId}",lease.WatchId); }
+                catch (Exception cleanupError) { LoggerExtensions.LogWarning(logger, cleanupError, "Could not release snapshot lease {WatchId}",lease.WatchId); }
                 if (ex is OperationCanceledException && cancellationToken.IsCancellationRequested) throw;
-                Microsoft.Extensions.Logging.LoggerExtensions.LogWarning(logger, ex, "Bracket snapshot refresh failed for {WatchId}",lease.WatchId);
-                Sengoku.Observability.OperationLog.Failure(ex);
+                LoggerExtensions.LogWarning(logger, ex, "Bracket snapshot refresh failed for {WatchId}",lease.WatchId);
+                OperationLog.Failure(ex);
             }
         }
         private async Task<BracketPlayerCard> PlayerCard(int playerId, CancellationToken ct)
@@ -228,7 +229,7 @@ namespace SengokuDispatcher.Library.Workflows.Players
             }
             catch (Exception ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 throw new ApplicationException($"Unexpected Error Occurred: {ex.StackTrace}", ex);
             }
         }
@@ -254,7 +255,7 @@ namespace SengokuDispatcher.Library.Workflows.Players
             }
             catch (Exception ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 throw new ApplicationException($"Unexpected Error Occurred during Player Intake: {ex.StackTrace}", ex);
             }
         }
@@ -277,7 +278,7 @@ namespace SengokuDispatcher.Library.Workflows.Players
             }
             catch (Exception ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 throw new ApplicationException($"Unexpected Error Occurred during Player Intake: {ex.StackTrace}", ex);
             }
         }
@@ -533,7 +534,7 @@ namespace SengokuDispatcher.Library.Workflows.Players
             }
             catch (Exception ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 Console.WriteLine($"BracketRunner error occurred: {ex.Message}");
                 throw;
             }
@@ -701,7 +702,7 @@ namespace SengokuDispatcher.Library.Workflows.Players
                 }
                 catch (Exception ex)
                 {
-                    Sengoku.Observability.OperationLog.Failure(ex);
+                    OperationLog.Failure(ex);
                     Console.WriteLine($"Error Occured populating Standing Data: {ex.Message}, {ex.StackTrace}");
                     continue;
                 }
@@ -780,7 +781,7 @@ namespace SengokuDispatcher.Library.Workflows.Players
             }
             catch (Exception ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 Console.WriteLine($"Unexpected Error Sending Onboarding Message {ex.Message} {ex.StackTrace}");
             }
         }
@@ -853,12 +854,12 @@ namespace SengokuDispatcher.Library.Workflows.Players
             }
             catch (NpgsqlException ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 throw new ApplicationException($"Database error occurred: {ex.StackTrace}", ex);
             }
             catch (Exception ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 Console.WriteLine($"Error While Processing: {ex.Message} - {ex.StackTrace}");
             }
             return 0;

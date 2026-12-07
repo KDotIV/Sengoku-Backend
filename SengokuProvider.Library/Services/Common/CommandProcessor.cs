@@ -1,4 +1,5 @@
-﻿using SengokuProvider.Library.Models.Common;
+﻿using Sengoku.Observability;
+using SengokuProvider.Library.Models.Common;
 
 namespace SengokuProvider.Library.Services.Common
 {
@@ -10,7 +11,7 @@ namespace SengokuProvider.Library.Services.Common
 
         public Task<T> ParseRequest<T>(T command) where T : ICommand
         {
-            using var operation = Sengoku.Observability.OperationLog.Step("Command.Validate");
+            using var operation = OperationLog.Step("Command.Validate");
             if (command == null)
             {
                 operation.Reject("CommandMissing");

@@ -69,13 +69,13 @@ public sealed class IntakeScheduleRunner(
         catch (Npgsql.NpgsqlException ex)
         {
             operation.Fail(ex);
-            Sengoku.Observability.OperationLog.Failure(ex);
+            OperationLog.Failure(ex);
             logger.LogError("Scheduled job {Job} failed accessing PostgreSQL (SQLSTATE {SqlState})", job, ex.SqlState);
         }
         catch (Exception ex)
         {
             operation.Fail(ex);
-            Sengoku.Observability.OperationLog.Failure(ex);
+            OperationLog.Failure(ex);
             logger.LogError("Scheduled job {Job} failed ({ErrorType})", job, ex.GetType().Name);
         }
     }

@@ -70,7 +70,7 @@ namespace SengokuDispatcher.Library.Handlers
                 }
                 catch (Exception ex)
                 {
-                    Sengoku.Observability.OperationLog.Failure(ex);
+                    OperationLog.Failure(ex);
                     Console.WriteLine($"Error while Processing EventData Integrity {ex.Message} - {ex.StackTrace}");
                 }
             }
@@ -100,7 +100,7 @@ namespace SengokuDispatcher.Library.Handlers
                 }
                 catch (Exception ex)
                 {
-                    Sengoku.Observability.OperationLog.Failure(ex);
+                    OperationLog.Failure(ex);
                     _log.LogError($"Error renewing message lock: {ex.Message}", ex);
                 }
             }
@@ -146,7 +146,7 @@ namespace SengokuDispatcher.Library.Handlers
             }
             catch (Exception ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 _log.LogError("Command processing failed for message {MessageId} ({ErrorType})", args.Message.MessageId, ex.GetType().Name);
                 await args.DeadLetterMessageAsync(args.Message, ex.Message, ex.StackTrace?.ToString());
                 cts.Cancel();
@@ -215,7 +215,7 @@ namespace SengokuDispatcher.Library.Handlers
             }
             catch (JsonException ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 _log.LogError(ex.Message);
             }
             return null;
