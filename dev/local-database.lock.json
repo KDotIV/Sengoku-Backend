@@ -1,0 +1,10 @@
+{
+  "formatVersion": 1,
+  "organization": "https://dev.azure.com/BattleLedger",
+  "project": "Sengoku",
+  "feed": "sengoku-private",
+  "package": "sengoku-local-database",
+  "version": null,
+  "manifestSha256": null,
+  "postgresMajor": 18
+}

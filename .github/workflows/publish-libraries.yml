@@ -15,6 +15,11 @@ on:
         required: true
         default: false
         type: boolean
+      bootstrap_database_assets:
+        description: One-time private historical SQL copy only; skips library and QA snapshot publication
+        required: true
+        default: false
+        type: boolean
       release_notes:
         description: Release notes retained with checksums and source commit
         required: true
@@ -31,7 +36,7 @@ env:
   AZURE_CORE_OUTPUT: none
 jobs:
   gate:
-    if: github.repository == 'KDotIV/Sengoku-Backend'
+    if: github.repository == 'KDotIV/Sengoku-Backend' && !(github.event_name == 'workflow_dispatch' && inputs.bootstrap_database_assets)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -148,3 +153,113 @@ jobs:
             artifacts/nuget/evidence/Dispatcher.packages.lock.json
             artifacts/nuget/evidence/private-feed/consumer-verification.json
             artifacts/nuget/evidence/release-notes.md
+  database-snapshot:
+    needs: [gate, publish]
+    if: needs.gate.outputs.publish == 'true' && vars.LOCAL_DATABASE_SNAPSHOTS_ENABLED == 'true' && github.repository == 'KDotIV/Sengoku-Backend' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    concurrency:
+      group: private-database-version-${{ needs.gate.outputs.version }}
+      cancel-in-progress: false
+    env:
+      PACKAGE_VERSION: ${{ needs.gate.outputs.version }}
+      RELEASE_SOURCE: ${{ needs.gate.outputs.source }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.gate.outputs.source }}
+          persist-credentials: false
+      - name: Recheck current deployments before snapshot credentials
+        shell: pwsh
+        run: ./scripts/Resolve-LibraryRelease.ps1 -RequestedVersion $env:PACKAGE_VERSION -Publish -RequireReady
+      - name: Install the reviewed Azure DevOps CLI extension
+        shell: pwsh
+        run: |
+          az extension add --name azure-devops --version 1.0.2 --only-show-errors --output none
+          if ($LASTEXITCODE -ne 0) { throw 'Azure DevOps CLI extension installation failed.' }
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: b33c99fb-812f-4eac-b0ee-20c6a146116e
+          tenant-id: 22d4bb2e-1538-4fc1-a991-586254084c2e
+          allow-no-subscriptions: true
+      - name: Reuse an existing version or prepare private snapshot assets
+        id: snapshot
+        shell: pwsh
+        env:
+          PRIVATE_DATABASE_FIXTURES_B64: ${{ secrets.PRIVATE_DATABASE_FIXTURES_B64 }}
+        run: ./scripts/Publish-LocalDatabaseSnapshot.ps1 -Phase Prepare -Version $env:PACKAGE_VERSION -SourceRevision $env:RELEASE_SOURCE
+      - name: Read QA using the existing deployment identity
+        if: steps.snapshot.outputs.snapshot_required == 'true'
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Capture QA read-only and validate the sanitized snapshot
+        if: steps.snapshot.outputs.snapshot_required == 'true'
+        shell: pwsh
+        run: ./scripts/Export-QaDatabaseSnapshot.ps1 -Version $env:PACKAGE_VERSION -SourceRevision $env:RELEASE_SOURCE
+      - name: Restore the existing package publisher identity
+        if: steps.snapshot.outputs.snapshot_required == 'true'
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: b33c99fb-812f-4eac-b0ee-20c6a146116e
+          tenant-id: 22d4bb2e-1538-4fc1-a991-586254084c2e
+          allow-no-subscriptions: true
+      - name: Publish the validated immutable snapshot and verify its download
+        if: steps.snapshot.outputs.snapshot_required == 'true'
+        shell: pwsh
+        run: ./scripts/Publish-LocalDatabaseSnapshot.ps1 -Phase Publish -Version $env:PACKAGE_VERSION -SourceRevision $env:RELEASE_SOURCE
+      # This repository is public. Never upload dumps, SQL, policy files or private logs.
+      - name: Retain snapshot hashes and source evidence only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: database-release-evidence-${{ github.run_id }}
+          retention-days: 90
+          path: artifacts/database-evidence/database-release.json
+  bootstrap-database-assets:
+    if: github.event_name == 'workflow_dispatch' && inputs.bootstrap_database_assets && github.repository == 'KDotIV/Sengoku-Backend' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: private-database-bootstrap-${{ inputs.version }}
+      cancel-in-progress: false
+    env:
+      PACKAGE_VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify bootstrap security and package contracts
+        shell: pwsh
+        run: ./tests/Test-PrivateDatabaseBootstrap.ps1
+      - name: Install the reviewed Azure DevOps CLI extension
+        shell: pwsh
+        run: |
+          az extension add --name azure-devops --version 1.0.2 --only-show-errors --output none
+          if ($LASTEXITCODE -ne 0) { throw 'Azure DevOps CLI extension installation failed.' }
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: b33c99fb-812f-4eac-b0ee-20c6a146116e
+          tenant-id: 22d4bb2e-1538-4fc1-a991-586254084c2e
+          allow-no-subscriptions: true
+      - name: Copy existing private SQL into the one-time bootstrap package
+        shell: pwsh
+        env:
+          PRIVATE_DATABASE_FIXTURES_B64: ${{ secrets.PRIVATE_DATABASE_FIXTURES_B64 }}
+        run: ./scripts/Bootstrap-PrivateDatabaseAssets.ps1 -Action Publish -Version $env:PACKAGE_VERSION
+      - name: Retain bootstrap version and manifest hash only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: database-bootstrap-evidence-${{ github.run_id }}
+          retention-days: 90
+          path: artifacts/database-bootstrap-evidence/bootstrap-release.json

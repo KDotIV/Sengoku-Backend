@@ -1,0 +1,226 @@
+#Requires -Version 7.4
+$ErrorActionPreference='Stop'
+$repo=Split-Path $PSScriptRoot
+. (Join-Path $repo 'scripts/Export-QaDatabaseSnapshot.ps1') -Version '1.2.3' -SourceRevision ('a'*40)
+$work=Join-Path $repo ('.local-e2e/release-unit-'+[Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $work -Force | Out-Null
+$script:checks=0
+function Assert([bool] $Condition,[string] $Message) { if (!$Condition) { throw $Message }; $script:checks++ }
+function Rejected([scriptblock] $Action,[string] $Message) {
+    try { & $Action | Out-Null } catch { Assert ($_.Exception.Message -like "*$Message*") "Unexpected rejection: $($_.Exception.Message)"; return }
+    throw "Expected rejection: $Message"
+}
+$marker='synthetic-secret-:with\escaping;value'
+$goodConnection='Host=alexandia-qa.postgres.database.azure.com;Database=qa;Username=qa_reader;Password="'+$marker+'";SSL Mode=Require'
+$settings=@([pscustomobject]@{name='ConnectionStrings__AlexandriaConnectionString';value=$goodConnection})
+$legacy=@([pscustomobject]@{name='AlexandriaConnectionString';connectionString='Host=wrong.example;Database=prod;Username=unused;Password=unused'})
+try {
+    $mapped=Get-QaSnapshotConnection $settings $legacy
+    Assert ($mapped.password -ceq $marker -and $mapped.host -ceq 'alexandia-qa.postgres.database.azure.com') 'Explicit QA settings must take precedence and preserve quoted passwords.'
+    $fallback=@([pscustomobject]@{name='AlexandriaConnectionString';connectionString=$goodConnection})
+    Assert ((Get-QaSnapshotConnection @() $fallback).database -ceq 'qa') 'Connection-string fallback must work when explicit settings are absent.'
+    Rejected { Get-QaSnapshotConnection @() $legacy } 'restricted to the reviewed QA'
+    Rejected { Get-QaSnapshotConnection @([pscustomobject]@{name='ConnectionStrings:AlexandriaConnectionString';value=$legacy[0].connectionString}) $fallback } 'restricted to the reviewed QA'
+    Rejected { Get-QaSnapshotConnection ($settings+$settings) @() } 'unambiguous'
+    Rejected { Get-QaSnapshotConnection @([pscustomobject]@{name=$settings[0].name;value=$goodConnection.Replace('Database=qa','Database=prod')}) @() } 'restricted to the reviewed QA'
+    Rejected { Get-QaSnapshotConnection @([pscustomobject]@{name=$settings[0].name;value=$goodConnection+';Port=5433'}) @() } 'restricted to the reviewed QA'
+    Rejected { Get-QaSnapshotConnection @([pscustomobject]@{name=$settings[0].name;value='not a connection'}) @() } 'value suppressed'
+    $credentialDir=Join-Path $work 'credentials'
+    Write-QaSnapshotCredentials $mapped $credentialDir
+    $service=Get-Content (Join-Path $credentialDir 'qa.pg_service.conf') -Raw
+    $passwordFile=Get-Content (Join-Path $credentialDir 'qa.pgpass') -Raw
+    Assert ($service.Contains('default_transaction_read_only=on') -and $service.Contains('sslmode=verify-full')) 'Capture must enforce read-only transactions and verified TLS.'
+    $roots=Get-Content (Join-Path $credentialDir 'qa-roots.pem') -Raw
+    Assert ($roots.Contains('BEGIN CERTIFICATE') -and !$roots.Contains('PRIVATE KEY') -and $service.Contains('sslrootcert=/run/secrets/qa-roots.pem')) 'The container must receive only public certificates from the host trusted root store.'
+    Assert ($passwordFile.Contains('synthetic-secret-\:with\\escaping;value')) 'libpq passwords must escape colon and backslash.'
+    $testOwner=[Guid]::NewGuid().ToString('N')
+    $captureArgs=Get-QaSnapshotCaptureArguments $credentialDir "sengoku-qa-capture-$testOwner" $testOwner
+    Assert (!(($captureArgs -join ' ').Contains($marker)) -and !(($captureArgs -join ' ').Contains('qa_reader'))) 'Docker argv must not contain source credentials.'
+    Assert ('--no-password' -in $captureArgs -and ($captureArgs -join ' ').Contains('umask 077')) 'Capture must be noninteractive and give libpq a private Linux credential copy.'
+    Assert (($captureArgs -join ' ').Contains('pg_dump') -and !($captureArgs -join ' ').Contains('pg_restore')) 'Only the read-only dump tool may contact QA.'
+    Assert ("sengoku-qa-capture-$testOwner" -in $captureArgs -and "io.sengoku.snapshot-capture.owner=$testOwner" -in $captureArgs) 'Capture containers require an invocation-specific name and ownership label.'
+    Rejected { Get-QaSnapshotCaptureArguments $credentialDir 'unrelated-container' $testOwner } 'Invalid QA capture'
+    foreach ($endpoint in @('unix:///var/run/docker.sock','npipe:////./pipe/dockerDesktopLinuxEngine','tcp://127.0.0.1:2375','tcp://[::1]:2375')) {
+        Assert-QaSnapshotLocalDockerEndpoint $endpoint
+        Assert $true 'A local Docker endpoint must be accepted.'
+    }
+    foreach ($endpoint in @('npipe:////remote-host/pipe/docker_engine','tcp://remote-host:2375','tcp://localhost.example:2375','unix://remote-host/socket','ssh://host')) {
+        Rejected { Assert-QaSnapshotLocalDockerEndpoint $endpoint } 'requires a local Docker engine'
+    }
+
+    # Exercise real child-process environment scoping, suppression and timeouts without network access.
+    $pwsh=(Get-Process -Id $PID).Path
+    $oldEnvironment=$env:AZURE_DEVOPS_EXT_PAT
+    $env:AZURE_DEVOPS_EXT_PAT='ambient-token-must-not-propagate'
+    try {
+        $child=Invoke-SnapshotProcess $pwsh @('-NoProfile','-NonInteractive','-Command','$env:AZURE_DEVOPS_EXT_PAT') -Environment @{AZURE_DEVOPS_EXT_PAT='short-lived-test-token'}
+        Assert ($child.Trim() -ceq 'short-lived-test-token' -and $env:AZURE_DEVOPS_EXT_PAT -ceq 'ambient-token-must-not-propagate') 'Explicit child tokens must not modify the parent environment.'
+        $empty=Invoke-SnapshotProcess $pwsh @('-NoProfile','-NonInteractive','-Command','$env:AZURE_DEVOPS_EXT_PAT')
+        Assert ([string]::IsNullOrWhiteSpace($empty)) 'Ambient PAT credentials must not leak into unrelated child commands.'
+        Rejected { Invoke-SnapshotProcess $pwsh @('-NoProfile','-NonInteractive','-Command','[Console]::Error.Write("private-sensitive-error"); exit 7') } 'private command output suppressed'
+        Rejected { Invoke-SnapshotProcess $pwsh @('-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 10') -TimeoutSeconds 1 } 'timed out'
+        Assert ($env:AZURE_DEVOPS_EXT_PAT -ceq 'ambient-token-must-not-propagate') 'Failure paths must leave parent credentials unchanged.'
+        $scoped=Invoke-WithSnapshotFeedToken 'short-lived-test-token' { $env:AZURE_DEVOPS_EXT_PAT }
+        Assert ($scoped -ceq 'short-lived-test-token' -and $env:AZURE_DEVOPS_EXT_PAT -ceq 'ambient-token-must-not-propagate') 'Pinned Sync must receive a scoped token and restore the original environment.'
+        Rejected { Invoke-WithSnapshotFeedToken 'short-lived-test-token' { throw 'synthetic Sync failure' } } 'synthetic Sync failure'
+        Assert ($env:AZURE_DEVOPS_EXT_PAT -ceq 'ambient-token-must-not-propagate') 'Failed pinned Sync must also restore its token environment.'
+    } finally { $env:AZURE_DEVOPS_EXT_PAT=$oldEnvironment }
+
+    # Feed absence is only a complete authenticated inventory with no matching version.
+    $script:inventory=@{count=0;value=@()}
+    function Invoke-SnapshotFeedRequest { param($Uri,$Token) if ($script:feedFailure) { throw 'feed unavailable' }; return $script:inventory }
+    Assert (!(Test-SnapshotVersionExists '1.2.3' 'test-token')) 'An empty authenticated feed may create a new version.'
+    $script:feedFailure=$true
+    Rejected { Test-SnapshotVersionExists '1.2.3' 'test-token' } 'feed unavailable'
+    $script:feedFailure=$false
+    $script:inventory=@{count=2;value=@()}
+    Rejected { Test-SnapshotVersionExists '1.2.3' 'test-token' } 'incomplete'
+    $script:inventory=@{count=1;value=@(@{name='sengoku-local-database';versions=@(@{version='1.2.3';isDeleted=$true})})}
+    Rejected { Test-SnapshotVersionExists '1.2.3' 'test-token' } 'deleted'
+    $script:inventory.value[0].versions[0].isDeleted=$false
+    Assert (Test-SnapshotVersionExists '1.2.3' 'test-token') 'A listed exact immutable version must be recognized.'
+
+    # Gate checks must happen before publisher credentials or source access.
+    $script:release=@{ready=$true;publish=$true;version='1.2.3';sourceCommit=('a'*40)}
+    $script:commandCalls=@(); $script:dirty=''; $script:head='a'*40
+    function Get-CurrentLibraryReleasePlan { param($RequestedVersion,$PublishRequested) return $script:release }
+    function Invoke-SnapshotProcess { param($Command,$Arguments,$Environment=@{},$OutputPath,$TimeoutSeconds)
+        $script:commandCalls+=,@{Command=$Command;Arguments=$Arguments;Environment=$Environment}
+        if ($Command -eq 'git') { if ('rev-parse' -in $Arguments) { return $script:head }; return $script:dirty }
+        throw 'Unexpected external command in gate test.'
+    }
+    $null=Assert-SnapshotRelease '1.2.3' ('a'*40)
+    Assert ($commandCalls.Count -eq 2) 'Authorized releases must verify checkout source and cleanliness.'
+    $script:release.ready=$false; $script:commandCalls=@()
+    Rejected { Assert-SnapshotRelease '1.2.3' ('a'*40) } 'Both current deployment'
+    Assert ($commandCalls.Count -eq 0) 'Failed deployment gates must reject before external commands.'
+    $script:release.ready=$true; $script:dirty=' M changed.cs'
+    Rejected { Assert-SnapshotRelease '1.2.3' ('a'*40) } 'clean and match'
+    $script:dirty=''; $script:head='b'*40
+    Rejected { Assert-SnapshotRelease '1.2.3' ('a'*40) } 'clean and match'
+    $script:head='a'*40
+    Rejected { Assert-SnapshotRelease '1.2.4' ('a'*40) } 'Both current deployment'
+
+    # These are deliberately non-restorable package-metadata fixtures; Docker producer tests cover real dumps.
+    $assets=Join-Path $work 'database'
+    $assetNames=@('schema/local-baseline.sql','schema/local-seed.sql','schema/event-feed-calendar-current.sql','schema/event-feed-tables-before.sql','schema/event-feed-functions-before.sql',
+        'migrations/001_bracket_processing.sql','migrations/002_bracket_matchup_keys.sql','migrations/003_bracket_runner_snapshots.sql','migrations/004_league_scoring.sql',
+        'migrations/20261006_user_startgg_profile.sql','migrations/20261009_user_authentication.sql','migrations/20261010_registration_bracket_e2e.sql','migrations/20261020_shared_event_feeds.sql','local/sanitize.sql','local/validate.sql')
+    foreach ($name in $assetNames) { $path=Join-Path $assets $name; New-Item -ItemType Directory -Path (Split-Path $path) -Force | Out-Null; Set-Content $path '-- Synthetic release metadata test.' }
+    Assert-SnapshotRequiredAssets $assets
+    Remove-Item (Join-Path $assets 'migrations/004_league_scoring.sql')
+    Rejected { Assert-SnapshotRequiredAssets $assets } '004_league_scoring.sql'
+    Set-Content (Join-Path $assets 'migrations/004_league_scoring.sql') '-- Synthetic migration.'
+    $dump=Join-Path $work 'source.dump'; [IO.File]::WriteAllText($dump,'PGDMPmetadata-test')
+    $evidence=Join-Path $work 'evidence.json'
+    @{formatVersion=1;datasetKind='sanitized-qa';policyVersion='qa-local-v1';sourceRevision=('a'*40);snapshotSha256=(Get-FileHash $dump).Hash.ToLowerInvariant();postgresMajor=18;validatedAt=[DateTimeOffset]::UtcNow.ToString('O');
+        checks=@{restore='passed';credentials='passed';sessions='passed';destinations='passed';pendingWork='passed';syntheticAdmin='passed'}} | ConvertTo-Json | Set-Content $evidence
+    $package=& (Join-Path $repo 'scripts/Export-LocalDatabaseArtifact.ps1') -SnapshotPath $dump -DatabaseRoot $assets -SanitizationEvidencePath $evidence -OutputDirectory (Join-Path $work 'source-package') -Version '1.2.3' -PolicyVersion 'qa-local-v1' -SourceRevision ('a'*40) -DatasetKind sanitized-qa
+    $script:packageSource=$package.PackagePath; $script:gateCalls=0; $script:publishCalls=0; $script:downloadCalls=0; $script:forceGateFailure=$false
+    function Assert-SnapshotRelease { param($ReleaseVersion,$Revision) $script:gateCalls++; if ($script:forceGateFailure) { throw 'gate denied' }; return $script:release }
+    function Get-SnapshotPublisherToken { return 'short-lived-test-token' }
+    function Write-SnapshotReleaseEvidence { param($Artifact,$Directory,$Existing) $script:lastEvidence=@{Artifact=$Artifact;Existing=$Existing} }
+    function Invoke-SnapshotProcess { param($Command,$Arguments,$Environment=@{},$OutputPath,$TimeoutSeconds)
+        if ($Command -ne 'az' -or $Arguments[0] -ne 'artifacts') { throw 'Unexpected external command in publication test.' }
+        Assert ($Environment.AZURE_DEVOPS_EXT_PAT -ceq 'short-lived-test-token') 'Universal CLI requires its explicit short-lived publisher token.'
+        Assert (!(($Arguments -join ' ').Contains('short-lived-test-token'))) 'Token must never be in child command arguments.'
+        if ($Arguments[2] -eq 'download') {
+            $script:downloadCalls++; $target=$Arguments[[Array]::IndexOf($Arguments,'--path')+1]
+            Get-ChildItem -LiteralPath $script:packageSource -Force | Copy-Item -Destination $target -Recurse
+        } elseif ($Arguments[2] -eq 'publish') { $script:publishCalls++ } else { throw 'Unexpected universal operation.' }
+    }
+    $existingWork=Join-Path $work 'duplicate-release'
+    $duplicate=Invoke-SnapshotRelease Prepare '1.2.3' ('a'*40) $existingWork
+    Assert (!$duplicate.Required -and $publishCalls -eq 0 -and $downloadCalls -eq 1) 'Duplicate completion events must verify existing bytes and skip recapture/publication.'
+    Assert (!(Test-Path (Join-Path $existingWork 'database'))) 'An existing release must skip asset bootstrap and therefore skip QA capture.'
+    Rejected { Invoke-SnapshotRelease Prepare '1.2.3' ('b'*40) (Join-Path $work 'wrong-source') } 'different source revision'
+    $script:forceGateFailure=$true
+    $before=$downloadCalls
+    Rejected { Invoke-SnapshotRelease Prepare '1.2.3' ('a'*40) (Join-Path $work 'gate-failure') } 'gate denied'
+    Assert ($downloadCalls -eq $before) 'A failing release gate must prevent any feed download.'
+    $script:forceGateFailure=$false
+    $publishWork=Join-Path $work 'new-release'; New-Item -ItemType Directory $publishWork | Out-Null
+    Copy-Item -LiteralPath $package.PackagePath -Destination (Join-Path $publishWork 'package') -Recurse
+    $script:inventory=@{count=0;value=@()}; $before=$gateCalls
+    $published=Invoke-SnapshotRelease Publish '1.2.3' ('a'*40) $publishWork
+    Assert ($publishCalls -eq 1 -and $gateCalls -eq $before+2 -and !$lastEvidence.Existing) 'New publication must recheck the gate immediately before upload and verify its download.'
+    $script:inventory=@{count=1;value=@(@{name='sengoku-local-database';versions=@(@{version='1.2.3';isDeleted=$false})})}
+    $null=Invoke-SnapshotRelease Publish '1.2.3' ('a'*40) $publishWork
+    Assert ($publishCalls -eq 1 -and $lastEvidence.Existing) 'Identical retry after upload must verify a no-op.'
+    Add-Content (Join-Path $publishWork 'package/manifest.json') ' '
+    Rejected { Invoke-SnapshotRelease Publish '1.2.3' ('a'*40) $publishWork } 'collision has different bytes'
+    Assert ($publishCalls -eq 1) 'Immutable version collisions must never trigger an overwrite.'
+
+    # Capture orchestration uses mock source/tool boundaries; no Azure or database connection is opened.
+    $captureWork=Join-Path $work 'capture'; New-Item -ItemType Directory $captureWork | Out-Null
+    Copy-Item -LiteralPath $assets -Destination (Join-Path $captureWork 'database') -Recurse
+    @{version='1.2.3';sourceRevision=('a'*40);policyVersion='qa-local-v1';databaseRoot=(Join-Path $captureWork 'database')} | ConvertTo-Json | Set-Content (Join-Path $captureWork 'prepared.json')
+    $script:captureCommands=@(); $script:producerFails=$false; $script:captureFailure=$null
+    $script:captureRecord=$null; $script:captureRemovals=0; $script:wrongCaptureOwner=$false; $script:cleanupFails=$false
+    function Assert-QaSnapshotLiveRevision { param($Revision) Assert ($Revision -ceq ('a'*40)) 'Live readiness must use the release revision.' }
+    function Invoke-QaSnapshotProducer { param($RawDump,$Assets,$ReleaseVersion,$PolicyVersion,$Revision,$Output)
+        Assert (Test-Path $RawDump) 'Raw capture must exist only while the isolated sanitizer runs.'
+        Assert ($PolicyVersion -ceq 'qa-local-v1') 'The producer must reuse the pinned policy version.'
+        if ($script:producerFails) { throw 'synthetic sanitizer rejection' }
+    }
+    function Invoke-SnapshotProcess { param($Command,$Arguments,$Environment=@{},$OutputPath,$TimeoutSeconds)
+        $script:captureCommands+=,@{Command=$Command;Arguments=$Arguments}
+        if ($Command -eq 'docker' -and $Arguments[0] -eq 'context') { if ($Arguments[1] -eq 'show') { return 'default' }; return 'unix:///var/run/docker.sock' }
+        if ($Command -eq 'az') {
+            Assert ('sengoku-alexandria-qa' -in $Arguments -and 'Alexandria' -in $Arguments) 'QA config reads must target only the reviewed App Service.'
+            if ('appsettings' -in $Arguments) { return ConvertTo-Json -InputObject $settings }; return ConvertTo-Json -InputObject $legacy
+        }
+        if ($Command -eq 'docker' -and $Arguments[0] -eq 'run') {
+            $name=$Arguments[[Array]::IndexOf($Arguments,'--name')+1]
+            $label=$Arguments[[Array]::IndexOf($Arguments,'--label')+1]
+            $owner=$label.Substring('io.sengoku.snapshot-capture.owner='.Length)
+            Assert ($name -ceq "sengoku-qa-capture-$owner") 'Each capture name must bind to its ownership label.'
+            $script:captureRecord=@{Name=$name;Id=('c'*64);Owner=$(if ($script:wrongCaptureOwner) { 'd'*32 } else { $owner })}
+            [IO.File]::WriteAllText($OutputPath,'PGDMPmockcapture')
+            if ($script:captureFailure) { throw $script:captureFailure }
+            $script:captureRecord=$null # Normal --rm completion removes the container.
+            return
+        }
+        if ($Command -eq 'docker' -and $Arguments[0] -eq 'ps') {
+            if (!$script:captureRecord) { return '' }
+            Assert ("name=^/$($script:captureRecord.Name)$" -in $Arguments) 'Cleanup must query only the generated exact container name.'
+            return $script:captureRecord.Id+'|'+$script:captureRecord.Owner
+        }
+        if ($Command -eq 'docker' -and $Arguments[0] -eq 'rm') {
+            Assert ($Arguments[-1] -ceq $script:captureRecord.Id -and '--force' -in $Arguments -and '--volumes' -in $Arguments) 'Cleanup must remove the verified immutable container ID and its anonymous volumes.'
+            if ($script:cleanupFails) { throw 'synthetic Docker cleanup unavailable' }
+            $script:captureRemovals++; $script:captureRecord=$null
+            return
+        }
+        throw 'Unexpected external command in capture test.'
+    }
+    Invoke-QaSnapshotCapture '1.2.3' ('a'*40) $captureWork
+    Assert (@(Get-ChildItem $captureWork -Filter 'qa-*.dump').Count -eq 0 -and @(Get-ChildItem $captureWork -Filter 'credentials-*').Count -eq 0) 'Successful capture must remove raw dumps and credential files.'
+    $script:producerFails=$true
+    Rejected { Invoke-QaSnapshotCapture '1.2.3' ('a'*40) $captureWork } 'synthetic sanitizer rejection'
+    Assert (@(Get-ChildItem $captureWork -Filter 'qa-*.dump').Count -eq 0 -and @(Get-ChildItem $captureWork -Filter 'credentials-*').Count -eq 0) 'Rejected sanitization must also remove raw dumps and credentials.'
+    $script:producerFails=$false
+    foreach ($failure in @('synthetic capture command failed','synthetic capture timed out')) {
+        $script:captureFailure=$failure; $before=$captureRemovals
+        Rejected { Invoke-QaSnapshotCapture '1.2.3' ('a'*40) $captureWork } $failure
+        Assert ($captureRemovals -eq $before+1 -and !$captureRecord) 'Failed or timed-out Docker clients must not leave a credential-bearing container.'
+        Assert (@(Get-ChildItem $captureWork -Filter 'qa-*.dump').Count -eq 0 -and @(Get-ChildItem $captureWork -Filter 'credentials-*').Count -eq 0) 'Failed captures must remove host credentials and partial data.'
+    }
+    $script:wrongCaptureOwner=$true; $before=$captureRemovals
+    Rejected { Invoke-QaSnapshotCapture '1.2.3' ('a'*40) $captureWork } 'ownership changed'
+    Assert ($captureRemovals -eq $before) 'Capture cleanup must not remove an unrelated replacement container.'
+    Assert (@(Get-ChildItem $captureWork -Filter 'credentials-*').Count -eq 0) 'Ownership refusal must still remove source credentials.'
+    $script:wrongCaptureOwner=$false; $script:cleanupFails=$true
+    Rejected { Invoke-QaSnapshotCapture '1.2.3' ('a'*40) $captureWork } 'synthetic Docker cleanup unavailable'
+    Assert (@(Get-ChildItem $captureWork -Filter 'qa-*.dump').Count -eq 0 -and @(Get-ChildItem $captureWork -Filter 'credentials-*').Count -eq 0) 'Unavailable Docker cleanup must still remove host source credentials and raw data.'
+    $script:cleanupFails=$false; $script:captureFailure=$null; $script:captureRecord=$null
+    Assert (!(($captureCommands | ConvertTo-Json -Depth 5).Contains($marker))) 'No capture command argument may expose a password.'
+    $workflow=Get-Content (Join-Path $repo '.github/workflows/publish-libraries.yml') -Raw
+    Assert ($workflow.Contains('needs: [gate, publish]') -and $workflow.Contains("vars.LOCAL_DATABASE_SNAPSHOTS_ENABLED == 'true'")) 'Snapshot CI must follow successful publication and the explicit bootstrap switch.'
+    Assert ($workflow.Contains('path: artifacts/database-evidence/database-release.json')) 'Public evidence retention must contain only the specific hash/source report.'
+    Write-Host "PASS $script:checks local database release checks (mocked cloud/database boundaries)."
+} finally {
+    $checked=[IO.Path]::GetFullPath($work); $parent=[IO.Path]::GetFullPath((Join-Path $repo '.local-e2e'))
+    if ([IO.Path]::GetDirectoryName($checked) -cne $parent -or [IO.Path]::GetFileName($checked) -notmatch '^release-unit-[a-f0-9]{32}$') { throw 'Refusing unexpected release test cleanup.' }
+    Remove-Item -LiteralPath $checked -Recurse -Force
+}
