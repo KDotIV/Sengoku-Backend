@@ -102,7 +102,7 @@ existing PR branch: no parent-ID child reservations, validated child metadata, a
 parent/address batches, shared venue resolution and explicit online-only null addresses.
 Offline, hybrid and unknown attendance require a venue/street field. Private migration
 005 is required; it has passed local PostgreSQL 16/18 application and repeatability checks.
-The final full Docker regression/PostgreSQL/HTTPS run passed, including 64 catalog checks
+The P2 follow-up full Docker regression/PostgreSQL/HTTPS run passed, including 87 catalog checks
 and 48 release automation checks. This is local evidence: the repair is not deployed and
 QA migration/cleanup have not run. Private artifact `1.0.0-qa.20261207.2` was published and
 verified by a fresh download: it adds 005 and reviewed policies over byte-identical prior
@@ -114,6 +114,20 @@ Cleanup preparation is in progress. The owner approved removing invalid feed-can
 unreferenced strict placeholders; referenced addresses/history remain protected for repair
 or review. Broader online discovery, child/outbox atomicity and queue reliability remain
 later priorities; intake concurrency and disabled Junes polling are unchanged.
+The location-worker PR finding was reproduced on `af21ce9` and corrected: incomplete
+pages and exhausted 429 retries propagate their original failure instead of completing
+as empty intake. The original message reaches the existing dead-letter path; valid empty
+captures still complete. This does not implement automatic replay or a new retry policy.
+The worker regressions cover later-page GraphQL errors/missing data/metadata, bounded
+429 exhaustion, zero database/send effects, original-message settlement and valid controls.
+Namespace cleanup uses `using` directives; AGENTS.md now records that convention. The
+final incremental solution build after those edits passed with zero warnings/errors.
+Code commit `af21ce9` passed [hosted CI](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47757463429)
+and [CodeQL](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47757460010), including
+public artifact/Docker/package checks. Private integration was skipped on the PR; the
+full private workflow passed locally. CodeQL reported no new alerts in the changed code.
+Read-only QA inspection confirmed the prerequisites for Dispatcher-only maintenance while
+keeping Provider artwork and SCM available. Maintenance, migration and cleanup have not run.
 
 | Change / evidence | Current meaning |
 | --- | --- |

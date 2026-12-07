@@ -2,6 +2,7 @@ using ClosedXML.Excel;
 using SengokuDispatcher.Library.DiscordModels;
 using Microsoft.Extensions.Logging;
 using System.Text;
+using Sengoku.Observability;
 
 namespace SengokuDispatcher.Library.DiscordServices
 {
@@ -97,7 +98,7 @@ namespace SengokuDispatcher.Library.DiscordServices
                 }
                 catch (Exception ex)
                 {
-                    Sengoku.Observability.OperationLog.Failure(ex);
+                    OperationLog.Failure(ex);
                     _log.LogError(ex, "Failed to save report locally.");
                 }
             }

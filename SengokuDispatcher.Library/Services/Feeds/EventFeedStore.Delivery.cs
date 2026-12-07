@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.DataProtection;
 using SengokuProvider.Library.Services.Events;
 using SengokuProvider.Library.Models.Feeds;
 using System.Text.Json;
+using Sengoku.Observability;
 
 namespace SengokuDispatcher.Library.Services.Feeds;
 
@@ -77,8 +78,8 @@ public sealed partial class EventFeedStore
             }
         }
         // An administrator can retire a selected catalogue entry. Pause this feed without blocking other owners.
-        catch (ArgumentException) { status = "Failed"; outcome = "InvalidFiltersOrEventData"; Sengoku.Observability.OperationLog.Current?.Reject(outcome); }
-        Sengoku.Observability.OperationLog.Data(("FeedId", feed.Id), ("Outcome", outcome));
+        catch (ArgumentException) { status = "Failed"; outcome = "InvalidFiltersOrEventData"; OperationLog.Current?.Reject(outcome); }
+        OperationLog.Data(("FeedId", feed.Id), ("Outcome", outcome));
         var deliveryId = Guid.NewGuid();
         await conn.ExecuteAsync(Cmd("SELECT event_feed_enqueue_v2(@deliveryId,@id,@scheduled,@status,CAST(@payload AS jsonb),@outcome,CAST(@insertedIds AS integer[]))",
             new { deliveryId, id = feed.Id, scheduled = feed.NextRunAtUtc, status, payload, outcome, insertedIds = Array.Empty<int>() }));
@@ -98,7 +99,7 @@ public sealed partial class EventFeedStore
         if (processed.Length > 0 && !retainWork)
             await conn.ExecuteAsync(Cmd("DELETE FROM event_feed_edition_work WHERE subscription_id=@id AND edition_id=ANY(@processed)", new { id = feed.Id, processed }));
         await tx.CommitAsync(ct);
-        Sengoku.Observability.OperationLog.Event("Database.Committed", ("Committed", true));
+        OperationLog.Event("Database.Committed", ("Committed", true));
         return true;
     }, ct);
 
@@ -145,7 +146,7 @@ public sealed partial class EventFeedStore
     {
         var job = await ClaimNext(ct);
         if (job == null) return false;
-        Sengoku.Observability.OperationLog.Data(("MessageId", job.Id));
+        OperationLog.Data(("MessageId", job.Id));
         DeliveryResult result;
         try
         {
@@ -157,9 +158,9 @@ public sealed partial class EventFeedStore
         catch (ArgumentException) { result = new("Rejected"); }
         catch (JsonException) { result = new("Rejected"); }
         catch (Exception) { result = new("Unknown"); }
-        Sengoku.Observability.OperationLog.Data(("Outcome", result.Status));
-        if (result.Status == "Retry") Sengoku.Observability.OperationLog.Current?.Pending();
-        else if (result.Status != "Sent") Sengoku.Observability.OperationLog.Current?.Reject("DeliveryNotConfirmed");
+        OperationLog.Data(("Outcome", result.Status));
+        if (result.Status == "Retry") OperationLog.Current?.Pending();
+        else if (result.Status != "Sent") OperationLog.Current?.Reject("DeliveryNotConfirmed");
 
         // Finalize ambiguous cancellation even when shutdown cancelled the caller token.
         using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(15));

@@ -1,11 +1,18 @@
 using System.Net;
+using System.Reflection;
 using System.Text;
 using System.Text.Json;
+using Azure.Messaging.ServiceBus;
 using Dapper;
 using GraphQL.Client.Http;
 using GraphQL.Client.Serializer.Newtonsoft;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
+using Sengoku.Observability;
+using SengokuDispatcher.Library.Factories;
+using SengokuDispatcher.Library.Handlers;
 using SengokuDispatcher.Library.Services.Common.Interfaces;
 using SengokuDispatcher.Library.Workflows.Events;
 using SengokuProvider.Library.Models.Common;
@@ -70,6 +77,86 @@ static class CatalogIntakeChecks
             finally { fixture.GraphQlErrors = false; }
             Check(rejected && fixture.QueryCount == requests + 1, "partial GraphQL data is rejected without a hidden retry");
             Check(await Snapshot(db) == before && bus.Children.Count == sends, "partial GraphQL data causes no catalog or queue effects");
+        }
+
+        // Enter the real worker callback: an incomplete later page must reach its
+        // existing dead-letter path, never Complete or persist the earlier page.
+        foreach (var incomplete in new[] { "errors", "missingData", "missingPageInfo" })
+        {
+            var before = await Snapshot(db);
+            var queue = new RecordingBus();
+            using var location = new WorkflowFixture(connection, queue)
+            {
+                Pages = [new([Node(FirstId + 4, FirstId + 5, "2 Catalog Queue Regression Road", region.Name)]),
+                    new([Node(FirstId + 6, FirstId + 7, "4 Catalog Queue Regression Road", region.Name)],
+                        Errors: incomplete == "errors", MissingData: incomplete == "missingData", MissingPageInfo: incomplete == "missingPageInfo")]
+            };
+            var expectedMessage = incomplete switch
+            {
+                "errors" => "Start.gg returned an incomplete tournament response.",
+                "missingData" => "Start.gg returned no tournament data.",
+                _ => "Start.gg returned incomplete tournament page metadata."
+            };
+            var result = await location.ProcessLocationMessage();
+            Check(result.Failure is InvalidOperationException { InnerException: null } && result.Failure.Message == expectedMessage,
+                "incomplete later location page propagates its original exception type/message through the worker");
+            Check(result.Receiver.Completed.Count == 0 && result.Receiver.DeadLetters.Count == 1 &&
+                ReferenceEquals(result.Receiver.DeadLetters[0].Message, result.Message) && result.Receiver.DeadLetters[0].Reason == expectedMessage,
+                "incomplete location capture never completes and preserves the original work in the existing dead-letter path");
+            Check(location.QueryCount == 2 && location.RequestedPages.SequenceEqual([1, 2]),
+                "incomplete later location page is not silently retried or skipped");
+            Check(await Snapshot(db) == before && queue.Children.Count == 0,
+                "incomplete later location page writes no addresses, parents or children and sends no player work");
+        }
+
+        {
+            var before = await Snapshot(db);
+            var queue = new RecordingBus();
+            using var location = new WorkflowFixture(connection, queue)
+            {
+                Pages = [new([Node(FirstId + 4, FirstId + 5, "2 Catalog Queue Regression Road", region.Name)]),
+                    new([Node(FirstId + 6, FirstId + 7, "4 Catalog Queue Regression Road", region.Name)], Status: HttpStatusCode.TooManyRequests),
+                    new([Node(FirstId + 8, FirstId + 9, "8 Catalog Queue Regression Road", region.Name)])]
+            };
+            var result = await location.ProcessLocationMessage();
+            Check(result.Failure is GraphQLHttpRequestException { StatusCode: HttpStatusCode.TooManyRequests },
+                "exhausted later-page throttling preserves the original HTTP429 failure");
+            Check(result.Receiver.Completed.Count == 0 && result.Receiver.DeadLetters.Count == 1 &&
+                ReferenceEquals(result.Receiver.DeadLetters[0].Message, result.Message) && result.Receiver.DeadLetters[0].Reason == result.Failure?.Message,
+                "exhausted location throttling dead-letters the original work and never completes");
+            Check(location.QueryCount == 4 && location.RequestedPages.SequenceEqual([1, 2, 2, 2]),
+                "location retries are bounded to three attempts at the failed page and never advance beyond it");
+            Check(await Snapshot(db) == before && queue.Children.Count == 0,
+                "exhausted later-page throttling writes no catalog data and sends no player work");
+        }
+
+        // Complete multi-page and empty scans remain successful worker no-error paths.
+        {
+            var queue = new RecordingBus();
+            using var location = new WorkflowFixture(connection, queue)
+            {
+                Pages = [new([Node(FirstId + 120, FirstId + 121, "6 Catalog Queue Regression Road", region.Name)]),
+                    new([Node(FirstId + 122, FirstId + 123, "6 Catalog Queue Regression Road", region.Name)])]
+            };
+            var result = await location.ProcessLocationMessage();
+            Check(result.Failure is null && result.Receiver.Completed.Count == 1 && ReferenceEquals(result.Receiver.Completed[0], result.Message)
+                && result.Receiver.DeadLetters.Count == 0, "valid multi-page location work completes once without dead-lettering");
+            Check(location.QueryCount == 2 && location.RequestedPages.SequenceEqual([1, 2]), "valid location capture reads every page exactly once");
+            Check(await db.ExecuteScalarAsync<int>("SELECT count(*) FROM events WHERE link_id=ANY(@ids)", new { ids = new[] { FirstId + 120, FirstId + 122 } }) == 2
+                && await db.ExecuteScalarAsync<int>("SELECT count(*) FROM tournament_links WHERE id=ANY(@ids)", new { ids = new[] { FirstId + 121, FirstId + 123 } }) == 2
+                && await db.ExecuteScalarAsync<int>("SELECT count(*) FROM addresses WHERE address='6 Catalog Queue Regression Road'") == 1,
+                "valid multi-page location capture persists both pages and reuses their venue");
+            Check(queue.Children.SequenceEqual([FirstId + 121, FirstId + 123]), "valid multi-page work dispatches each real child once");
+        }
+        {
+            var before = await Snapshot(db);
+            var queue = new RecordingBus();
+            using var location = new WorkflowFixture(connection, queue) { Pages = [new([])] };
+            var result = await location.ProcessLocationMessage();
+            Check(result.Failure is null && result.Receiver.Completed.Count == 1 && ReferenceEquals(result.Receiver.Completed[0], result.Message)
+                && result.Receiver.DeadLetters.Count == 0, "valid empty location scan completes once without dead-lettering");
+            Check(location.QueryCount == 1 && location.RequestedPages.SequenceEqual([1]), "valid empty scan makes exactly one upstream request");
+            Check(await Snapshot(db) == before && queue.Children.Count == 0, "valid empty scan has no catalog or downstream effects");
         }
 
         // A real child may legitimately share an integer with an unrelated parent.
@@ -342,6 +429,27 @@ static class CatalogIntakeChecks
         }
     }
 
+    private sealed record GraphQlPage(Dictionary<string, object?>[] Nodes, bool Errors = false, bool MissingData = false, bool MissingPageInfo = false, HttpStatusCode Status = HttpStatusCode.OK);
+    private sealed record WorkerResult(ServiceBusReceivedMessage Message, SettlementReceiver Receiver, Exception? Failure);
+
+    private sealed class SettlementReceiver : ServiceBusReceiver
+    {
+        public List<ServiceBusReceivedMessage> Completed { get; } = [];
+        public List<(ServiceBusReceivedMessage Message, string Reason)> DeadLetters { get; } = [];
+        public override string EntityPath => "catalog-regression-event";
+        public override Task CompleteMessageAsync(ServiceBusReceivedMessage message, CancellationToken cancellationToken = default)
+        { Completed.Add(message); return Task.CompletedTask; }
+        public override Task DeadLetterMessageAsync(ServiceBusReceivedMessage message, string deadLetterReason, string? deadLetterErrorDescription = null, CancellationToken cancellationToken = default)
+        { DeadLetters.Add((message, deadLetterReason)); return Task.CompletedTask; }
+        public override Task RenewMessageLockAsync(ServiceBusReceivedMessage message, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public override ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private sealed class NoOpOperationSink : IOperationSink
+    {
+        public void Write(OperationPackage package) { }
+    }
+
     private sealed class WorkflowFixture : IDisposable
     {
         private readonly HttpClient _http;
@@ -349,8 +457,10 @@ static class CatalogIntakeChecks
         private readonly EventOperations _operations;
         private readonly EventQueryService _query;
         public Dictionary<string, object?>[] Nodes { get; set; } = [];
+        public GraphQlPage[]? Pages { get; set; }
         public bool GraphQlErrors { get; set; }
         public int QueryCount { get; private set; }
+        public List<int> RequestedPages { get; } = [];
 
         public WorkflowFixture(string connection, RecordingBus bus)
         {
@@ -372,6 +482,29 @@ static class CatalogIntakeChecks
 
         public Task<int> ImportParent(int id) => _operations.IntakeTournamentIdData(new LinkTournamentByEventIdCommand { EventLinkId = id, Topic = default });
         public Task<AddressData> ReadAddress(int id) => _query.GetAddressById(id);
+        public async Task<WorkerResult> ProcessLocationMessage()
+        {
+            using var services = new ServiceCollection().AddSingleton<IEventOperations>(_operations).BuildServiceProvider();
+            await using var client = new MemoryBus();
+            await using var receiver = new SettlementReceiver();
+            using var worker = new EventReceivedWorker(NullLogger<EventReceivedWorker>.Instance, new ConfigurationBuilder().Build(),
+                client, new EventHandlerFactory(services), new OperationLogger(new NoOpOperationSink(), new OperationDataPolicy()));
+            var command = new IntakeEventsByLocationCommand
+            {
+                PerPage = 1, StateCode = "GA", StartDate = (int)new DateTimeOffset(Start.AddDays(-1)).ToUnixTimeSeconds(),
+                EndDate = (int)new DateTimeOffset(Start.AddDays(1)).ToUnixTimeSeconds(), Topic = CommandRegistry.IntakeEventsByLocation
+            };
+            var message = ServiceBusModelFactory.ServiceBusReceivedMessage(
+                body: new BinaryData(JsonSerializer.Serialize(new { MessagePriority = 0, Command = command })), messageId: "catalog-location-regression");
+            // Reflection enters the production callback without starting a listener.
+            // SDK args/settlement, command parsing, factory and workflow remain real.
+            var handler = typeof(EventReceivedWorker).GetMethod("MessageHandler", BindingFlags.Instance | BindingFlags.NonPublic)
+                ?? throw new InvalidOperationException("Event worker callback was not found.");
+            Exception? failure = null;
+            try { await (Task)handler.Invoke(worker, [new ProcessMessageEventArgs(message, receiver, CancellationToken.None)])!; }
+            catch (Exception ex) { failure = ex; }
+            return new WorkerResult(message, receiver, failure);
+        }
         public async Task ImportLocation()
         {
             await _operations.IntakeTournamentData(new IntakeEventsByLocationCommand
@@ -393,9 +526,20 @@ static class CatalogIntakeChecks
                 if (!query.Contains("tournaments(", StringComparison.Ordinal) || !query.Contains("hasOfflineEvents", StringComparison.Ordinal))
                     throw new Exception("Catalog query must request the attendance evidence used for venue validation.");
                 fixture.QueryCount++;
-                var response = new { data = new { tournaments = new { nodes = fixture.Nodes,
-                    pageInfo = new { total = fixture.Nodes.Length, totalPages = 1, page = 1, perPage = 10 } } },
-                    errors = fixture.GraphQlErrors ? new[] { new { message = "Synthetic partial catalog response" } } : null };
+                var pageNumber = body.RootElement.GetProperty("variables").TryGetProperty("pagenum", out var pageValue) ? pageValue.GetInt32() : 1;
+                fixture.RequestedPages.Add(pageNumber);
+                if (fixture.Pages is { } pages && (pageNumber < 1 || pageNumber > pages.Length))
+                    throw new Exception("Unexpected location page request.");
+                var page = fixture.Pages?[pageNumber - 1];
+                if (page is { Status: not HttpStatusCode.OK })
+                    return new HttpResponseMessage(page.Status) { Content = new StringContent("Synthetic location rate limit", Encoding.UTF8, "text/plain") };
+                var nodes = page?.Nodes ?? fixture.Nodes;
+                var total = fixture.Pages?.Sum(item => item.Nodes.Length) ?? nodes.Length;
+                var perPage = body.RootElement.GetProperty("variables").TryGetProperty("perPage", out var sizeValue) ? sizeValue.GetInt32() : 10;
+                var response = new { data = page?.MissingData == true ? null : new { tournaments = new { nodes,
+                    pageInfo = page?.MissingPageInfo == true ? null : new { total,
+                        totalPages = total == 0 ? 0 : fixture.Pages?.Length ?? 1, page = pageNumber, perPage } } },
+                    errors = (page?.Errors ?? fixture.GraphQlErrors) ? new[] { new { message = "Synthetic partial catalog response" } } : null };
                 return new HttpResponseMessage(HttpStatusCode.OK)
                 {
                     Content = new StringContent(JsonSerializer.Serialize(response), Encoding.UTF8, "application/json")

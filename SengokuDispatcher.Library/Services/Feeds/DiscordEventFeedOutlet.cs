@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Options;
+using Sengoku.Observability;
 
 namespace SengokuDispatcher.Library.Services.Feeds;
 
@@ -77,7 +78,7 @@ public sealed class DiscordEventFeedOutlet(HttpClient client, IOptions<DiscordFe
         }
         catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or JsonException)
         {
-            Sengoku.Observability.OperationLog.Failure(ex);
+            OperationLog.Failure(ex);
             // Do not leak webhook tokens through transport exception messages.
             return new("Unknown");
         }

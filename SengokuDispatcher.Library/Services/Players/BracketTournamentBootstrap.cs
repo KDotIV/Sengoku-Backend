@@ -3,6 +3,7 @@ using GraphQL;
 using GraphQL.Client.Http;
 using Newtonsoft.Json.Linq;
 using Npgsql;
+using Sengoku.Observability;
 using SengokuProvider.Library.Models.Events;
 using SengokuProvider.Library.Services.Common;
 using SengokuDispatcher.Library.Workflows.Events;
@@ -43,7 +44,7 @@ public sealed class BracketTournamentBootstrap(string connectionString, GraphQLH
         }
         catch (NpgsqlException ex)
         {
-            Sengoku.Observability.OperationLog.Failure(ex);
+            OperationLog.Failure(ex);
             logger?.LogError("Tournament bootstrap failed for event {EventId} (SQLSTATE {SqlState})", id, ex.SqlState);
             throw new ApplicationException("Unable to prepare the bracket tournament.", ex);
         }

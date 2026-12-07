@@ -90,6 +90,8 @@ passwords, tokens or keys in chat; use local sign-in or the existing secret-mana
   response mapping. Put workflow, ownership, database, scheduling and cache decisions in
   application services/stores. Never expose database/store objects through a controller.
 - Reuse existing categories/files when practical; do not create unnecessary `.cs` files.
+- Prefer `using` directives over fully qualified type names when the name is unambiguous.
+  Qualify a type only when needed to resolve a naming conflict or another compiler requirement.
 - Keep class-level constants/static fields and instance fields together at the top of the
   class, before constructors and methods. Follow the file's existing member ordering and
   formatting; do not insert shared query constants between unrelated methods. Preserve

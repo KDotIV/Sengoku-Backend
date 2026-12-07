@@ -18,6 +18,7 @@ using SengokuDispatcher.Library.Workflows.Events;
 using SengokuDispatcher.Library.Models.Messaging;
 using System.Globalization;
 using System.Text.RegularExpressions;
+using Sengoku.Observability;
 
 namespace SengokuDispatcher.Library.Workflows.Legends;
 
@@ -93,7 +94,7 @@ public class LegendsOperations : ILegendsOperations
             }
             catch (Exception ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 Console.WriteLine($"Error While Generating New Legend for PlayerID: {standing.TournamentLinks.PlayerId} - {ex.Message}");
                 var player = await _playerQuery.GetPlayerDataById(standing.TournamentLinks.PlayerId);
                 await SendPlayerIntakeMessage(player.PlayerLinkID, player.PlayerName);
@@ -141,7 +142,7 @@ public class LegendsOperations : ILegendsOperations
                 ? "Successfully Registered!" : "User already registered";
         }
         catch (Exception ex) {
-            Sengoku.Observability.OperationLog.Failure(ex); return ex.Message; }
+            OperationLog.Failure(ex); return ex.Message; }
     }
 
     public async Task<bool> AddLeagueToUser(int leagueId, int userId)
@@ -168,7 +169,7 @@ public class LegendsOperations : ILegendsOperations
     {
         try { await _eventQuery.GetTournamentLinksById(ids); return await _eventIntake.IntakeTournamentsByLinkId(ids); }
         catch (Exception ex) {
-            Sengoku.Observability.OperationLog.Failure(ex); Console.WriteLine($"Error while Updating Tournament Standings: {ex.Message} - {ex.StackTrace}"); return 0; }
+            OperationLog.Failure(ex); Console.WriteLine($"Error while Updating Tournament Standings: {ex.Message} - {ex.StackTrace}"); return 0; }
     }
 
     private async Task<HashSet<int>> ExtractPlayerIds(int[] tournamentLinks)

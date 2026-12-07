@@ -2,6 +2,7 @@ using SengokuDispatcher.Library.Models.Common;
 using Newtonsoft.Json;
 using Npgsql;
 using SengokuProvider.Library.Models.Common;
+using Sengoku.Observability;
 
 namespace SengokuDispatcher.Library.Services.Comms
 {
@@ -57,7 +58,7 @@ namespace SengokuDispatcher.Library.Services.Comms
             }
             catch (Exception ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 _logger.LogError("Discord webhook request failed ({ErrorType})", ex.GetType().Name);
             }
             return false;

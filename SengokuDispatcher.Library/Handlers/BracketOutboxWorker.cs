@@ -105,7 +105,7 @@ public sealed class BracketOutboxWorker(IConfiguration configuration, ServiceBus
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     {
-                        Sengoku.Observability.OperationLog.Failure(ex);
+                        OperationLog.Failure(ex);
                         log.LogWarning(ex, "Could not publish bracket message {MessageId}; retrying", message.Id);
                         await connection.ExecuteAsync("""
                             UPDATE bracket_processing_outbox SET attempts = attempts + 1,
@@ -119,7 +119,7 @@ public sealed class BracketOutboxWorker(IConfiguration configuration, ServiceBus
                         }, transaction);
                     }
                     await transaction.CommitAsync(stoppingToken);
-                    Sengoku.Observability.OperationLog.Event("Database.Committed", ("Committed", true));
+                    OperationLog.Event("Database.Committed", ("Committed", true));
                 }
                 await connection.ExecuteAsync("""
                     DELETE FROM bracket_processing_outbox WHERE sent_at < now() - interval '7 days';
@@ -133,12 +133,12 @@ public sealed class BracketOutboxWorker(IConfiguration configuration, ServiceBus
             catch (NpgsqlException ex)
             {
                 operation.Fail(ex);
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 log.LogError(ex, "Database error in bracket outbox cycle (SQLSTATE {SqlState})", ex.SqlState);
             }
             catch (Exception ex) {
                 operation.Fail(ex);
-                Sengoku.Observability.OperationLog.Failure(ex); log.LogError(ex, "Bracket outbox cycle failed"); }
+                OperationLog.Failure(ex); log.LogError(ex, "Bracket outbox cycle failed"); }
             operation.Dispose();
             try { await Task.Delay(TimeSpan.FromSeconds(5), stoppingToken); }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }

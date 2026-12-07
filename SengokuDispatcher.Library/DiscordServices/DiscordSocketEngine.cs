@@ -89,7 +89,7 @@ namespace SengokuDispatcher.Library.DiscordServices
             }
             catch (Exception ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 _log.LogError(ex, "WaitForInitialBackfillAsync failed.");
                 return false;
             }
@@ -187,7 +187,7 @@ namespace SengokuDispatcher.Library.DiscordServices
             }
             catch (Exception ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 _log.LogError(ex, "Initial member backfill failed.");
                 _initialBackfillTcs.TrySetException(ex);
             }
@@ -299,7 +299,7 @@ namespace SengokuDispatcher.Library.DiscordServices
             }
             catch (Exception ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 _log.LogError(ex, "OnGuildMemberUpdateAsync failed for User: {User} ({Id})", after.Username, after.Id);
             }
             await Task.CompletedTask;
@@ -324,7 +324,7 @@ namespace SengokuDispatcher.Library.DiscordServices
             }
             catch (Exception ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 _log.LogError(ex, "OnUserJoinedAsync failed for User: {User} ({Id})", user.Username, user.Id);
             }
             await Task.CompletedTask;
@@ -351,7 +351,7 @@ namespace SengokuDispatcher.Library.DiscordServices
             }
             catch (Exception ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 _log.LogError(ex, "OnUserJoinedAsync failed for User: {User} ({Id})", after.Username, after.Id);
             }
         }

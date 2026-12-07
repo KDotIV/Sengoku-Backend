@@ -45,7 +45,18 @@ An unresolved city does not replace a known region with an invented ID. Partial 
 responses containing errors fail before persistence. Validation/cancellation errors retain
 their classification. Existing deliberate validation errors are not retried as outages.
 
-HTTP routes, verbs, authorization and response models are unchanged. The library's intake
+The PR's location-capture finding was reproduced against `af21ce9`: a later page with
+GraphQL data plus errors was swallowed and the worker completed the original message.
+Location queries now propagate the original exception through `IntakeTournamentData`;
+missing data/page metadata and exhausted HTTP 429 retries also fail the whole capture
+before persistence. Retries stop after three attempts at the affected page and never
+advance past it. The existing worker dead-letter path retains the original message for
+operator recovery; automatic replay and broader settlement policy are separate work.
+Valid empty captures still succeed. No earlier page is persisted on a download failure.
+
+HTTP routes, verbs, authorization and response models are unchanged. Failed location
+captures now reach the existing safe HTTP 500 response instead of HTTP 200 with zero counts.
+The library's intake
 `EventData.AddressID` is now nullable and `IEventIntakeService` has an additional catalog
 method: consumers compiling directly against these public CLR types must rebuild/review
 their usage before upgrading package pins. Both Backend hosts must use matching libraries.
@@ -63,8 +74,10 @@ rejecting new malformed writes. They do not certify historical completeness.
 
 The three `SECURITY INVOKER` functions have a fixed search path and no PUBLIC execution:
 `event_catalog_intake(jsonb)`, `event_catalog_resolve_addresses(jsonb)` and
-`event_catalog_resolve_address(text,double precision,double precision)`. Explicitly grant
-EXECUTE to the reviewed runtime role and verify its existing table/sequence privileges.
+`event_catalog_resolve_address(text,double precision,double precision)`. Verify runtime
+EXECUTE and table/sequence privileges; grant only missing required rights to the reviewed
+role. The live preflight confirmed that QA's runtime role owns the catalog tables/sequences, so executing
+the migration as that same role needs no broader privilege grant.
 Application and database changes must be coordinated: old writers can fail the new guards,
 and new writers require the functions. Do not deploy either side alone and leave intake on.
 
@@ -77,13 +90,32 @@ and new writers require the functions. Do not deploy either side alone and leave
    The snapshot is byte-identical to the prior package, with original source `4002d57`
    retained. New `qa-schema-20261207-catalog-v2` evidence records a fresh independent restore
    and read-only privacy validation; original attestation remains in the provenance.
-2. Review/merge the tested branch through the current PR workflow. Capture the exact
-   revision, prior runtime settings and database preflight; briefly quiesce catalog writers.
-3. Apply 005 and reviewed runtime privileges, deploy matching Provider/Dispatcher hosts, verify readiness
-   and role-restricted persistence. Retain persistent Data Protection identity/keys.
+2. Review the tested branch through the current PR workflow, but do not merge before
+   database preparation: merging automatically starts QA deployment. Capture the exact
+   revision, prior runtime settings and database preflight. Quiesce the old Dispatcher
+   through a reviewed Windows ANCM maintenance marker while retaining Provider artwork
+   and SCM availability. Do not disable Service Bus settings: deployment preflight and
+   readiness require those settings to remain enabled.
+3. Apply 005 and reviewed runtime privileges while the old writer is stopped, then merge
+   and deploy matching Provider/Dispatcher hosts. Verify the new deployed package before
+   removing only the operator-owned maintenance marker. Verify both hosts' readiness and
+   role-restricted persistence. Retain persistent Data Protection identity/keys.
 4. Run the reviewed cleanup with immutable preimages and dependency rechecks. Restore only
    the previously enabled writer settings after acceptance. Keep Junes polling disabled
    and callback concurrency unchanged. Record actual deployment and deletion evidence here.
+
+Read-only QA hosting inspection confirmed Windows/.NET 10, writable non-package hosting,
+Always On, no local cache/auto-swap, authenticated regional SCM, ANCM in-process hosting,
+no existing maintenance marker and the required runtime flags. Entering maintenance,
+applying the migration, merging/deploying and deleting records remain unperformed. The
+operator must recheck these facts immediately before cutover and verify actual shutdown;
+a configuration read is not evidence that a writer has stopped.
+Read-only database preflight at `2026-12-07T05:50:47Z` confirmed PostgreSQL 16.15 and the
+expected owner/runtime privileges. Migration 005 is absent: zero catalog functions/checks,
+no offline-evidence column, and address IDs still nonnullable. The prepared atomic source
+passed a disposable PostgreSQL 16 rollback rehearsal plus five negative cases: altered
+CHECK, index, function body, trigger state and PUBLIC EXECUTE. Each failed without retaining
+schema changes. These rehearsals did not apply the migration to QA.
 
 ## Cleanup policy and measured candidates
 
@@ -128,16 +160,24 @@ remove protected history. Exact inventories and backups remain Git-ignored/priva
 ## Verification and remaining work
 
 `pwsh ./tests/Run-LocalTests.ps1 -DatabaseRuntime Docker -Configuration Release` passed:
-six regression harnesses, 48 release automation checks, 64 catalog assertions and the
+six regression harnesses, 48 release automation checks, 87 catalog assertions and the
 isolated PostgreSQL/HTTPS/Provider-to-Dispatcher/broker/Discord integration workflow.
-The build had zero errors and three existing nullable warnings outside the changed intake
-files. The database release suite passed 119 checks and SQL bootstrap passed 78, with
+The P2 follow-up full run had zero build errors and two existing nullable warnings outside
+the changed intake files; the final incremental build after namespace cleanup had zero
+warnings/errors. The database release suite passed 119 checks and SQL bootstrap passed 78, with
 mocked cloud/database boundaries. Synthetic package tests cover private-tool allowlisting,
 hash validation, clean-checkout hydration and override rejection; the real Docker producer
 also preserved the private tools through sanitization, restore and export.
 `git diff --check` passed. Private migration application/reapplication and guards
-were checked locally on PostgreSQL 16 and 18. These results do not establish hosted CI,
-CodeQL, deployed compatibility or cleanup success for this repair.
+were checked locally on PostgreSQL 16 and 18. These results do not establish deployed
+compatibility or cleanup success for this repair.
+
+Code commit `af21ce9` subsequently passed [hosted CI](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47757463429)
+and [CodeQL](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47757460010).
+Public regression/security, synthetic session, artifact, Docker and clean-package-consumer
+checks passed. Private database integration was intentionally skipped on the PR. All three
+CodeQL languages completed; the aggregate reported no new alerts in this PR's changed code,
+not a claim that the repository has no preexisting alerts. QA rollout remains separate.
 
 Private policy acceptance also covered the exact post-005 schema, sanitization followed
 by an independent restore, all five privacy checks, rejection of an unreviewed schema
@@ -152,6 +192,14 @@ addresses; hybrid/unknown rejection; sentinel/coordinate validation; mixed-batch
 with no writes/messages; partial GraphQL error rejection after one request; nullable
 address readers; known-region preservation; and rollback after an injected second-row
 database failure. No service-bus concurrency setting was increased to run these tests.
+
+The location-worker regression adds 23 assertions through the real callback, parser,
+factory and workflow with disposable PostgreSQL and synthetic HTTP/settlement transports.
+It covers a valid first page followed by data-plus-errors, absent data or absent page
+metadata; exhausted later-page HTTP 429 retries; complete two-page captures; and a valid
+empty scan. Failures retain their original exception, dead-letter the original message
+once, never complete it, and leave addresses/parents/children and downstream sends unchanged.
+These checks do not establish live AMQP lock behavior or deployed QA acceptance.
 
 The next priorities remain separate: common parent/child persistence with durable
 downstream publication; child-only missing-parent repair; pagination/completeness and

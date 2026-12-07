@@ -41,7 +41,7 @@ public sealed class EventFeedWorker(IServiceScopeFactory scopes, IConfiguration 
             {
                 activity.Failure("feeds");
                 operation.Fail(ex);
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 // Never log transport exceptions that might contain a webhook token or SQL parameters.
                 log.LogError("Event feed processing failed ({ErrorType}). It will be checked again next poll.", ex.GetType().Name);
             }
