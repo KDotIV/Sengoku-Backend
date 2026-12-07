@@ -74,11 +74,16 @@ public sealed class EventFeedsController(IEventFeedStore store, IEventFeedQueryS
         var feed = await store.Get(UserId, id, ct); return feed == null ? NotFound() : Ok(feed);
     });
 
-    [HttpGet("subscriptions/{id:guid}/deliveries")]
+    [Authorize(Roles = "Admin"), HttpGet("subscriptions/{id:guid}/deliveries")]
     public Task<IActionResult> History(Guid id, CancellationToken ct) => Handle(async () => 
     {
-        if (await store.GetSubscription(UserId, id, ct) == null) return NotFound();
-        return Ok(await store.History(UserId, id, ct));
+        var identifiers = User.FindAll(ClaimTypes.NameIdentifier).ToArray();
+        if (User.Identity?.IsAuthenticated != true || identifiers.Length != 1 ||
+            !int.TryParse(identifiers[0].Value, System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out var userId) || userId <= 0)
+            return Unauthorized();
+        if (await store.GetSubscription(userId, id, ct) == null) return NotFound();
+        return Ok(await store.History(userId, id, ct));
     });
 
     [HttpPost("preview"), ValidateAntiForgeryToken, EnableRateLimiting("account-entry")]

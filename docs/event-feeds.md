@@ -10,7 +10,7 @@ Admins manage the feed catalogue. Signed-in users browse enabled feeds and subsc
 - `event_feed_subscriptions`: GUID, feed/user foreign keys, selected provider, encrypted destination, Discord server/channel IDs, enabled flag, next-run time, and version. Unique `(feed_id,user_id,provider)` makes repeated subscribe requests idempotent.
 - Delivery jobs, insert notifications, and OAuth states reference subscriptions. `event_feed_delivery_targets` joins shared definitions with subscriptions for the worker. Filters and schedule definitions have one authoritative copy.
 - `user_permissions.id` references `users.id`; `user_type=0` is Admin, matching the existing C# enum. Session authentication loads the role on each request. No username or user ID is hardcoded in authorization. Missing permissions never grant admin access.
-- Feed create/update/delete require the Admin role and the SQL functions independently check the same permission. Subscription access always checks its owner. All writes use the store's database try/catch wrapper and parameterized Dapper commands. Version conflicts return 409.
+- Feed create/update/delete require the Admin role and the SQL functions independently check the same permission. Subscription access always checks its owner; delivery history additionally requires Admin. All writes use the store's database try/catch wrapper and parameterized Dapper commands. Version conflicts return 409.
 
 ## API
 
@@ -29,10 +29,56 @@ All routes below start with `/api/event-feeds`. All require the account session 
 | GET | `/subscriptions` | Current user's subscriptions |
 | GET | `/subscriptions/{subscriptionId}` | Current user's subscription |
 | DELETE | `/subscriptions/{subscriptionId}` | Unsubscribe; does not delete the shared feed or remote webhook |
-| GET | `/subscriptions/{subscriptionId}/deliveries` | Current user's latest 50 delivery outcomes |
+| GET | `/subscriptions/{subscriptionId}/deliveries` | Admin: own subscription's latest 50 delivery outcomes |
 | POST | `/subscriptions/{subscriptionId}/discord/connect` | Begin OAuth for this subscription |
 | GET | `/discord/callback` | Finish OAuth and return the connected subscription |
 | POST | `/discord/webhook` | Subscribe/connect an existing webhook by feed name or GUID |
+
+### Admin-only delivery history
+
+`GET /api/event-feeds/subscriptions/{subscriptionId}/deliveries` requires both the
+server-derived `Admin` role and ownership of the selected subscription. The role is
+enforced by endpoint authorization before subscription or delivery data is read. An Admin
+cannot use this route to inspect another account's subscription. It remains a read-only
+GET without a CSRF header requirement; global CSRF protection on unsafe methods is unchanged.
+
+For a matching route with a valid subscription GUID:
+
+| Caller / subscription | Response |
+| --- | --- |
+| Anonymous, expired or revoked session | `401` |
+| Authenticated non-Admin, including the subscription owner | `403` |
+| Admin with a missing subscription or one owned by another account | `404` |
+| Admin with their own subscription | `200`, the existing `FeedDelivery[]` JSON array |
+
+Session authentication reloads permissions on every request. Removing Admin permission or
+its `user_permissions` row takes effect on the next request using the same session; no
+logout is required. Client-supplied roles, user IDs, usernames and `isAdmin` flags cannot
+grant access. An otherwise authorized principal with a missing, duplicate, malformed or
+non-positive integer account identifier fails closed with `401` before any subscription
+or history store call.
+
+The successful response has no new envelope or fields. It returns at most 50 records,
+ordered by `scheduledFor` descending, and `[]` when the owned subscription has no history:
+
+| JSON members | Type |
+| --- | --- |
+| `id`, `feedId`, `subscriptionId` | UUID strings |
+| `status` | string |
+| `attempts` | integer |
+| `scheduledFor` | date-time string |
+| `completedAt` | date-time string or null |
+| `messageId`, `outcome` | string or null |
+
+Frontend should keep the history view restricted to Admin sessions and handle `403` if
+permission changes while the view is open. The existing route, subscription ID and DTO
+remain compatible. Ordinary signed-in users retain catalogue/options, preview, subscribe,
+subscription list/detail, Discord connection and unsubscribe access under their existing
+ownership and CSRF rules. This authorization change requires no database migration or
+delivery-worker change. [Local verification](#admin-only-history-verification) has passed;
+QA deployment and hosted CI for this change have not run.
+
+### Feed configuration and connections
 
 Admin create example (use game IDs from options):
 
@@ -146,6 +192,21 @@ Existing feed IDs and definitions are retained. Every old personal feed gets a s
 Authentication stays in `SengokuProvider.Library/Configurations` and `Services/Users`. Feed configuration, connection, persistence, delivery models and workers now live in `SengokuDispatcher.Library`. `SengokuProvider.API` retains the frontend feed routes; `SengokuDispatcher.API` is the only delivery/communication host. See the Dispatcher cutover below.
 
 ## Verification
+
+### Admin-only history verification
+
+The regular-owner gap was reproduced through the HTTP pipeline before the fix: an ordinary
+owner received `200` instead of the required `403`. After the change,
+`./tests/Run-LocalTests.ps1 -DatabaseRuntime Docker -Configuration Release` passed all six
+regression harnesses, 48 library release automation checks and the isolated PostgreSQL/HTTPS
+integrations. The focused HTTP checks verify anonymous/revoked and malformed identities,
+role spoofing, Admin ownership, the unchanged response members and zero subscription/history
+store reads for authorization denials. The actual Provider session/database integration
+verifies next-request permission removal and missing-row denial with the same cookie,
+newest-first 50-row history, unchanged subscriber flows and retained write CSRF protection.
+These are local results using disposable test data, not QA deployment or hosted CI evidence.
+
+### Feed regression coverage
 
 ```powershell
 dotnet build tests/EventFeeds.Tests/EventFeeds.Tests.csproj -m:1

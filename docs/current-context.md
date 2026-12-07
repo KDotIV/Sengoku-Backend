@@ -49,6 +49,24 @@ code 0. The encrypted local session, receiver lock and generated collection were
 removed. No desktop control, QA mutation requests or shared-session revocation occurred.
 This acceptance does not establish live CSRF-write or feature-specific audit behavior.
 
+Delivery history now requires Admin **and** ownership at the existing
+`GET /api/event-feeds/subscriptions/{subscriptionId}/deliveries` route. The newest-50
+`FeedDelivery[]` response and ordinary subscriber flows are unchanged; permission removal
+takes effect on the next request, malformed identity fails closed, and no database migration
+is required. See the [history contract and response codes](event-feeds.md#admin-only-delivery-history).
+The full six-harness Docker/PostgreSQL/HTTPS run and 48 release automation checks passed
+locally, including real-session role revocation and history ordering. This change has not
+been deployed to QA or run in hosted CI.
+
+The December 6 [Service Bus intake audit](service-bus-ingestion-audit.md) confirmed live QA
+consumption and a draining player backlog, but found false-success, commit/publication,
+retry/settlement, missing-parent and concurrency hazards. Its KQL, queue observations and
+phased repair plan are recorded separately from the Admin-history change. The owner chose
+assessment first: intake concurrency remains one and no Service Bus behavior, queue settings,
+DLQ replay or polling was changed. The temporary receiver grant was removed after read-only,
+bounded peeks. Additional callback parallelism requires replay-safe writes and coordination
+across messages, scheduled/direct paths and replicas.
+
 Local database scaffolding uses a persistent PostgreSQL 18 Docker volume backed by the
 pinned private Azure artifact `1.0.0-qa.20261206.1`. Tests use fresh databases and the same
 artifact's SQL assets. Scaffold commit `69323d4` and scoring commit `99e7e06` are on
