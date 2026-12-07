@@ -1,10 +1,11 @@
 # Backend context and cross-repository handoffs
 
-Reviewed December 6, 2026 (America/New_York). This is a source and documentation assessment,
-not a new live-environment certification. Update this map when contracts or rollout gates
+Initially reviewed December 6, 2026 (America/New_York) as a source and documentation
+assessment. The subsequent scaffold and scoring rollout records below distinguish live
+acceptance from that initial review. Update this map when contracts or rollout gates
 change; detailed behavior belongs in the linked feature documents.
 
-## Reviewed revisions and scope
+## Initial review: revisions and scope
 
 | Repository | Local committed revision | Scope |
 | --- | --- | --- |
@@ -17,7 +18,7 @@ Backend and Frontend were clean at review start. Junes had an existing uncommitt
 released behavior. Sibling repositories were read-only. Old handoffs include paths from
 another workstation and historical branch/worktree positions; use revisions, not those paths,
 to establish which contract is present. No remote fetch, live schema/QA request, migration,
-deployment, package publication or external message was performed in this review.
+deployment, package publication or external message was performed in that initial review.
 
 Concurrent documentation refreshes appeared in both sibling working trees during this
 assessment, including Frontend `docs/current-integration-context.md` and Junes foundation/VIP
@@ -31,8 +32,9 @@ Backend contract and the committed Frontend handoffs below instead.
 
 Local database scaffolding uses a persistent PostgreSQL 18 Docker volume backed by the
 pinned private Azure artifact `1.0.0-qa.20261206.1`. Tests use fresh databases and the same
-artifact's SQL assets. Tooling commit `4002d57` is on master; both
-QA deployments passed. The [one-time bootstrap](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47724015248)
+artifact's SQL assets. Scaffold commit `69323d4` and scoring commit `99e7e06` are on
+master; both revisions passed hosted checks and matching QA deployments. The
+[one-time bootstrap](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47724015248)
 published historical SQL privately at `0.0.0-bootstrap.20261206.1`. It is a SQL recovery
 package, not a QA data snapshot. The approved QA capture was sanitized, independently
 restored and published privately with all historical assets. Raw capture and temporary
@@ -101,9 +103,14 @@ for this context refresh.
    Private migration `004_league_scoring.sql` was applied atomically to QA on December 6
    with refresh disabled for the rollout. Full private-fixture PostgreSQL/HTTPS integration,
    all 14 restored leagues' publication/legacy reads, and PostgreSQL 16.15 compatibility
-   passed. Matching-host readiness, controlled historical baselines and refresh verification
-   remain distinct acceptance steps; confirm the deployed revision and publication state
-   before frontend cutover. See the rollout record in the linked scoring document.
+   passed. Both QA hosts passed readiness at `99e7e06`; the guarded database operator
+   published all 14 historical baselines with 147 player/game totals and verified stable
+   no-op replay plus public/legacy storage-only readback. Refresh is enabled; the actual
+   Dispatcher processed a guarded unchanged-input canary without advancing the baseline.
+   Anonymous writes were denied without side effects, and an existing QA Admin's Postman
+   session successfully performed the CSRF-protected no-op publication for league `404590`.
+   Controlled QA correction/removal remains distinct from the passed local integration
+   coverage; see the rollout record before frontend cutover.
 2. **Opponent context and prefixes remain pending.** Lookup choices have `prefix`, but saved
    `BracketPlayerCard` has no separate prefix. Future path entries lack authoritative current
    round, potential meeting round and ordered prerequisite opponents. Preserve the interim

@@ -208,8 +208,18 @@ The full six regression harnesses, library automation checks and historical-fixt
 PostgreSQL/HTTPS integration suite passed locally. The final QA snapshot also passed 26
 local checks covering startup/migration, readiness, Admin login/CSRF, preserved data and
 local edits across database and host restarts; its source archive stayed unchanged.
-Hosted Reader and recurring release
-acceptance are tracked separately from these local checks.
+Hosted Reader consumption and recurring publication also passed. The
+[scoring-commit CI run](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47732253846)
+downloaded the private artifact and completed the PostgreSQL/HTTPS integrations. After
+both QA hosts deployed `99e7e06`, the existing
+[post-deployment release](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47732860008)
+captured QA with migration 004 present, sanitized it, verified independent restores, and
+published/download-verified dataset
+`1.0.0-ci.1796608579.g99e7e064cfc6e0981689c5e324e324ea2e3a7b68`.
+Its manifest SHA-256 is
+`38ad10146ae760cd1ad9773d31f31871d68ac75445273989ff16849f99333fd6`.
+The repository's local dataset pin remains `1.0.0-qa.20261206.1`; publication does not
+silently replace developers' existing volumes or pins.
 
 References: [Azure Universal Packages](https://learn.microsoft.com/en-us/azure/devops/artifacts/quickstarts/universal-packages?view=azure-devops),
 [CLI download/publish](https://learn.microsoft.com/en-us/cli/azure/artifacts/universal?view=azure-cli-latest),

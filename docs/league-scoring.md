@@ -223,9 +223,41 @@ Migration 004 was applied atomically to QA on December 6, 2026 at 20:53 Eastern,
 Dispatcher refresh explicitly disabled. The server acknowledged the commit after all
 table/function/trigger, owner and privilege checks passed. Migration SHA-256:
 `855f393a252b2a5db25ff460ff6f9790a82c94fd8fc7427a3240e6aa96236dcf`.
-No baseline is created by the migration itself. The matching-host deployment, baseline
-publication and refresh enablement follow the separate acceptance steps above. Production
-and the frontend are outside this QA rollout.
+No baseline is created by the migration itself. Both QA hosts subsequently deployed
+`99e7e064cfc6e0981689c5e324e324ea2e3a7b68` and passed readiness. At 21:04 Eastern,
+the guarded operator called the same database publisher used by Admin PUT, using the
+verified runtime owner identity: all 14 historical leagues committed revision-one baselines,
+including eight empty leagues, with 147 player/game totals. Canonical best-three sums,
+ranks, counted tournaments, compatibility totals and null baseline deltas passed. A second
+call was a no-op, preserving revisions, timestamps, deltas and history. All 14 public
+standings reads matched persisted documents and left publication/compatibility storage
+unchanged. This operator acceptance does not exercise a deployed browser Admin session
+or CSRF token. Production and the frontend are outside this QA rollout.
+
+All 14 deployed legacy reads also returned 200: their 386 canonical tournament-result
+rows matched the 147 stored game totals, counts and selected IDs. Anonymous Admin PUTs
+with missing, malformed and valid bodies returned 401 before body validation and left
+scoring state, publication history, totals and compatibility rows unchanged.
+
+Dispatcher refresh was enabled at 21:14 Eastern after those checks passed. A guarded
+canary queued one dirty source token for existing empty league `404590`, without editing
+membership, tournament links or results. While refresh was disabled, public GET reported
+pending and did not process it. The enabled Dispatcher subsequently consumed the token:
+the league returned to current while revision one, baseline flag, calculation time,
+publication history, totals and source-input fingerprints stayed unchanged. Authenticated
+Dispatcher readiness explicitly reported a healthy scoring worker on `99e7e06`.
+Controlled correction/removal and replica races passed isolated integration tests; this
+QA canary establishes deployed no-op refresh, not those additional scenarios.
+
+The existing QA Admin subsequently signed in through the private Postman collection. Its
+CSRF-protected `PUT /api/leagues/UpdateLeaderboardStandingsLeague` with
+`{"leagueIds":[404590]}` returned HTTP 200, revision one, `isBaseline: true`, `noOp: true`,
+the original calculation time and no player rows. This is deployed positive Admin-session/
+CSRF acceptance for that single unchanged empty league; the 14-league historical backfill
+remains separately evidenced through the guarded database operator. Temporary Postman
+write permission and league selection were reset, and the request URL edit was discarded.
+A final read-only database comparison confirmed the original publication, state, source,
+membership and totals fingerprints still matched the canary receipt.
 
 ## Verification
 
@@ -259,7 +291,8 @@ all six harnesses, private PostgreSQL checks and production HTTPS cookie/session
 ownership workflows. The published sanitized QA snapshot separately passed 26 local checks,
 including migration 004, both hosts' readiness, synthetic Admin login, standings reads,
 preserved source data and persistence across restarts. The source archive stayed unchanged.
-These are local acceptance results; no fresh CodeQL scan or deployed scoring acceptance is claimed.
+These runs are local acceptance evidence; the QA rollout is recorded separately above.
+No fresh CodeQL scan is claimed.
 
 The QA-shaped publication rehearsal subsequently passed 433 assertions: all 14 leagues
 published, 147 player/game totals matched 386 legacy result rows, all public/legacy reads
@@ -267,3 +300,10 @@ worked, and repeat publication preserved revisions, deltas, timestamps and histo
 leagues had no linked results and correctly published empty baselines. No conflicting source
 rows were repaired. PostgreSQL 16.15 focused scoring/HTTP and guarded-wrapper checks also passed;
 the normal Docker scaffold remains PostgreSQL 18.
+
+[Hosted CI for the scoring commit](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47732253846)
+also passed both public and private jobs, including the full PostgreSQL/HTTPS workflow,
+focused scoring regressions, six harnesses, Docker/artifact safeguards and clean package
+consumers. The matching [Provider deployment](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47732254380)
+and [Dispatcher deployment](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47732254401)
+passed their own readiness checks.
