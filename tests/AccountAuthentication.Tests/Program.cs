@@ -25,6 +25,13 @@ using SengokuProvider.API.Controllers;
 using SengokuProvider.Library.Services.Common;
 using SengokuProvider.Library.Workflows.Users;
 
+if (args is ["--league-scoring-only", var scoringSettings])
+{
+    using var scoringConfig = JsonDocument.Parse(await File.ReadAllTextAsync(scoringSettings));
+    await LeagueScoringChecks.Run(scoringConfig.RootElement.GetProperty("ConnectionStrings").GetProperty("AlexandriaConnectionString").GetString()!);
+    return;
+}
+
 const string password = "A long passphrase! 123 + unicode 雪";
 var hash = AccountPassword.Hash(password);
 Check(hash != AccountPassword.Hash(password), "random password salts");
@@ -40,6 +47,7 @@ await LeagueRegistrationControllerChecks.Run();
 if (args.Length != 1) { Console.WriteLine("SKIP database/HTTP tests: pass appsettings path for an isolated test schema."); return; }
 var config = JsonDocument.Parse(await File.ReadAllTextAsync(args[0]));
 var connectionString = config.RootElement.GetProperty("ConnectionStrings").GetProperty("AlexandriaConnectionString").GetString()!;
+await LeagueScoringChecks.Run(connectionString);
 var schema = "auth_tests_" + Guid.NewGuid().ToString("N");
 await using var admin = new NpgsqlConnection(connectionString);
 await admin.OpenAsync();

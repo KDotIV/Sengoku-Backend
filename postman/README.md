@@ -1,6 +1,11 @@
 # Sengoku Postman collection
 
-Import `Core.postman_collection.json`, `Local.postman_environment.json` and `QA.postman_environment.json`. Use one collection and select the environment per run. All requests have descriptions; original examples were grouped and corrected against current controllers. No real password, webhook token, API key or session cookie is included.
+`Core.postman_collection.json` is private and Git-ignored. Obtain an authorized copy from
+the maintainer, then import it alongside the tracked `Local.postman_environment.json` and
+`QA.postman_environment.json` templates. Use one collection and select the environment per
+run. Public clones include the templates and local validator; CI uses the backend's
+HTTP/security tests and does not require the private collection. Keep credentials and
+session data out of shared exports.
 
 ## Sessions and sequential requests
 
@@ -50,6 +55,16 @@ QA readiness endpoints appear after the new source is deployed. `/health/live` c
 For a QA test feed, choose a distinct `feedName`, suitable `gameIds`, future matching `eventLinkId`, and private webhook. Enable write/message flags and run the workflow. This creates real QA records and can post to Discord. To reconnect an existing subscription, get its current subscription version and run only Connect. The recovered QA subscription does not need another reconnect.
 
 Feed and subscription versions differ. On 409, reload the corresponding resource before an intentional retry. Investigate failed/ambiguous delivery history first: reconnecting may send an acknowledgement and current digest.
+
+## League scoring
+
+Use **Get published league standings** for the public authoritative publication and
+**Update league leaderboard** for an intentional Admin recalculation (`allowWrites=true`,
+signed-in Admin, CSRF automatically acquired). `leagueIds` must be a nonempty JSON array of
+positive IDs. A no-op preserves its revision and deltas; a first publication is a baseline.
+The old **Get league leaderboard** request returns result rows for existing clients.
+See [league scoring](../docs/league-scoring.md) for the private migration, response states,
+error codes and rollout requirements. Reading standings never schedules a write.
 
 ## Junes VIP source administration
 
@@ -116,10 +131,13 @@ Use this full-folder example only against a **fresh local** launcher. It creates
 synthetic source, reloads it and saves the unchanged document at its next version. A repeat
 create correctly conflicts. Keep TLS verification enabled for QA.
 
-The credential-free script regression checks run in the existing PR regression job. Run them
-locally with `node tests/Test-PostmanCollection.cjs` (Node 18+). They cover write opt-ins,
+Run the script regression checks against your private local collection with
+`node tests/Test-PostmanCollection.cjs` (Node 18+), or pass its path as the first argument.
+They cover write opt-ins,
 CSRF bootstrap, no gateway credential forwarding, complete-document edits and reload guards.
 The Newman smoke run additionally verifies the real local HTTP/session/CSRF pipeline.
+These collection checks run locally; public CI continues to run the backend HTTP/security
+tests without requiring the private JSON file.
 
 ## Endpoint corrections and optional examples
 

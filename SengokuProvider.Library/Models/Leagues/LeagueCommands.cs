@@ -85,8 +85,7 @@ namespace SengokuProvider.Library.Models.Leagues
 
         public bool Validate()
         {
-            if (LeagueIds.Length > 0) return true;
-            return false;
+            return LeagueIds is { Length: > 0 } && LeagueIds.All(id => id > 0);
         }
     }
     public class GetLeaderboardsByOrgCommand : ICommand

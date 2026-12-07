@@ -8,6 +8,7 @@ using SengokuProvider.Library.Models.Leagues;
 using SengokuProvider.Library.Services.Common;
 using SengokuDispatcher.Library.Services.Comms;
 using SengokuProvider.Library.Services.Legends;
+using SengokuProvider.Library.Services.Leagues;
 using SengokuDispatcher.Library.Workflows.Legends;
 
 namespace SengokuProvider.API.Controllers
@@ -126,10 +127,35 @@ namespace SengokuProvider.API.Controllers
 
             }
         }
-        [Authorize(Roles = "Admin")]
+        [AllowAnonymous]
+        [HttpGet("{leagueId:int}/standings")]
+        public async Task<IActionResult> GetStandings(int leagueId, [FromServices] ILeagueScoringService scoring, CancellationToken ct)
+        {
+            try
+            {
+                var result = await scoring.GetAsync(leagueId, ct);
+                return result == null ? NotFound(new { response = "This league does not exist." }) : Ok(result);
+            }
+            catch (ArgumentException error) { return BadRequest(new { response = error.Message }); }
+            catch (LeagueScoringNotFoundException error) { return NotFound(new { response = error.Message }); }
+            catch (LeagueScoringUnavailableException error)
+            {
+                _log.LogWarning(error, "League standings read unavailable for league {LeagueId}", leagueId);
+                return StatusCode(503, new { response = error.Message });
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception error)
+            {
+                _log.LogError(error, "League standings read failed for league {LeagueId}", leagueId);
+                return StatusCode(500, new { response = "The league standings could not be read." });
+            }
+        }
+        [Authorize(Roles = "Admin", Policy = "LeagueScoringAdmin"), ValidateAntiForgeryToken]
         [HttpPut("UpdateLeaderboardStandingsLeague")]
         public async Task<IActionResult> UpdateLeaderboardStandingsByLeagueId([FromBody] UpdateLeaderboardStandingsByLeague command)
         {
+            if (!LeagueScoringAdministrator.TryResolve(User, out var administratorId)) return Unauthorized();
+
             if (command == null)
             {
                 _log.LogError("Command is null");
@@ -144,9 +170,23 @@ namespace SengokuProvider.API.Controllers
 
             try
             {
-                var result = await _legendIntakeService.UpdateLeaderboardStandingsByLeagueId(command.LeagueIds);
+                Sengoku.Observability.OperationLog.Event("LeagueScoring.Request", ("ActorUserId", administratorId), ("LeagueCount", command.LeagueIds.Distinct().Count()));
+                var result = await _legendIntakeService.UpdateLeaderboardStandingsByLeagueId(command.LeagueIds, HttpContext.RequestAborted);
                 return new OkObjectResult(result);
             }
+            catch (ArgumentException error) { return BadRequest(new { response = error.Message }); }
+            catch (LeagueScoringNotFoundException error) { return NotFound(new { response = error.Message }); }
+            catch (LeagueScoringConflictException error)
+            {
+                _log.LogWarning(error, "League scoring publication rejected");
+                return Conflict(new { response = error.Message });
+            }
+            catch (LeagueScoringUnavailableException error)
+            {
+                _log.LogWarning(error, "League scoring publication unavailable");
+                return StatusCode(503, new { response = error.Message });
+            }
+            catch (OperationCanceledException) when (HttpContext.RequestAborted.IsCancellationRequested) { throw; }
             catch (Exception ex)
             {
                 _log.LogError(ex, "Error Updating Leaderboard");

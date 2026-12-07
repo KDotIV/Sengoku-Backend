@@ -1,10 +1,15 @@
-// Exercises the committed collection scripts without credentials, network access or third-party dependencies.
+// Exercises a privately supplied collection without credentials, network access or third-party dependencies.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const root = path.resolve(__dirname, '..');
-const collection = JSON.parse(fs.readFileSync(path.join(root, 'postman/Core.postman_collection.json')));
+const collectionPath = path.resolve(process.argv[2] || path.join(root, 'postman/Core.postman_collection.json'));
+if (!fs.existsSync(collectionPath)) {
+  console.error('The Postman collection is private. Supply its local path: node tests/Test-PostmanCollection.cjs <collection.json>');
+  process.exit(1);
+}
+const collection = JSON.parse(fs.readFileSync(collectionPath));
 const folder = collection.item.find(item => item.name === '35 Junes VIP sources (admin)');
 const source = { key: 'synthetic-weekly', name: 'Synthetic "weekly"', kind: 'twitch', externalId: 'syntheticlocal', timeZone: 'UTC', enabled: false, windows: [], version: 1 };
 const skipped = Symbol('skipped');
@@ -41,7 +46,7 @@ function harness(overrides = {}, requestName = 'Save VIP source (admin)') {
     post() { run(collection.event, 'test'); run(item.event, 'test'); }
   };
 }
-check('All committed scripts parse and environments have unique variable names', () => {
+check('All collection scripts parse and environments have unique variable names', () => {
   function visit(item) { for (const event of item.event || []) new vm.Script(event.script.exec.join('\n')); for (const child of item.item || []) visit(child); }
   visit(collection);
   for (const name of ['Local', 'QA']) {

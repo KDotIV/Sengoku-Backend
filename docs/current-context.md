@@ -92,16 +92,18 @@ for this context refresh.
 
 ## Outstanding frontend integration
 
-1. **Authoritative league scoring remains pending.** The batch-seven handoff is a proposal,
-   not an implemented endpoint. Current source still reads tournament-only fields from
-   `player_leagues` in `LegendQueryService.GetCurrentLeaderBoardResults`; the updater requests
-   best two, keys previous scores only by player, does not assign the saved `CurrentScore`,
-   and reports affected-row counts in `SuccessfulPayers`. Frontend requests three and sums/
-   ranks result rows in `league-rankings.ts`. These source findings corroborate the handoff;
-   no current database corruption or runtime failure was reproduced here. A per-game scoring
-   policy, atomic publication, baseline/delta semantics, migration and additive authoritative
-   read contract need implementation and PostgreSQL/HTTP acceptance before frontend cutover.
-   Do not describe proposed `GET /api/leagues/{leagueId}/standings` as available.
+1. **League scoring backend implemented; frontend cutover remains separate.**
+   The batch-seven follow-up adds `GET /api/leagues/{leagueId}/standings`, backend-owned
+   per-game best-three policy, atomic publication, explicit baselines/deltas, no-op retries,
+   source-change refresh and the repaired Admin PUT/legacy total read. See
+   [the implemented contract and private migration](league-scoring.md). The frontend must
+   still replace `league-rankings.ts` aggregation with returned scores/ranks/counts/deltas.
+   Private migration `004_league_scoring.sql` was applied atomically to QA on December 6
+   with refresh disabled for the rollout. Full private-fixture PostgreSQL/HTTPS integration,
+   all 14 restored leagues' publication/legacy reads, and PostgreSQL 16.15 compatibility
+   passed. Matching-host readiness, controlled historical baselines and refresh verification
+   remain distinct acceptance steps; confirm the deployed revision and publication state
+   before frontend cutover. See the rollout record in the linked scoring document.
 2. **Opponent context and prefixes remain pending.** Lookup choices have `prefix`, but saved
    `BracketPlayerCard` has no separate prefix. Future path entries lack authoritative current
    round, potential meeting round and ordered prerequisite opponents. Preserve the interim
@@ -188,8 +190,10 @@ PostgreSQL/HTTPS integration with PowerShell 7.4+ and the pinned SDK:
 Without private fixtures, use the solution Release build followed by
 `./tests/Run-RegressionTests.ps1 -Configuration Release`, explicitly reporting database
 checks skipped. The runner also invokes `Test-LibraryReleaseAutomation.ps1`.
-`dotnet test` alone does not execute these console harnesses. Postman changes additionally
-need `node tests/Test-PostmanCollection.cjs`; package changes need
+`dotnet test` alone does not execute these console harnesses. The Core Postman collection
+is now privately supplied and Git-ignored; edits to that local copy require
+`node tests/Test-PostmanCollection.cjs [collection-path]`. Public CI retains the backend
+HTTP/security tests and does not require the collection. Package changes need
 `scripts/Build-LibraryPackages.ps1` and clean consumer verification. See the linked guides
 for arguments and evidence. PR workflows are secret-free; private fixture integration and
 publication remain restricted to trusted code. Required repository checks are separate

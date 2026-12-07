@@ -20,6 +20,12 @@ No organizer-specific authorization contract exists here. Organization board ope
 
 ## Compatibility and deployment
 
+League scoring now has an additive public standings GET and a repaired atomic Admin PUT.
+The PUT also requires a valid trusted account identity before body validation. See
+[league scoring](league-scoring.md) for its policy, safe errors, private migration,
+baseline/no-op behavior and independent frontend cutover. Existing result-row reads remain
+available; do not use their compatibility score changes as per-game deltas.
+
 Deploy these backend changes alongside the frontend changes. Existing scripts using shared writes must sign in as an administrator and obtain CSRF; scripts using personal operations must send their own user ID (or omit it for the read/follow actions). The Core Postman collection now bootstraps CSRF for league writes. Its write/message flags remain local client conveniences and do not bypass authorization.
 
 The unused frontend runner services and overlay have been removed. Legacy backend board APIs remain for compatibility under the ownership rules above; their authorization coverage is not a certification of all legacy board business logic. The current frontend player bracket runner uses its own protected player APIs.

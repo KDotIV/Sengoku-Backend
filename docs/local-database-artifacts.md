@@ -6,6 +6,11 @@ by regression tests, and validation evidence. It contains no PostgreSQL data dir
 source database credentials. The public repository contains only tooling and a version/hash
 pin in `dev/local-database.lock.json`.
 
+The QA source was PostgreSQL 16.15 at the December 6, 2026 preflight. The local container is
+PostgreSQL 18, so this is a logical data/schema snapshot, not an identical server environment.
+Database changes also require compatibility checks against QA's actual major version.
+The scoring migration and its HTTP/database checks passed on both 16.15 and 18; QA was not upgraded.
+
 ## Everyday use
 
 Install Docker, PowerShell 7.4+ and the SDK in `global.json`. For the first download, install

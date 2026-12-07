@@ -26,6 +26,11 @@ Snapshot mode preserves a Docker volume between launches, with a random password
 
 The launcher generates a temporary self-signed HTTPS certificate without changing your trust store. In Postman, disable certificate verification **for local requests only**; keep it enabled for QA. Session and antiforgery cookies remain Secure and HttpOnly. See [the Postman guide](../postman/README.md).
 
+The Core Postman collection is privately supplied and Git-ignored. The tracked environment
+templates and local validator remain available; public CI relies on the backend HTTP/security
+tests. With an authorized collection copy, run `node tests/Test-PostmanCollection.cjs`, or
+pass the private JSON file's path as its first argument.
+
 The test executable constructs configuration without inheriting developer appsettings, environment credentials or user secrets. Provider and Dispatcher have separate persisted local key directories. Neither uses QA keys.
 
 ## Coverage and limits
@@ -103,6 +108,22 @@ The .NET 10 configuration checks use the JSON provider to cover missing, null, e
 BracketRunner checks cover incomplete downloads, correct current paths after a loss, full remaining round-robin matches, confirmed feeder results, unassigned seeds, and six-month player-card rankings with DQ exclusion. The real PostgreSQL tests exercise competing refresh claims, shared cooldowns, expired leases, stale writers, cache contention and pooled connection reuse. HTTP integration covers analyst generation, auth/CSRF, ambiguous player/event choices, public sharing and automatic advancement to a confirmed next pool. The private fixture bundle must include `migrations/003_bracket_runner_snapshots.sql`. See [the frontend handoff](registration-bracket-runner-integration.md) for API contracts.
 
 ## Private database fixtures
+
+Authoritative league scoring requires `database/migrations/004_league_scoring.sql` in the
+private bundle. The AccountAuthentication harness includes a dedicated minimal-schema
+PostgreSQL/HTTP scoring suite; LocalEnvironment loads the same migration after the baseline.
+If the older full bundle is unavailable, the scoring suite can still run independently
+against a disposable loopback `sengoku_local*` database:
+
+```powershell
+dotnet run --project tests/AccountAuthentication.Tests --configuration Release --no-build -- --league-scoring-only '<private-local-settings.json>'
+```
+
+That focused command verifies the scoring migration/service against synthetic source tables;
+it does not by itself establish full-baseline or deployed-schema compatibility. See
+[league scoring](league-scoring.md) for the contract, baseline backfill and rollout gates.
+The complete assets are now available in the pinned artifact, and the standard full workflow
+remains required for backend changes.
 
 Definitions, SQL migrations and schema snapshots are excluded from public source. Public clones can build and run non-database tests. The normal private distribution is now a [versioned Azure database artifact](local-database-artifacts.md); `Run-LocalTests.ps1` downloads/hydrates missing assets automatically and preserves divergent local SQL. Application code still contains data-access queries/models. Ignoring files does not conceal those contracts or remove historical commits.
 

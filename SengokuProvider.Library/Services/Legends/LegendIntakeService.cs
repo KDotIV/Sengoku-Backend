@@ -11,6 +11,7 @@ using SengokuProvider.Library.Services.Common;
 using SengokuProvider.Library.Services.Common.Interfaces;
 using SengokuProvider.Library.Services.Events;
 using SengokuProvider.Library.Services.Players;
+using SengokuProvider.Library.Services.Leagues;
 using SengokuProvider.Library.Services.Users;
 using System.Globalization;
 using System.Text;
@@ -22,11 +23,17 @@ namespace SengokuProvider.Library.Services.Legends
     {
         private readonly ILegendQueryService _legendQueryService;
         private readonly string _connectionString;
+        private readonly ILeagueScoringService? _leagueScoring;
         private static Random _rand = new Random();
         public LegendIntakeService(string connectionString, ILegendQueryService queryService)
+            : this(connectionString, queryService, null) { }
+
+        public LegendIntakeService(string connectionString, ILegendQueryService queryService,
+            ILeagueScoringService? leagueScoring)
         {
             _connectionString = connectionString;
             _legendQueryService = queryService;
+            _leagueScoring = leagueScoring;
         }
         public async Task<LegendData> BuildLegendData(StandingsQueryResult standings, string playerName)
         {
@@ -179,12 +186,13 @@ namespace SengokuProvider.Library.Services.Legends
 
             return await _legendQueryService.GetCurrentRunnerBoard(userId, orgId);
         }
-        public async Task<UpdateLeaderboardResponse> UpdateLeaderboardStandingsByLeagueId(int[] leagueIds)
+        public Task<UpdateLeaderboardResponse> UpdateLeaderboardStandingsByLeagueId(int[] leagueIds)
+            => UpdateLeaderboardStandingsByLeagueId(leagueIds, CancellationToken.None);
+
+        public Task<UpdateLeaderboardResponse> UpdateLeaderboardStandingsByLeagueId(int[] leagueIds, CancellationToken cancellationToken)
         {
-            if (leagueIds.Length < 0) throw new ArgumentException($"Cannot Update an invalid LeagueId {nameof(leagueIds)}.");
-            var previousResults = await _legendQueryService.GetCurrentLeaderBoardResults(leagueIds, []);
-            var newResults = await _legendQueryService.GetLeaderboardResultsByLeagueId(leagueIds, 2);
-            return await UpdateCurrentLeaderboardResults(previousResults, newResults);
+            return (_leagueScoring ?? throw new InvalidOperationException("League scoring is not configured."))
+                .RecalculateAsync(leagueIds, cancellationToken);
         }
         public async Task<int> InsertNewLegendData(LegendData newLegend)
         {
@@ -319,98 +327,6 @@ namespace SengokuProvider.Library.Services.Legends
                 Sengoku.Observability.OperationLog.Failure(ex);
                 throw new ApplicationException("Unexpected Error Occurred: ", ex);
             }
-        }
-        private async Task<UpdateLeaderboardResponse> UpdateCurrentLeaderboardResults(List<LeaderboardData> previousResults, List<LeaderboardData> newResults)
-        {
-            if (newResults.Count == 0) throw new ArgumentException($"New Results cannot be empty {nameof(newResults)}.");
-
-            // Compare previous and new leaderboard results by the frequency of playerId
-            var tempDict = previousResults.ToDictionary(k => k.PlayerId, v => v.CurrentScore);
-
-            // Ensures the state of the updated results
-            var updatedResults = new List<LeaderboardData>();
-
-            foreach (var updatedResult in newResults)
-            {
-                var resultCopy = new LeaderboardData
-                {
-                    PlayerId = updatedResult.PlayerId,
-                    PlayerName = updatedResult.PlayerName,
-                    LeagueId = updatedResult.LeagueId,
-                    GainedPoints = updatedResult.GainedPoints,
-                    TournamentId = updatedResult.TournamentId,
-                    UrlSlug = updatedResult.UrlSlug,
-                    TournamentCount = updatedResult.TournamentCount,
-                    ScoreChange = 0, // Default, will be updated
-                    LastUpdated = DateTime.UtcNow
-                };
-
-                if (tempDict.TryGetValue(updatedResult.PlayerId, out int currentValue))
-                {
-                    resultCopy.ScoreChange = updatedResult.CurrentScore - currentValue;
-                }
-
-                updatedResults.Add(resultCopy);
-            }
-
-            return await IntakeUpdatedLeaderboardresults(updatedResults);
-        }
-        private async Task<UpdateLeaderboardResponse> IntakeUpdatedLeaderboardresults(List<LeaderboardData> updatedResults)
-        {
-            var updatedResponse = new UpdateLeaderboardResponse { SuccessfulPayers = new List<int>(), FailedPlayers = new List<int>(), Message = "" };
-            if (updatedResults.Count == 0) { updatedResponse.Message = "No new Leaderboard Results to Update"; return updatedResponse; }
-
-            using (var conn = new NpgsqlConnection(_connectionString))
-            {
-                await conn.OpenAsync();
-                using (var transaction = await conn.BeginTransactionAsync())
-                {
-                    foreach (var updatedRecord in updatedResults)
-                    {
-                        try
-                        {
-                            using (var cmd = new NpgsqlCommand(@"UPDATE player_leagues AS pl
-                                                            SET 
-                                                                last_updated = upval.last_updated,
-                                                                current_score = upval.current_score,
-                                                                score_change = upval.score_change,
-                                                                player_name = upval.player_name
-                                                            FROM (
-                                                                VALUES (@PlayerId, @LeagueId, CURRENT_DATE, @CurrentScore, @ScoreChange, @PlayerName)
-                                                            ) AS upval(player_id, league_id, last_updated, current_score, score_change, player_name)
-                                                            WHERE pl.player_id = upval.player_id AND pl.league_id = upval.league_id;", conn))
-                            {
-                                cmd.Parameters.AddWithValue("@PlayerId", updatedRecord.PlayerId);
-                                cmd.Parameters.AddWithValue("@LeagueId", updatedRecord.LeagueId);
-                                cmd.Parameters.AddWithValue("@CurrentScore", updatedRecord.CurrentScore);
-                                cmd.Parameters.AddWithValue("@ScoreChange", updatedRecord.ScoreChange);
-                                cmd.Parameters.AddWithValue("@PlayerName", updatedRecord.PlayerName);
-                                var result = await cmd.ExecuteNonQueryAsync();
-                                if (result > 0) updatedResponse.SuccessfulPayers.Add(result);
-                                else updatedResponse.FailedPlayers.Add(result);
-                            }
-                        }
-                        catch (NpgsqlException ex)
-                        {
-                        Sengoku.Observability.OperationLog.Failure(ex);
-                            Console.WriteLine(new ApplicationException("Database error occurred: ", ex));
-                            updatedResponse.FailedPlayers.Add(updatedRecord.PlayerId);
-                            continue;
-                        }
-                        catch (Exception ex)
-                        {
-                        Sengoku.Observability.OperationLog.Failure(ex);
-                            Console.WriteLine(new ApplicationException("Unexpected Error Occurred: ", ex));
-                            updatedResponse.FailedPlayers.Add(updatedRecord.PlayerId);
-                            continue;
-                        }
-                    }
-                    await transaction.CommitAsync();
-                    Sengoku.Observability.OperationLog.Event("Database.Committed", ("Committed", true));
-                }
-                await conn.CloseAsync();
-            }
-            return updatedResponse;
         }
         private async Task<bool> UpdateTournamentsToRunnerBoard(int userId, List<int> tournamentIds, int orgId = 0)
         {

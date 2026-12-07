@@ -4,6 +4,16 @@
 
 ## Readiness gates
 
+League scoring requires private `database/migrations/004_league_scoring.sql` before deploying
+the new hosts. Dispatcher readiness verifies its publication/read/refresh function signatures
+and, when enabled, the scoring worker heartbeat. Stage the rollout with
+`LeagueScoring__RefreshEnabled=false`, inspect the actual schema, apply the private migration,
+deploy matching hosts, publish/verify historical baselines, then enable automatic refresh.
+See [league scoring rollout](../docs/league-scoring.md#private-migration-backfill-and-rollout).
+Supply the migration through the pinned private database artifact (or the transitional
+fixture secret before artifact bootstrap) before deployment integration runs. Local
+synthetic tests do not certify that rollout.
+
 Before deployment, `.github/scripts/Test-DeploymentReadiness.ps1` verifies .NET 10 hosting. Dispatcher also requires Always On, delivery/outbox/Service Bus flags, database/broker connections and internal authentication. Settings and keys are not logged.
 
 After deployment it waits up to six minutes for the expected source revision:

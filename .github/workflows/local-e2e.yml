@@ -26,8 +26,6 @@ jobs:
       - name: Run regression and HTTP security checks without private fixtures
         shell: pwsh
         run: ./tests/Run-RegressionTests.ps1 -Configuration Release
-      - name: Verify Postman request safeguards
-        run: node tests/Test-PostmanCollection.cjs
       - name: Verify local database artifact validation
         shell: pwsh
         run: ./tests/Test-LocalDatabaseArtifact.ps1

@@ -17,6 +17,13 @@ catalog adapter boundary. Packaging does not implement stream discovery or sched
 
 ## Minimal host registration
 
+League scoring consumers can register `ILeagueScoringService` with a DI-owned, bounded
+`NpgsqlDataSource` and `LeagueScoringService`; no background host is needed for reads.
+The authoritative read and repaired legacy result query require private migration 004.
+The existing two-argument `LegendIntakeService` constructor remains available for other
+capabilities; scoring updates require its `ILeagueScoringService` dependency. See
+[league scoring](league-scoring.md) for runtime grants, publication and rollout semantics.
+
 Do **not** call `AddDispatcher` or `AddEventFeeds` just to reuse one capability. Those
 extensions configure whole applications and may start workers. A package reference
 alone starts nothing. The executable examples under

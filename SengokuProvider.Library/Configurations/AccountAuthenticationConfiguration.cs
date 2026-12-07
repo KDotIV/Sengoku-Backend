@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.Mvc;
 using System.Threading.RateLimiting;
+using SengokuProvider.Library.Services.Leagues;
 
 namespace SengokuProvider.Library.Configurations;
 
@@ -21,7 +22,9 @@ public static class AccountAuthenticationConfiguration
         builder.Services.AddAuthentication(SessionAuthenticationHandler.SchemeName)
             .AddScheme<AuthenticationSchemeOptions, SessionAuthenticationHandler>(SessionAuthenticationHandler.SchemeName, _ => { });
 
-        builder.Services.AddAuthorization();
+        builder.Services.AddAuthorization(options => options.AddPolicy("LeagueScoringAdmin", policy => policy
+            .RequireAuthenticatedUser().RequireRole("Admin")
+            .RequireAssertion(context => LeagueScoringAdministrator.TryResolve(context.User, out _))));
         // Cookie-authenticated Provider requests must validate CSRF even when a new action
         // forgets its attribute. Dispatcher uses a separate header-authenticated boundary.
         builder.Services.Configure<MvcOptions>(options =>

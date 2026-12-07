@@ -27,6 +27,8 @@ public static class DispatcherApplication
         builder.AddEventFeeds();
         builder.Services.AddHostedService<HostedServiceDriver<EventFeedWorker>>();
         builder.Services.AddHostedService<HostedServiceDriver<BracketSnapshotWorker>>();
+        builder.Services.AddScoped<LeagueScoringWorker>();
+        builder.Services.AddHostedService<HostedServiceDriver<LeagueScoringWorker>>();
         if (builder.Configuration.GetValue<bool>("Dispatcher:ServiceBusEnabled"))
         {
             builder.Services.AddHostedService<HostedServiceDriver<EventReceivedWorker>>();

@@ -16,6 +16,7 @@ using SengokuProvider.Library.Services.Common.Interfaces;
 using SengokuDispatcher.Library.Services.Comms;
 using SengokuProvider.Library.Services.Events;
 using SengokuProvider.Library.Services.Legends;
+using SengokuProvider.Library.Services.Leagues;
 using SengokuProvider.Library.Services.Orgs;
 using SengokuProvider.Library.Services.Players;
 using SengokuDispatcher.Library.Workflows.Legends;
@@ -65,6 +66,13 @@ public static class DispatcherConfiguration
         });
         builder.Services.AddScoped<IBracketRunnerStore>(sp => new BracketRunnerStore(sp.GetRequiredKeyedService<NpgsqlDataSource>("bracket-runner")));
         builder.Services.AddScoped<IBracketRunnerService, BracketRunnerService>();
+        builder.Services.AddKeyedSingleton<NpgsqlDataSource>("league-scoring", (_, _) => {
+            var pool = new NpgsqlConnectionStringBuilder(connectionString);
+            pool.MaxPoolSize = Math.Min(pool.MaxPoolSize, 5);
+            pool.MinPoolSize = Math.Min(pool.MinPoolSize, pool.MaxPoolSize);
+            return NpgsqlDataSource.Create(pool.ConnectionString);
+        });
+        builder.Services.AddScoped<ILeagueScoringService>(sp => new LeagueScoringService(sp.GetRequiredKeyedService<NpgsqlDataSource>("league-scoring")));
         if (backgroundHost) builder.Services.AddScoped<BracketSnapshotWorker>();
         if (backgroundHost && builder.Configuration.GetValue<bool>("Dispatcher:ServiceBusEnabled"))
         {
@@ -220,7 +228,7 @@ public static class DispatcherConfiguration
         builder.Services.AddScoped<ILegendIntakeService, LegendIntakeService>(provider =>
         {
             var queryService = provider.GetRequiredService<ILegendQueryService>();
-            return new LegendIntakeService(connectionString, queryService);
+            return new LegendIntakeService(connectionString, queryService, provider.GetRequiredService<ILeagueScoringService>());
         });
         builder.Services.AddScoped<ILegendsOperations>(provider => new LegendsOperations(
             connectionString,

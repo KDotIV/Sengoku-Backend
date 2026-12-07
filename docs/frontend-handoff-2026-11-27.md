@@ -213,7 +213,7 @@ Two league issues need a decision outside a mechanical feed-client migration:
 
 ### Local browser acceptance
 
-Use the repository's local harness and the committed [Postman collection](../postman/Core.postman_collection.json), [Local environment](../postman/Local.postman_environment.json), and [instructions](../postman/README.md) as the API reference. Start the isolated environment using `scripts/Start-LocalEnvironment.ps1`, following [local setup](local-testing.md). Authorized maintainers need the separately supplied private database fixtures; a public clone is not a complete database bootstrap.
+Use the repository's local harness, tracked [Local environment](../postman/Local.postman_environment.json), and [Postman instructions](../postman/README.md) as the API reference. The Core collection is now privately supplied and Git-ignored. Start the isolated environment using `scripts/Start-LocalEnvironment.ps1`, following [local setup](local-testing.md). Authorized maintainers download the pinned private database artifact; public clones require that access for database integration.
 
 The local harness substitutes external Start.gg/Discord/broker behavior and captures messages at `https://localhost:7028/_local/messages`. It does not establish real Discord OAuth or real webhook delivery. Its seeded feed games include 33945, 48548, and 43868; select actual `/options` values rather than assuming an older fixture uses game 1.
 

@@ -32,6 +32,11 @@ using SengokuProvider.API.Controllers;
 using SengokuProvider.Library.Models.Orgs;
 using SengokuProvider.Library.Services.Orgs;
 using SengokuProvider.Library.Workflows.Orgs;
+using SengokuProvider.Library.Models.Leagues;
+using SengokuProvider.Library.Services.Leagues;
+using SengokuProvider.Library.Services.Legends;
+using SengokuDispatcher.Library.Workflows.Legends;
+using SengokuDispatcher.Library.Services.Comms;
 
 static class ProviderBoundaryChecks
 {
@@ -159,6 +164,27 @@ static class ProviderBoundaryChecks
         builder.Services.AddSingleton(BoundaryServiceProxy.For<SengokuProvider.Library.Services.Events.IEventQueryService>((_, _) => throw new Exception("Unexpected query")));
         builder.Services.AddSingleton(BoundaryServiceProxy.For<SengokuProvider.Library.Services.Users.IUserService>((_, _) => throw new Exception("Unexpected user access")));
         builder.Services.AddSingleton(BoundaryServiceProxy.For<SengokuProvider.Library.Workflows.Users.IUserOperations>((_, _) => throw new Exception("Unexpected user access")));
+        var scoringWrites = 0;
+        var scoringReads = 0;
+        Exception? scoringFailure = null;
+        builder.Services.AddSingleton(BoundaryServiceProxy.For<ILegendIntakeService>((method, args) => {
+            Check(method?.Name == nameof(ILegendIntakeService.UpdateLeaderboardStandingsByLeagueId), "Unexpected league mutation");
+            scoringWrites++;
+            Check(args is { Length: 2 } && args[1] is CancellationToken, "League publication propagates request cancellation");
+            if (scoringFailure != null) return Task.FromException<UpdateLeaderboardResponse>(scoringFailure);
+            return Task.FromResult(new UpdateLeaderboardResponse { SuccessfulPayers = [900601], FailedPlayers = [], Message = "Published", Publications = [] });
+        }));
+        builder.Services.AddSingleton(BoundaryServiceProxy.For<ILegendQueryService>((_, _) => throw new Exception("Unexpected legacy league read")));
+        builder.Services.AddSingleton(BoundaryServiceProxy.For<ILegendsOperations>((_, _) => throw new Exception("Unexpected league workflow")));
+        builder.Services.AddSingleton(BoundaryServiceProxy.For<IDiscordWebhookHandler>((_, _) => throw new Exception("Unexpected league notification")));
+        builder.Services.AddSingleton(BoundaryServiceProxy.For<ILeagueScoringService>((method, _) => {
+            Check(method?.Name == nameof(ILeagueScoringService.GetAsync), "Public standings cannot publish or schedule scoring");
+            scoringReads++;
+            return Task.FromResult<LeagueStandingsResponse?>(new LeagueStandingsResponse {
+                LeagueId = 71, Revision = 2, Freshness = "current", IsBaseline = false,
+                Games = [new LeagueGameStandings { GameId = null, Players = [new LeaguePlayerStanding { PlayerId = 900601, Rank = 1, CurrentScore = 0, PreviousScore = null, ScoreChange = null, ScoringResultCount = 1 }] }]
+            });
+        }));
         await using var app = builder.Build();
         // Like the account harness, emulate TLS termination on loopback; retain production cookie policy.
         app.Use((context, next) => { context.Request.Scheme = "https"; return next(context); });
@@ -265,8 +291,54 @@ static class ProviderBoundaryChecks
             try { await ownership.CreateTravelCoOp(coOp, owner); throw new Exception("Ownership bypass"); }
             catch (UnauthorizedAccessException) { }
         }
+
+        const string scoringPath = "/api/leagues/UpdateLeaderboardStandingsLeague";
+        var scorePayloads = new[] { "", "null", "{", "{}", "{\"leagueIds\":null}", "{\"leagueIds\":[]}", "{\"leagueIds\":[0]}", "{\"leagueIds\":[71]}" };
+        foreach (var payload in scorePayloads)
+        {
+            await Status(HttpMethod.Put, scoringPath, HttpStatusCode.Unauthorized, csrf: anonymousCsrf, rawJson: payload);
+            await Status(HttpMethod.Put, scoringPath, HttpStatusCode.Forbidden, "User", userCsrf, rawJson: payload);
+            foreach (var role in new[] { "AdminMissingId", "AdminMalformedId", "AdminZeroId", "AdminNegativeId", "AdminOverflowId", "AdminDuplicateId" })
+                await Status(HttpMethod.Put, scoringPath, HttpStatusCode.Forbidden, role, rawJson: payload);
+        }
+        foreach (var payload in scorePayloads.Take(scorePayloads.Length - 1))
+            await Status(HttpMethod.Put, scoringPath, HttpStatusCode.BadRequest, "Admin", adminCsrf, rawJson: payload);
+        var leagueCommand = new { leagueIds = new[] { 71 } };
+        await Status(HttpMethod.Put, scoringPath, HttpStatusCode.BadRequest, "Admin", body: leagueCommand);
+        await Status(HttpMethod.Put, scoringPath, HttpStatusCode.BadRequest, "Admin", (adminCsrf.Cookie, "invalid"), leagueCommand);
+        await Status(HttpMethod.Put, scoringPath, HttpStatusCode.BadRequest, "Admin", userCsrf, leagueCommand);
+        Check(scoringWrites == 0, "League identity, role, CSRF and input denials cannot reach persistence");
+        await Status(HttpMethod.Put, scoringPath, HttpStatusCode.OK, "Admin", adminCsrf, leagueCommand);
+        Check(scoringWrites == 1, "Valid league publication reaches persistence once");
+        foreach (var failure in new (Exception Error, HttpStatusCode Status)[] {
+            (new ArgumentException("Invalid league IDs."), HttpStatusCode.BadRequest),
+            (new LeagueScoringNotFoundException("League unavailable."), HttpStatusCode.NotFound),
+            (new LeagueScoringConflictException("Conflicting source results."), HttpStatusCode.Conflict),
+            (new LeagueScoringUnavailableException("Publication unavailable."), HttpStatusCode.ServiceUnavailable),
+            (new Exception("private-database-details"), HttpStatusCode.InternalServerError)
+        })
+        {
+            scoringFailure = failure.Error;
+            using var response = await Send(HttpMethod.Put, scoringPath, "Admin", adminCsrf, leagueCommand);
+            Check(response.StatusCode == failure.Status, "League publication preserves deliberate failure classification");
+            Check(!(await response.Content.ReadAsStringAsync()).Contains("private-database-details"), "League failure responses do not disclose private details");
+        }
+        using (var response = await Send(HttpMethod.Get, "/api/leagues/71/standings?topN=1"))
+        {
+            response.EnsureSuccessStatusCode();
+            var standings = await response.Content.ReadFromJsonAsync<JsonElement>();
+            var game = standings.GetProperty("games")[0];
+            var player = game.GetProperty("players")[0];
+            Check(game.GetProperty("gameId").ValueKind == JsonValueKind.Null &&
+                player.GetProperty("currentScore").GetInt32() == 0 && player.GetProperty("previousScore").ValueKind == JsonValueKind.Null &&
+                player.GetProperty("scoreChange").ValueKind == JsonValueKind.Null && !standings.GetProperty("isBaseline").GetBoolean(),
+                "Standings retain explicit unknowns and zero/false values on the wire");
+            Check(standings.GetProperty("policy").GetProperty("resultsPerPlayerPerGame").GetInt32() == 3,
+                "A legacy topN query does not control publication policy");
+        }
+        Check(scoringReads == 1 && scoringWrites == 6, "Public standings read performs no recalculation or notification");
         await app.StopAsync();
-        Console.WriteLine("PASS HTTP CSRF defaults, admin-only Discord controls, no report GET side effects, identity-before-input validation and co-op ownership");
+        Console.WriteLine("PASS HTTP CSRF defaults, admin-only Discord/scoring controls, read-only standings, identity-before-input validation and co-op ownership");
     }
 
     private static void CheckEndpointPolicies(IServiceProvider services)
@@ -280,7 +352,8 @@ static class ProviderBoundaryChecks
         };
         var bulkActions = new HashSet<string> {
             "Event.IntakeTournamentsByLocation", "Event.IntakeNewRegion", "Event.IntakeTournamentsByGameIds",
-            "Event.LinkTournamentByEventIdCommand", "Player.IntakePlayersByTournament", "Player.OnboardPreviousTournamentDataByPlayer"
+            "Event.LinkTournamentByEventIdCommand", "Player.IntakePlayersByTournament", "Player.OnboardPreviousTournamentDataByPlayer",
+            "League.UpdateLeaderboardStandingsByLeagueId"
         };
         var actions = services.GetRequiredService<IActionDescriptorCollectionProvider>().ActionDescriptors.Items.OfType<ControllerActionDescriptor>().ToArray();
         Check(actions.Length > 0, "Provider action inventory cannot be empty");
@@ -299,6 +372,8 @@ static class ProviderBoundaryChecks
                 Check(auth.Length > 0 && !anonymous, "Unreviewed public write action: " + id);
             if (bulkActions.Contains(id) || action.ControllerName is "ExclusiveInsights" or "VipSources")
                 Check(auth.Any(a => a.Roles?.Split(',').Contains("Admin") == true) && !anonymous, "Admin protection missing: " + id);
+            if (id == "League.UpdateLeaderboardStandingsByLeagueId")
+                Check(auth.Any(a => a.Policy == "LeagueScoringAdmin"), "Scoring requires a trusted administrator before model validation");
         }
     }
 
@@ -336,12 +411,15 @@ public sealed class BoundaryAuthentication(IOptionsMonitor<AuthenticationSchemeO
     protected override Task<AuthenticateResult> HandleAuthenticateAsync()
     {
         var role = Request.Headers["X-Test-Role"].ToString();
-        if (role is not ("User" or "Admin" or "MissingId" or "MalformedId" or "ZeroId" or "NegativeId" or "OverflowId"))
+        if (role is not ("User" or "Admin" or "MissingId" or "MalformedId" or "ZeroId" or "NegativeId" or "OverflowId" or
+            "AdminMissingId" or "AdminMalformedId" or "AdminZeroId" or "AdminNegativeId" or "AdminOverflowId" or "AdminDuplicateId"))
             return Task.FromResult(AuthenticateResult.NoResult());
-        var claims = new List<Claim> { new(ClaimTypes.Name, "boundary-" + role), new(ClaimTypes.Role, role == "Admin" ? "Admin" : "User") };
-        if (role != "MissingId") claims.Add(new Claim(ClaimTypes.NameIdentifier, role switch {
+        var identityVariant = role.StartsWith("Admin", StringComparison.Ordinal) && role != "Admin" ? role[5..] : role;
+        var claims = new List<Claim> { new(ClaimTypes.Name, "boundary-" + role), new(ClaimTypes.Role, role.StartsWith("Admin", StringComparison.Ordinal) ? "Admin" : "User") };
+        if (identityVariant != "MissingId") claims.Add(new Claim(ClaimTypes.NameIdentifier, identityVariant switch {
             "Admin" => "9", "MalformedId" => "invalid", "ZeroId" => "0", "NegativeId" => "-1", "OverflowId" => "2147483648", _ => "7"
         }));
+        if (identityVariant == "DuplicateId") claims.Add(new Claim(ClaimTypes.NameIdentifier, "8"));
         var identity = new ClaimsIdentity(claims, Scheme.Name);
         return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(identity), Scheme.Name)));
     }

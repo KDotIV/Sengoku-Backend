@@ -44,7 +44,10 @@ namespace SengokuProvider.Library.Services.Legends
         }
         public async Task<List<LeaderboardData>> GetCurrentLeaderBoardResults(int[] leagueIds, int[] playerIds)
         {
-            if (leagueIds.Length == 0) throw new ArgumentException($"Cannot search with an invalid LeagueId {nameof(leagueIds)}");
+            if (leagueIds == null || leagueIds.Length == 0 || leagueIds.Any(id => id <= 0))
+                throw new ArgumentException("League IDs must be positive and nonempty.", nameof(leagueIds));
+            ArgumentNullException.ThrowIfNull(playerIds);
+            if (playerIds.Any(id => id <= 0)) throw new ArgumentException("Player IDs must be positive.", nameof(playerIds));
 
             try
             {
@@ -53,14 +56,13 @@ namespace SengokuProvider.Library.Services.Legends
                 {
                     await conn.OpenAsync();
 
-                    using (var cmd = new NpgsqlCommand(@"SELECT * FROM player_leagues WHERE league_id = ANY(@LeagueIds) ORDER BY current_score DESC;", conn))
+                    using (var cmd = new NpgsqlCommand(@"SELECT player_id, player_name, league_id, current_score, score_change, last_updated
+                        FROM player_leagues WHERE league_id = ANY(@LeagueIds)
+                        AND (cardinality(@PlayerIds) = 0 OR player_id = ANY(@PlayerIds))
+                        ORDER BY league_id, current_score DESC, player_id;", conn))
                     {
-                        cmd.Parameters.Add(_commonServices.CreateDBIntArrayType("@LeagueIds", leagueIds));
-                        if (playerIds.Length > 0)
-                        {
-                            cmd.CommandText = @"SELECT * FROM player_leagues WHERE player_id = ANY(@PlayerIds) AND league_id = ANY(@LeagueIds) ORDER BY current_score DESC;";
-                            cmd.Parameters.Add(_commonServices.CreateDBIntArrayType("@PlayerIds", playerIds));
-                        }
+                        cmd.Parameters.AddWithValue("@LeagueIds", leagueIds);
+                        cmd.Parameters.AddWithValue("@PlayerIds", playerIds);
                         using (var reader = await cmd.ExecuteReaderAsync())
                         {
                             if (!reader.HasRows) return result;
@@ -69,13 +71,16 @@ namespace SengokuProvider.Library.Services.Legends
                                 var newLeaderboardData = new LeaderboardData
                                 {
                                     PlayerId = reader.GetInt32(reader.GetOrdinal("player_id")),
-                                    PlayerName = reader.GetString(reader.GetOrdinal("player_name")),
+                                    PlayerName = ReadText(reader, "player_name") ?? "",
                                     LeagueId = reader.GetInt32(reader.GetOrdinal("league_id")),
-                                    GainedPoints = reader.GetInt32(reader.GetOrdinal("gained_points")),
-                                    TournamentId = reader.GetInt32(reader.GetOrdinal("tournament_id")),
-                                    UrlSlug = reader.GetString(reader.GetOrdinal("urlSlug")),
-                                    ScoreChange = reader.GetInt32(reader.GetOrdinal("score_change")),
-                                    LastUpdated = reader.GetDateTime(reader.GetOrdinal("last_updated"))
+                                    // Legacy compatibility projection: these rows are whole-league totals,
+                                    // not tournament results. New consumers use ILeagueScoringService.
+                                    CurrentScore = ReadNullable<int>(reader, "current_score") ?? 0,
+                                    GainedPoints = 0,
+                                    TournamentId = 0,
+                                    UrlSlug = null,
+                                    ScoreChange = ReadNullable<int>(reader, "score_change"),
+                                    LastUpdated = ReadNullable<DateTime>(reader, "last_updated")
                                 };
                                 result.Add(newLeaderboardData);
                             }
@@ -398,7 +403,7 @@ namespace SengokuProvider.Library.Services.Legends
                 using var conn = new NpgsqlConnection(_connectString);
                 await conn.OpenAsync();
 
-                const string sql = @"SELECT * FROM fn_top_scores_by_leagues(@LeagueIds, @TopN);";
+                const string sql = @"SELECT * FROM league_scoring_results(@LeagueIds, @TopN);";
 
                 using var cmd = new NpgsqlCommand(sql, conn);
                 cmd.Parameters.AddWithValue("@LeagueIds", leagueIds);

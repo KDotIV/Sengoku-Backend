@@ -45,6 +45,11 @@ passwords, tokens or keys in chat; use local sign-in or the existing secret-mana
   deployment/readiness checks for the same commit; it does not upgrade consumer pins.
   Keep package Reader/Publisher identities separate from application Admin and database
   roles, and use selective service registration instead of broad host startup in consumers.
+- League scoring is backend-owned best three per league/game/player. Preserve atomic
+  publications, baseline null deltas, no-op revision/delta stability, explicit unassigned
+  games and cleared unranked rows. Public standings GET is storage-only; Admin PUT and
+  Dispatcher refresh share the publisher. See `docs/league-scoring.md`; private migration
+  004 and deployment/backfill acceptance are separate from local synthetic database tests.
 
 ## Architecture and contracts
 
@@ -104,6 +109,9 @@ passwords, tokens or keys in chat; use local sign-in or the existing secret-mana
   `docs/local-database-artifacts.md` for the trusted producer and initial artifact setup.
   A hash proves artifact integrity, not sanitization; do not mark a QA dataset safe without
   reviewed private policies and actual restore/validation evidence.
+- QA was PostgreSQL 16.15 at the December 6 rollout preflight; the local scaffold uses 18.
+  Verify database changes against the deployed major version as well as the standard local
+  harness. A logical QA dataset does not establish server-version parity or authorize an upgrade.
 - Enforce uniqueness and ownership in the database where applicable. Check-then-write is
   not atomic. Never overwrite an unrelated row on an allocated-ID collision.
 - Shared caches/background jobs must work across replicas: use database leases/unique
@@ -141,6 +149,9 @@ passwords, tokens or keys in chat; use local sign-in or the existing secret-mana
   package changes, run the additional checks documented in `docs/local-testing.md` and
   `docs/library-packages.md`; they are separate from the six harnesses. Documentation-only
   edits require link/reference and diff checks, not claims that runtime suites were rerun.
+- The Core Postman collection is privately supplied and Git-ignored. Validate edits against
+  the local copy with `tests/Test-PostmanCollection.cjs`; do not restore it to Git or make
+  public CI depend on it. Keep the environment templates and validator tracked.
 - Review security boundaries, resource ownership, concurrency, client compatibility and
   negative tests. Flag security regressions even if happy-path tests pass. Report what
   changed, verification results, remaining limitations and deployment requirements.
