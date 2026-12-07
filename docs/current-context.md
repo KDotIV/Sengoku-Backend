@@ -41,6 +41,14 @@ API, verified QA evidence and exact client changes. The updated
 acceptance and records the subsequently completed human-audit QA verification at Backend
 `45034ae`; the existing synthetic source is now disabled at version 5.
 
+The reusable Postman-to-CLI session handoff is on master at `06afbb7`; both QA hosts passed
+deployment and readiness checks at that revision. Its [live QA verification](qa-session-handoff.md#live-qa-verification)
+on December 6, 2026 (America/New_York) confirmed the fresh receiver handoff followed by a
+read-only CLI `GET /api/user/Session`: HTTP 200, `userId: 491942`, `isAdmin: true`, and exit
+code 0. The encrypted local session, receiver lock and generated collection were confirmed
+removed. No desktop control, QA mutation requests or shared-session revocation occurred.
+This acceptance does not establish live CSRF-write or feature-specific audit behavior.
+
 Local database scaffolding uses a persistent PostgreSQL 18 Docker volume backed by the
 pinned private Azure artifact `1.0.0-qa.20261206.1`. Tests use fresh databases and the same
 artifact's SQL assets. Scaffold commit `69323d4` and scoring commit `99e7e06` are on
@@ -171,7 +179,7 @@ Do not register broad Provider/Dispatcher startup just to reuse a library.
 - **Human VIP audit:** Junes verified four persisted versions attributed to gateway
   `sengoku-backend`; that does not identify the human administrator. Its latest handoff
   requested retained export of Provider's accepted `VipSourceSaved` record. Backend
-  `45034ae` is deployed on both QA hosts; its December 6 verification matched one retained
+  `45034ae` was deployed on both QA hosts for its December 6 verification, which matched one retained
   human event to the new version-5 gateway audit, with 401/400/409 negative checks and
   polling still disabled. See the [audit contract and QA evidence](vip-admin-integration.md#human-audit-export-follow-up).
 - **Media transfer remains in shadow:** `socials`, `viewership` and `matcherino_slug` are the

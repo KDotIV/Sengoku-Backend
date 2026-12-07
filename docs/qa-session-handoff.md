@@ -31,6 +31,11 @@ ID and `isAdmin: true`. It then hands that domain's session cookie to the one-us
 receiver. It does not change the private Core collection or save the token in environment,
 collection or shared variables. The existing Core collection remains Git-ignored.
 
+Before starting the CLI check, confirm the receiver reports `status: saved` and the encrypted
+handoff file exists. A successful QA response or Admin identity test alone does not establish
+that the local transfer completed. If the receiver is still waiting, confirm that the user
+sent the freshly imported request and that both named Postman tests passed.
+
 Each start creates a fresh random loopback port and nonce. Import the newly generated
 collection for that run; a previously imported collection has an expired destination.
 The receiver accepts one handoff and stops, removing its generated import and lock. It saves
@@ -115,3 +120,24 @@ contracts and cleanup with synthetic credentials. The secret-free **QA session h
 (synthetic)** CI job runs them on Windows. They do not log in to QA or perform a QA write.
 The earlier one-off handoff was used during the [VIP human-audit acceptance](vip-admin-integration.md#human-audit-export-follow-up);
 that historical success is separate from verification of this reusable implementation.
+
+## Live QA verification
+
+The reusable handoff passed live acceptance on **December 6, 2026 (America/New_York)**
+using tooling revision [`06afbb7`](https://github.com/KDotIV/Sengoku-Backend/commit/06afbb74e8c2ee6109e92f957cae7ee9ac59283b).
+Both QA hosts had already passed deployment and readiness checks at that revision.
+This records live Postman-to-CLI acceptance separately from the synthetic tests above.
+
+- The tracked receiver accepted the fresh Postman handoff, reported `status: saved`, and
+  exited successfully before CLI verification began.
+- `pwsh -NoProfile -File ./scripts/Use-QaSession.ps1 -Action Verify` exited with code 0.
+  Its fixed-origin `GET /api/user/Session` returned HTTP 200 and verified server-derived
+  `userId: 491942` and `isAdmin: true`.
+- Post-check filesystem checks confirmed removal of `qa-admin-session.clixml`,
+  `receiver.lock`, and that run's generated Postman collection.
+
+The check used no desktop control and sent no QA mutation requests. It did not log out or
+revoke the shared Postman session. This acceptance covers live Admin identity verification
+and local cleanup; live CSRF-protected writes and feature-specific audit/rollout checks
+were outside its scope. No session credentials or generated handoff artifacts are retained
+in this record.
