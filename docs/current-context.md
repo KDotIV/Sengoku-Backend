@@ -30,6 +30,16 @@ Backend contract and the committed Frontend handoffs below instead.
 
 ## Recent changes now present
 
+The December 6 follow-up reviewed Frontend `4b6351d` and Junes `57b1938` against
+Backend `875f2ba`. Frontend was clean at the initial review; a later check found concurrent
+uncommitted standings cutover work, which this Backend handoff does not certify.
+Junes' existing uncommitted
+`TwitchTokenProvider.cs` edit remains outside this review. The
+[Frontend standings cutover handoff](frontend-standings-handoff.md) gives the delivered
+API, verified QA evidence and exact client changes. The updated
+[VIP integration record](vip-admin-integration.md) incorporates Junes' real gateway
+acceptance and identifies the remaining human-audit export work separately.
+
 Local database scaffolding uses a persistent PostgreSQL 18 Docker volume backed by the
 pinned private Azure artifact `1.0.0-qa.20261206.1`. Tests use fresh databases and the same
 artifact's SQL assets. Scaffold commit `69323d4` and scoring commit `99e7e06` are on
@@ -117,13 +127,14 @@ for this context refresh.
    labels “Current round not published” / “Players to beat are not yet confirmed.” Do not
    infer those fields from gamerTags, path-step numbers or arbitrary set references. Additive
    data must survive saved/public snapshots and preserve completed-history semantics.
-3. **Feed cooldown presentation lags the backend.** Frontend `feeds.models.ts` does not expose
-   `cooldownHours`; subscription/admin templates still say five hours. Update the frontend
-   model, display and any authorized editor using the effective server value. Backend omission
-   semantics already preserve configured values, so old clients need not reset them.
-4. **VIP form and other destinations are deferred.** Postman is the current admin workflow.
-   Twitter/X, Instagram and email-with-Excel remain proposals without supported delivery
-   contracts. Do not enable them or infer real delivery from synthetic transport tests.
+3. **Feed cooldown support is now present in Frontend.** The reviewed `4b6351d` source
+   models `cooldownHours` and tests create/update omission and explicit values. Preserve
+   Backend omission semantics and use the effective server value rather than resetting it.
+4. **VIP editor implemented; deployment acceptance remains separate.** Frontend has
+   `/admin/vip-sources`, session/CSRF access, complete versioned replacement and uncertain-save
+   reconciliation. Its public `junesApiUrl` still needs the approved deployment origin and
+   browser acceptance. Ordinary-user source requests have a separate pending contract.
+   Twitter/X, Instagram and email-with-Excel remain proposals without supported delivery contracts.
 
 The November handoff's blank feeds screen, missing admin/calendar UI and raw preview POST
 warnings are no longer current: routes and typed clients exist, and
@@ -144,17 +155,22 @@ Do not register broad Provider/Dispatcher startup just to reuse a library.
   CSRF or role headers cross that service boundary. Creates use version 0; updates/disable
   send the last accepted version and all required fields. There is no DELETE route. Do not
   retry ambiguous writes automatically. Weekly `gameId` values are Junes game IDs, not Twitch
-  category IDs. Frontend form, real gateway connectivity and source activation are separate gates.
+  category IDs. The Frontend editor is implemented. Junes `57b1938` records real QA proxy
+  read/write and gateway-audit acceptance; browser acceptance and source activation remain separate.
 - **Content eligibility:** Current Junes code requires fresh provider liveness, an unambiguous
   enabled game and positive tournament/podcast evidence. VIP membership, recurring windows
   or a recognized category alone do not qualify a stream. Reviewed dated programs remain
   repository configuration; the VIP DTO did not gain a program-management capability.
-- **Version-specific rollout:** Junes records a healthy QA Worker with migrations 001–004
-  and provider polling disabled. Subsequent source at `c317e34` pins private DatabaseAssets
-  `1.0.0-rc.3`, migration 005 and `grant-content-eligibility.sql`; its readiness requires schema 5.
-  The handoff explicitly says these changes have not been applied/deployed to QA. Keep
-  `Broadcasts__Enabled=false` through the coordinated migration/deployment and review real
-  sources/programs before activation. Package publication does not apply SQL.
+- **Version-specific rollout:** Junes' current record confirms migration 005 and
+  `grant-content-eligibility.sql` from DatabaseAssets `1.0.0-rc.3` applied to QA, with both
+  hosts verified at `873f71d` on schema 5. Junes Worker polling remains disabled. Later VIP
+  acceptance retained one disabled synthetic source at version 4; this supersedes the
+  deployment-time empty-registry count. Do not enable polling or real sources from these checks.
+- **Human VIP audit:** Junes verified four persisted versions attributed to gateway
+  `sengoku-backend`; that does not identify the human administrator. Its latest handoff
+  requests retained export of Provider's accepted `VipSourceSaved` record and a fresh
+  disabled-source save matched to the corresponding Junes audit. See the Backend
+  [audit contract and acceptance gate](vip-admin-integration.md#human-audit-export-follow-up).
 - **Media transfer remains in shadow:** `socials`, `viewership` and `matcherino_slug` are the
   approved legacy columns for a staged transfer. `LegendQueryService` still selects
   `tlink.viewership`; Junes identifies `event_feed_matching_editions`, `event_feed_upcoming`
@@ -181,9 +197,10 @@ the evidence. Check their newer versions before beginning implementation.
 | Frontend | [Matchup context][fe-matchups] | Pending prefixes, candidate rounds and prerequisite relationships |
 | Frontend | [Batch-seven scoring][fe-scoring] | Proposed scoring policy, persistence/API work and acceptance matrix |
 | Junes | [Backend package handoff][ju-packages] | First immutable release and independent consumption evidence |
-| Junes | [Foundation][ju-foundation] / [VIP admin][ju-vip] | Ownership, service contract and deferred form |
+| Backend | [Standings cutover](frontend-standings-handoff.md) | Delivered API, verified QA rollout and Frontend implementation/acceptance steps |
+| Junes | [Foundation][ju-foundation] / [VIP admin][ju-vip] | Ownership, implemented editor, QA gateway acceptance and human-audit follow-up |
 | Junes | [Media ownership][ju-media] | Compatibility readers, grants and staged cutover prerequisites |
-| Junes | [Content eligibility][ju-content] / [Worker deployment][ju-deployment] | Schema-5 rollout versus the recorded schema-4 deployment |
+| Junes | [Content eligibility][ju-content] / [Worker deployment][ju-deployment] | Completed schema-5 rollout; polling and source activation remain disabled |
 
 ## Verification for the next change
 
@@ -206,9 +223,9 @@ for arguments and evidence. PR workflows are secret-free; private fixture integr
 publication remain restricted to trusted code. Required repository checks are separate
 settings, not guaranteed by workflow YAML.
 
-This documentation refresh checks source references, Markdown links and diff whitespace.
-It changes no runtime code and does not rerun builds, regression/database/browser tests,
-CodeQL or deployment acceptance. Prior pass reports remain tied to their recorded revisions.
+The initial documentation assessment checked source references, Markdown links and diff
+whitespace only. Later runtime and deployment evidence is recorded in the owning feature
+documents; prior pass reports remain tied to their recorded revisions.
 
 [fe-gaps]: https://github.com/KDotIV/Sengoku-FrontEnd/blob/813cb9369e3788c8ce1546e0900c14c76c8b961a/docs/backend-handoff-gap-review.md
 [fe-live]: https://github.com/KDotIV/Sengoku-FrontEnd/blob/813cb9369e3788c8ce1546e0900c14c76c8b961a/docs/bracket-runner-live-startgg-handoff.md
@@ -216,7 +233,7 @@ CodeQL or deployment acceptance. Prior pass reports remain tied to their recorde
 [fe-scoring]: https://github.com/KDotIV/Sengoku-FrontEnd/blob/813cb9369e3788c8ce1546e0900c14c76c8b961a/docs/batch-seven-backend-scoring-handoff.md
 [ju-packages]: https://github.com/KDotIV/Sengoku-Junes/blob/c317e34c6879dd61c39cbc82da84f0efdf9b3e52/docs/sengoku-backend-handoff.md
 [ju-foundation]: https://github.com/KDotIV/Sengoku-Junes/blob/c317e34c6879dd61c39cbc82da84f0efdf9b3e52/docs/backend-foundation.md
-[ju-vip]: https://github.com/KDotIV/Sengoku-Junes/blob/c317e34c6879dd61c39cbc82da84f0efdf9b3e52/docs/vip-admin-handoff.md
+[ju-vip]: https://github.com/KDotIV/Sengoku-Junes/blob/57b193849024e898e1dd2d6ef460f0d434ecc5c8/docs/vip-admin-handoff.md
 [ju-media]: https://github.com/KDotIV/Sengoku-Junes/blob/c317e34c6879dd61c39cbc82da84f0efdf9b3e52/docs/metadata-ownership-handoff.md
 [ju-content]: https://github.com/KDotIV/Sengoku-Junes/blob/c317e34c6879dd61c39cbc82da84f0efdf9b3e52/docs/content-eligibility.md
-[ju-deployment]: https://github.com/KDotIV/Sengoku-Junes/blob/c317e34c6879dd61c39cbc82da84f0efdf9b3e52/docs/worker-azure-deployment.md
+[ju-deployment]: https://github.com/KDotIV/Sengoku-Junes/blob/57b193849024e898e1dd2d6ef460f0d434ecc5c8/docs/worker-azure-deployment.md

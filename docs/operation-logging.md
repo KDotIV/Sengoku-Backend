@@ -39,7 +39,7 @@ References: [Azure Monitor exporter configuration and delivery behavior](https:/
 | `Data` | JSON object of approved operation metadata |
 | `Stages` | JSON array with stage ID, parent ID, completion sequence, title, timestamps, duration, status, and approved metadata |
 
-Nested calls share the enclosing execution's package; they do not publish independent completed operation events. Concurrent children have separate stage IDs and the same enclosing package. `Sequence` is completion order; use `StartTime` to inspect overlapping work. A stage's parent is another stage ID or the package's `SpanId`.
+By default, nested calls share the enclosing execution's package; they do not publish independent completed operation events. An explicit `forceNew` operation, such as the accepted VIP save below, has its own final status while preserving the trace. Concurrent children have separate stage IDs and the same enclosing package. `Sequence` is completion order; use `StartTime` to inspect overlapping work. A stage's parent is another stage ID or the package's `SpanId`.
 
 Across process boundaries, each execution has its own package/final status and shares a `TraceId`. This distinguishes the Provider accepting work, the Dispatcher publishing it, and a worker completing it. Each broker delivery has its own `OperationId`, `MessageId`, and `DeliveryCount`. An outbox publish includes its persisted business `WorkflowId`; delayed/recovered outbox work can be joined by that ID even when the original HTTP trace has ended.
 
@@ -122,6 +122,36 @@ customEvents
 ```
 
 To follow work across hosts, filter on `customDimensions.TraceId` instead. To follow sequential authenticated API calls, filter parsed `Data.SessionFingerprint` on final records. Do not paste raw session tokens into queries.
+
+### Accepted VIP administration
+
+The VIP service emits a standalone `VipSourceSaved` operation only after it validates a
+successful Junes acknowledgement. It exports the reviewed human identity, source key,
+accepted version and request correlation; the general informational logger remains outside
+this exporter. This independent operation shares the enclosing HTTP trace when present.
+It represents that acknowledged save, not the overall request's final response status.
+
+```kusto
+customEvents
+| where name == "Sengoku.Operation"
+| where tostring(customDimensions.Title) == "VipSourceSaved"
+| where tobool(customDimensions.IsFinal) and tostring(customDimensions.Status) == "Succeeded"
+| extend OperationId=tostring(customDimensions.OperationId),
+         Data=parse_json(tostring(customDimensions.Data))
+| summarize arg_max(timestamp, *) by OperationId
+| project timestamp, OperationId,
+          AdministratorUserId=toint(Data.AdministratorUserId),
+          SourceKey=tostring(Data.SourceKey), Version=toint(Data.Version),
+          RequestId=tostring(Data.RequestId), TraceId=tostring(customDimensions.TraceId)
+| order by timestamp desc
+```
+
+Filter by the reviewed source key/version and a bounded time interval for an acceptance
+check. Compare with Junes' separate persisted gateway audit; its gateway identity alone
+does not identify the human. No accepted record is emitted for denied, conflicted or
+ambiguous writes. Delivery has the operational telemetry limits described above; this
+does not add an atomic audit store or automatically replay a VIP save. See the
+[VIP audit acceptance gate](vip-admin-integration.md#human-audit-export-follow-up).
 
 ## Verification
 

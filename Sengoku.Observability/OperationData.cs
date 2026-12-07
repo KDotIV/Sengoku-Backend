@@ -15,6 +15,8 @@ public sealed class OperationDataPolicy
     private readonly ConcurrentDictionary<string, Field> fields = new(StringComparer.OrdinalIgnoreCase);
     private static readonly Regex Sensitive = new("password|passwd|pwd|secret|token|hash|apikey|authorization|authheader|bearer|cookie|credential|connectionstring|email|address|payload|body|sql|query|url", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex Code = new("^[a-zA-Z0-9_.:-]{1,160}$", RegexOptions.Compiled);
+    private static readonly Regex AuditSourceKey = new("^[a-z0-9-]{1,80}\\z", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    private static readonly Regex AuditRequestId = new("^[a-zA-Z0-9_.:-]{1,100}\\z", RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     public OperationDataPolicy()
     {
@@ -23,6 +25,12 @@ public sealed class OperationDataPolicy
         foreach (var name in new[] { "SessionActive", "SessionCreated", "SessionRevoked", "Created", "Committed", "Result", "HasResult", "Retryable" })
             fields[name] = new(name, value => value is bool flag ? flag.ToString().ToLowerInvariant() : null);
         fields["Username"] = new("Username", value => value is string s ? s : null);
+        // Accepted VIP saves export only trusted identity, canonical key, accepted version
+        // and a normalized server request ID. Definitions and general log state stay excluded.
+        fields["AdministratorUserId"] = new("AdministratorUserId", PositiveInteger);
+        fields["Version"] = new("Version", PositiveInteger);
+        fields["SourceKey"] = new("SourceKey", value => value is string key && AuditSourceKey.IsMatch(key) ? key : null);
+        fields["RequestId"] = new("RequestId", value => value is string id && AuditRequestId.IsMatch(id) ? id : null);
     }
 
     /// <summary>Review each new field's privacy and meaning before registering a scalar formatter.</summary>
@@ -88,6 +96,8 @@ public sealed class OperationDataPolicy
             }
         }
     }
+    private static string? PositiveInteger(object value) => value is int number && number > 0
+        ? number.ToString(CultureInfo.InvariantCulture) : null;
     private static string? Scalar(object value) => value switch
     {
         string s when Code.IsMatch(s) => s,

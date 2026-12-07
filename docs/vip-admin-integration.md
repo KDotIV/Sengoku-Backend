@@ -3,9 +3,11 @@
 Provider implements the browser-facing VIP proxy using the existing BattleLedger account
 session. The server-derived `Admin` role (the `sengoku_admin` permission) and a valid account
 ID are required before MVC binds request data. Junes remains the registry owner. The frontend
-form is deferred. PR #15 merged as `861ad53b128aedf8da860b1c2afdd5377dbbaacc`;
-both Backend QA deployment/readiness workflows succeeded for that revision. This does not
-prove Junes connectivity, migration 004, gateway activation or polling readiness.
+editor is implemented at `/admin/vip-sources`; its browser deployment acceptance remains
+separate. PR #15 merged as `861ad53b128aedf8da860b1c2afdd5377dbbaacc`; later Junes handoff
+`57b1938` records real QA proxy read/write, security and gateway-audit acceptance. The
+remaining Backend follow-up is retained export and deployed verification of the human
+administrator's accepted-save event, described below. Junes discovery polling is not enabled by it.
 
 ## Browser contract
 
@@ -51,7 +53,7 @@ Create with version 0. Save the returned version and send it on the next edit, i
 disable. A stale version or reserved key returns 409; reload and reconcile instead of silently
 overwriting. The source document is replaced in full, so retain unchanged fields and windows.
 
-## Session and CSRF flow for the future form
+## Session and CSRF flow for the implemented form
 
 1. Use the existing Provider account login. Send `credentials: "include"` on browser requests.
    The session cookie stays HttpOnly; do not copy it into local storage or request bodies.
@@ -70,7 +72,7 @@ overwriting. The source document is replaced in full, so retain unchanged fields
    failure, fetch the list and compare the saved version and fields before offering another save.
 
 Browser calls target Provider, never the internal Junes gateway. Never request, store or send
-`X-Junes-Admin-Key`, user IDs or role headers from the form. The future feature belongs in
+`X-Junes-Admin-Key`, user IDs or role headers from the form. The feature belongs in
 BattleLedger at `https://battleledger.io` / its approved Azure Static Web Apps deployment.
 Keep explicit HTTPS origins in `Authentication__AllowedOrigins`; no wildcard credentials.
 Use the existing cookie SameSite deployment policy and Data Protection ring. Cross-site
@@ -116,21 +118,21 @@ Invalid responses become 502; deadline expiration becomes 504. A failed acknowle
 not proof that Junes failed to commit.
 
 Provider emits structured `VipSourceSaved` event 8401 after a confirmed save: authenticated
-administrator ID, source key, accepted version, request ID and trace ID. String audit fields
-normalize line endings before logging; invalid source keys are still rejected before any call.
-Retain these information logs in the normal operational sink with appropriate access controls.
-Junes separately audits the gateway identity and persisted definition/version. A lost acknowledgement may leave only
-the Junes audit, which must be reconciled when investigating ambiguous writes.
+administrator ID, source key, accepted version, request ID and trace ID. The human-audit
+follow-up exports a separate accepted-save operation through the existing private Azure
+Monitor pipeline; general `ILogger` text is not forwarded. String audit fields normalize
+line endings, and narrowly typed metadata formatters reject invalid values. Junes separately
+audits the gateway identity and persisted definition/version. A lost acknowledgement may
+leave only the Junes audit, which must be reconciled when investigating ambiguous writes.
 
 Before activation, deploy the reviewed Backend change and Junes API, apply the private
 migrations and runtime grants required by that exact Junes build through the migration
 identity, verify readiness/TLS and supply the matching secret. Migration 004 introduced
 the VIP registry; this proxy needs no Backend SQL migration or additional package dependency.
-At the December 6 context review, Junes `c317e34` pins
-`Sengoku.Junes.DatabaseAssets 1.0.0-rc.3` and requires migration 005 plus
-`grant-content-eligibility.sql` for schema-5 readiness. Its deployment record says those
-changes are not yet applied to QA. The recorded healthy schema-4 Worker is not proof that
-the newer build is ready. See [current Junes context](current-context.md#junes-integration-and-rollout).
+The current Junes [schema-5 deployment record][junes-deployment] confirms private
+`Sengoku.Junes.DatabaseAssets 1.0.0-rc.3` migration 005 and `grant-content-eligibility.sql`
+were applied to QA, with both hosts verified at `873f71d` on December 6. That supersedes
+the initial schema-4-only note. See [current Junes context](current-context.md#junes-integration-and-rollout).
 VIP windows remain discovery hints; fresh liveness, an unambiguous game and positive
 tournament/podcast evidence are independently required for public live results. Enabling
 a VIP does not approve every session, and the Provider DTO is unchanged by that gate.
@@ -149,11 +151,72 @@ after the service integration is configured and verified.
 The merged PR #15 revision has successful [Provider QA deployment/readiness](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47663773496),
 [Dispatcher QA deployment/readiness](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47663773462)
 and [automatic library publication](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47664257153).
-These checks do not exercise the optional Junes gateway. Before real source insertion, verify
-Junes readiness and TLS, migrations/grants for its deployed version, and matching server settings.
-Then use an admin session to list the registry. A 503 may mean the optional integration is
-unconfigured; do not work around it by putting the gateway credential in Postman.
-Enabling sources/discovery and supplying provider credentials remain separate rollout choices.
+Those original deployment checks did not exercise the optional Junes gateway. The later
+[Junes acceptance record][junes-vip] documents the following December 6 QA results:
+
+- Matching server-only gateway configuration and authenticated Admin registry GET passed.
+- At 20:00 Eastern, an explicitly approved synthetic source was created disabled, edited,
+  briefly enabled and disabled at versions 1–4 while Worker polling stayed disabled.
+  Independent reads matched each accepted complete document. Duplicate/stale writes returned 409.
+- Anonymous/revoked/expired sessions returned 401; an ordinary user and forged-role attempts
+  returned 403. Missing, invalid and another session's CSRF token returned 400. Reads verified
+  no registry changes from denied/conflicted requests.
+- Junes persisted exactly four gateway audit rows for those versions, attributed to
+  `sengoku-backend`. One disabled synthetic source and one synthetic regular-user account remain.
+
+These are Junes' recorded deployed HTTP/database checks, not tests rerun by this Backend
+handoff update. They do not prove zero upstream calls, browser cookie/CORS/SameSite behavior,
+frontend UI acceptance or the human audit exporter. Source activation and polling remain
+separate choices. Do not replay the historical PUTs or assume their old version is still current.
+
+## Human-audit export follow-up
+
+Junes found that the informational `ILogger` event 8401 was not included in the operation
+exporter, and no human event from its acceptance run was retrievable. The existing Junes
+gateway audit cannot substitute for the human administrator's identity.
+
+The Backend fix emits an independent final `Sengoku.Operation` custom event with
+`Title=VipSourceSaved` and `Status=Succeeded` immediately after a validated Junes save
+acknowledgement. It also works when the concrete service is called without HTTP middleware.
+It preserves the HTTP trace when present and gives standalone callers a new trace.
+Selective `AddJunesVipAdmin` registration includes the required audit dependencies and
+preserves an explicitly registered policy/sink; it does not start diagnostic workers or
+capture general logs. Direct service consumers must supply `OperationLogger`. See
+[library registration](library-packages.md#minimal-host-registration).
+
+| Exported field | Meaning |
+| --- | --- |
+| `Data.EventCode` | `8401` |
+| `Data.AdministratorUserId` | Positive account ID resolved from the authenticated Admin principal |
+| `Data.SourceKey` | Canonical key of the acknowledged source; at most 80 characters |
+| `Data.Version` | Positive version returned by Junes, not the submitted version |
+| `Data.RequestId` | Normalized, bounded server request identifier |
+| `customDimensions.TraceId` | W3C trace correlation, also present on the retained legacy log event |
+
+The record contains no source definition, credentials, cookies, CSRF token, gateway key,
+upstream body or arbitrary logging state. Rejected/invalid requests, conflicts, malformed
+acknowledgements and ambiguous transport failures do not emit an accepted-save record.
+Uncertain writes still require read/reconcile; telemetry does not trigger a retry.
+
+The existing destination is Application Insights **`sengoku-alexandria-qa`** in resource
+group **`Alexandria`**, queried through its `customEvents` table. A read-only preflight
+confirmed the configured connection and readable Provider operation events. No new Azure
+resource, database migration, gateway credential or permission grant is required by this fix.
+Use the query in [operation logging](operation-logging.md#accepted-vip-administration).
+Restrict access to these human identifiers through the existing monitoring permissions.
+
+This is retained operational telemetry with SDK batching and offline retries, **not a
+transactionally guaranteed audit store**. Ingestion limits, exhausted queues/storage or
+process failure can lose records; business saves are not rolled back on an exporter failure.
+Do not call it lossless or infer a failed save from a missing event. Stronger transactional
+delivery would require a separate persistence/reconciliation design across the two services.
+
+Closure requires the tested fix to be deployed, then a freshly read, versioned save of the
+existing disabled synthetic source with polling still disabled. Match the exported human
+identity/key/version/request/trace to the corresponding new Junes gateway audit row. Verify
+denied and conflicted requests do not add accepted records. Record the exact deployed
+revision, query destination and observations here; local exporter tests alone do not close
+that deployed acceptance gate.
 
 ## Verification
 
@@ -178,3 +241,17 @@ Run the six regression harnesses and PostgreSQL/HTTPS integration through
 `tests/Run-LocalTests.ps1`, then package/consumer checks through
 `scripts/Build-LibraryPackages.ps1`. See [local testing](local-testing.md).
 CodeQL, deployment and real Junes connectivity are separate checks.
+
+The December 6 follow-up passed the Release solution build, all six regression harnesses,
+48 library release automation checks, and the isolated Docker PostgreSQL/production HTTPS
+suite. New checks cover accepted-only audit packages, exact human identity/version/trace,
+denials and ambiguous acknowledgements, typed metadata rejection, real Azure SDK serialization
+against local ingestion, and selective VIP registration with default/custom audit dependencies.
+All three libraries also passed local package-content, dependency, locked-restore and clean
+consumer startup/shutdown checks using test-only version `0.0.0-vip-audit.20261206.1`;
+those packages were not uploaded.
+No QA save or deployment of this audit change is included in those local results; the
+deployed acceptance gate above remains open.
+
+[junes-vip]: https://github.com/KDotIV/Sengoku-Junes/blob/57b193849024e898e1dd2d6ef460f0d434ecc5c8/docs/vip-admin-handoff.md
+[junes-deployment]: https://github.com/KDotIV/Sengoku-Junes/blob/57b193849024e898e1dd2d6ef460f0d434ecc5c8/docs/worker-azure-deployment.md

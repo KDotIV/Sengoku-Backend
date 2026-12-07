@@ -36,6 +36,15 @@ fixture uses an in-memory sink and verifies that an operation completes. Product
 may opt into `AddOperationLogging`; its diagnostics hosted service and Azure exporter
 then need the host's explicit configuration and deployment verification.
 
+The VIP administration feature includes accepted-save audit export. `AddJunesVipAdmin`
+registers the policy, `IOperationSink` (Azure by default) and `OperationLogger` dependencies
+without enabling hosted diagnostics or general log capture. It preserves a previously
+registered custom policy/sink. Configure the audit destination explicitly; without an
+Application Insights connection the default sink is disabled. Direct `VipAdminService`
+construction now requires `OperationLogger`. Register any custom policy or full
+`AddOperationLogging` configuration before the VIP extension. See the
+[VIP audit contract](vip-admin-integration.md#human-audit-export-follow-up).
+
 The Provider fixture registers `IntakeValidator`, one process-wide `RequestThrottler`,
 `ICommonDatabaseService`, a DI-owned `GraphQLHttpClient`/`HttpClient`, and scoped
 `IEventQueryService` using `EventQueryService`. The selected constructor requires the

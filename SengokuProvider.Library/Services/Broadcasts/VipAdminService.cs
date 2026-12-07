@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Security.Claims;
 using Microsoft.Extensions.Logging;
+using Sengoku.Observability;
 using SengokuProvider.Library.Models.Broadcasts;
 
 namespace SengokuProvider.Library.Services.Broadcasts;
@@ -19,7 +20,7 @@ public static class VipAdministrator
         ? id : throw new UnauthorizedAccessException("An authenticated administrator account is required.");
 }
 
-public sealed class VipAdminService(JunesVipClient client, ILogger<VipAdminService> logger)
+public sealed class VipAdminService(JunesVipClient client, ILogger<VipAdminService> logger, OperationLogger operations)
 {
     private static readonly EventId SavedEvent = new(8401, "VipSourceSaved");
 
@@ -37,10 +38,17 @@ public sealed class VipAdminService(JunesVipClient client, ILogger<VipAdminServi
             throw new ArgumentException("The source key must match the route and its version must be editable.");
         var saved = await client.SaveAsync(key, source, ct);
         // Keep audit fields on one line even if a future caller relaxes input validation.
+        var normalizedRequestId = requestId.ReplaceLineEndings(string.Empty);
+        // A standalone accepted-save package also exports for concrete service callers
+        // without an ambient request. It contains no definition or gateway credential.
+        using var accepted = operations.Begin("VipSourceSaved", OperationFields.Of(
+            ("EventCode", SavedEvent.Id), ("AdministratorUserId", userId), ("SourceKey", key),
+            ("Version", saved.Version), ("RequestId", normalizedRequestId)), forceNew: true);
+        accepted.Complete();
         logger.LogInformation(SavedEvent,
             "VIP source edit accepted: AdministratorUserId={AdministratorUserId} SourceKey={SourceKey} Version={Version} RequestId={RequestId} TraceId={TraceId}",
             userId, key.ReplaceLineEndings(string.Empty), saved.Version,
-            requestId.ReplaceLineEndings(string.Empty), Activity.Current?.TraceId.ToString());
+            normalizedRequestId, Activity.Current?.TraceId.ToString());
         return saved;
     }
 }

@@ -4,6 +4,8 @@ Implemented from the Frontend batch-seven handoff. The frontend cutover and depl
 are separate work: the existing result-row endpoint remains available. New clients must
 render the published server totals, ranks, counts and deltas without recomputing them or
 falling back to local scoring when the request fails.
+Use the [Frontend cutover handoff](frontend-standings-handoff.md) for wire types, exact
+client files, state presentation, local test setup and the verified QA rollout evidence.
 
 ## Policy and publication
 
