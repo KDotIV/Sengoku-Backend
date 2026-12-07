@@ -55,8 +55,8 @@ Delivery history now requires Admin **and** ownership at the existing
 takes effect on the next request, malformed identity fails closed, and no database migration
 is required. See the [history contract and response codes](event-feeds.md#admin-only-delivery-history).
 The full six-harness Docker/PostgreSQL/HTTPS run and 48 release automation checks passed
-locally, including real-session role revocation and history ordering. This change has not
-been deployed to QA or run in hosted CI.
+locally, including real-session role revocation and history ordering. Hosted verification
+for its code commit is recorded below; this change has not been deployed to QA.
 
 The December 6 [Service Bus intake audit](service-bus-ingestion-audit.md) confirmed live QA
 consumption and a draining player backlog, but found false-success, commit/publication,
@@ -66,6 +66,20 @@ assessment first: intake concurrency remains one and no Service Bus behavior, qu
 DLQ replay or polling was changed. The temporary receiver grant was removed after read-only,
 bounded peeks. Additional callback parallelism requires replay-safe writes and coordination
 across messages, scheduled/direct paths and replicas.
+
+The follow-up [catalog integrity and online-event audit](catalog-integrity-audit.md)
+measured 6,500 ID-only child rows whose IDs all match parent tournament IDs, consistent
+with `EnsureLinkIdExists` mixing the two identity domains. QA has 78 parents without game
+associations, 1,007,482 blank address rows and no nonnull-parent orphans; the TNS pilot
+`980392` is absent from Backend and Junes catalog records. Online discovery remains incomplete because automatic intake
+uses state filters. The audit separates these blockers from historical missing child starts
+and unused `player_ids`, which Junes does not require. Stop creating incomplete rows and
+repair validated parent/child persistence before historical reconciliation or concurrency.
+The assessment is read-only; no cleanup, migration, intake, polling or source activation
+was performed. The Admin-history fix is proposed in
+[draft PR #18](https://github.com/KDotIV/Sengoku-Backend/pull/18); its code commit `a74cf1c`
+passed hosted regression, synthetic session-handoff and CodeQL checks. The private hosted
+database job was skipped for the PR; isolated Docker/PostgreSQL/HTTPS passed locally.
 
 Local database scaffolding uses a persistent PostgreSQL 18 Docker volume backed by the
 pinned private Azure artifact `1.0.0-qa.20261206.1`. Tests use fresh databases and the same

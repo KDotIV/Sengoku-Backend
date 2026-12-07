@@ -204,7 +204,10 @@ role spoofing, Admin ownership, the unchanged response members and zero subscrip
 store reads for authorization denials. The actual Provider session/database integration
 verifies next-request permission removal and missing-row denial with the same cookie,
 newest-first 50-row history, unchanged subscriber flows and retained write CSRF protection.
-These are local results using disposable test data, not QA deployment or hosted CI evidence.
+These are local results using disposable test data. Separately, code commit `a74cf1c` in
+[draft PR #18](https://github.com/KDotIV/Sengoku-Backend/pull/18) passed hosted regression,
+synthetic session-handoff and CodeQL checks. The private hosted database job was skipped
+for the PR. No QA deployment of this authorization change has been performed.
 
 ### Feed regression coverage
 

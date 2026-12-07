@@ -10,6 +10,12 @@ current evidence does not establish complete, replay-safe catalog ingestion. Kee
 concurrency at one until failure handling and database coordination are repaired. Raising
 `MaxConcurrentCalls` alone would expose additional races in shared services and legacy writes.
 
+The subsequent [catalog integrity audit](catalog-integrity-audit.md) adds read-only QA
+row counts, the parent-ID placeholder defect, online-discovery gaps and Junes' exact catalog
+requirements. It found 6,500 ID-only child rows but no nonnull-parent orphans. QA's parent FK
+is `NOT VALID`, which still checks new writes; child-only intake can fail when the parent is
+absent. Use that evidence when prioritizing catalog repairs before increasing concurrency.
+
 ## Live QA observations
 
 The existing Azure CLI sign-in supplied management-plane access; no connection string was
