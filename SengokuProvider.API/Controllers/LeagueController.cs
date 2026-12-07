@@ -10,6 +10,7 @@ using SengokuDispatcher.Library.Services.Comms;
 using SengokuProvider.Library.Services.Legends;
 using SengokuProvider.Library.Services.Leagues;
 using SengokuDispatcher.Library.Workflows.Legends;
+using Sengoku.Observability;
 
 namespace SengokuProvider.API.Controllers
 {
@@ -170,7 +171,7 @@ namespace SengokuProvider.API.Controllers
 
             try
             {
-                Sengoku.Observability.OperationLog.Event("LeagueScoring.Request", ("ActorUserId", administratorId), ("LeagueCount", command.LeagueIds.Distinct().Count()));
+                OperationLog.Event("LeagueScoring.Request", ("ActorUserId", administratorId), ("LeagueCount", command.LeagueIds.Distinct().Count()));
                 var result = await _legendIntakeService.UpdateLeaderboardStandingsByLeagueId(command.LeagueIds, HttpContext.RequestAborted);
                 return new OkObjectResult(result);
             }

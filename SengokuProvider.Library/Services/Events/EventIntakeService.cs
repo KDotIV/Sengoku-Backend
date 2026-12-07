@@ -6,6 +6,7 @@ using SengokuProvider.Library.Models.Regions;
 using System.Text;
 using System.Text.Json;
 using System.Globalization;
+using Sengoku.Observability;
 
 namespace SengokuProvider.Library.Services.Events;
 
@@ -71,18 +72,18 @@ public sealed class EventIntakeService : IEventIntakeService
                             }
                         }
                         await transaction.CommitAsync();
-                        Sengoku.Observability.OperationLog.Event("Database.Committed", ("Committed", true));
+                        OperationLog.Event("Database.Committed", ("Committed", true));
                     }
                 }
             }
             catch (NpgsqlException ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 throw new ApplicationException($"Database error occurred: {ex.StackTrace}", ex);
             }
             catch (Exception ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 throw;
             }
             return totalSuccess;
@@ -111,7 +112,7 @@ public sealed class EventIntakeService : IEventIntakeService
             throw new InvalidOperationException("Address resolution returned an incomplete result.");
         await transaction.CommitAsync();
         foreach (var row in resolved) data[row.Ordinal].Id = row.Id;
-        Sengoku.Observability.OperationLog.Event("Database.Committed", ("Committed", true));
+        OperationLog.Event("Database.Committed", ("Committed", true));
         return resolved.Count(x => x.Created);
     }
 
@@ -152,7 +153,7 @@ public sealed class EventIntakeService : IEventIntakeService
                 throw new InvalidOperationException("Catalog persistence returned an incomplete result.");
         }
         await transaction.CommitAsync(cancellationToken);
-        Sengoku.Observability.OperationLog.Event("Database.Committed", ("Committed", true));
+        OperationLog.Event("Database.Committed", ("Committed", true));
         return result;
     }
 
@@ -199,19 +200,19 @@ public sealed class EventIntakeService : IEventIntakeService
                         cmd.Parameters.AddWithValue("@ProvInput", newData.Province);
 
                         var result = await cmd.ExecuteNonQueryAsync();
-                        Sengoku.Observability.OperationLog.Data(("RegionId", newData.Id), ("RowsAffected", result), ("Created", result > 0));
+                        OperationLog.Data(("RegionId", newData.Id), ("RowsAffected", result), ("Created", result > 0));
                         return result;
                     }
                 }
             }
             catch (NpgsqlException ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 throw new ApplicationException($"Database error occurred: {ex.StackTrace}", ex);
             }
             catch (Exception ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 Console.WriteLine($"Error While Processing: {ex.Message} - {ex.StackTrace}");
             }
             return 0;
@@ -285,12 +286,12 @@ public sealed class EventIntakeService : IEventIntakeService
             }
             catch (NpgsqlException ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 throw new ApplicationException($"Database error occurred: {ex.Message}", ex);
             }
             catch (Exception ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 Console.WriteLine($"Error While Processing: {ex.Message} - {ex.StackTrace}");
             }
 

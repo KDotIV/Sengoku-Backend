@@ -53,14 +53,14 @@ public sealed class AccountSessionStore(string connectionString)
                     new { hash = Hash(token), userId }, tx, cancellationToken: ct));
 
                 await tx.CommitAsync(ct);
-                Sengoku.Observability.OperationLog.Event("Database.Committed", ("Committed", true));
+                OperationLog.Event("Database.Committed", ("Committed", true));
                 OperationLog.Identity(("UserId", userId), ("SessionCreated", true), ("SessionFingerprint", OperationDataPolicy.SessionFingerprint(token)));
                 OperationLog.Event("Session.Committed", ("Committed", true));
                 return token;
             }
             catch (NpgsqlException ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex); throw new ApplicationException("Unable to create account session.", ex);
+                OperationLog.Failure(ex); throw new ApplicationException("Unable to create account session.", ex);
             }
         });
     }
@@ -92,7 +92,7 @@ public sealed class AccountSessionStore(string connectionString)
             }
             catch (NpgsqlException ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex); throw new ApplicationException("Unable to revoke account session.", ex);
+                OperationLog.Failure(ex); throw new ApplicationException("Unable to revoke account session.", ex);
             }
         });
     }

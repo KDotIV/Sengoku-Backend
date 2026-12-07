@@ -60,7 +60,7 @@ namespace SengokuProvider.Library.Services.Users
                     new { userId, username, email, passwordHash, playerId }, tx);
                 if (inserted == 0) continue;
                 await tx.CommitAsync();
-                Sengoku.Observability.OperationLog.Event("Database.Committed", ("Committed", true));
+                OperationLog.Event("Database.Committed", ("Committed", true));
                 OperationLog.Identity(("UserId", userId), ("Username", username), ("PlayerId", playerId));
                 OperationLog.Event("Registration.Committed", ("Committed", true), ("UserId", userId), ("PlayerId", playerId));
                 return userId;
@@ -81,7 +81,7 @@ namespace SengokuProvider.Library.Services.Users
             }
             catch (NpgsqlException ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 throw new ApplicationException("Failed to retrieve the user from PostgreSQL.", ex);
             }
         }
@@ -98,7 +98,7 @@ namespace SengokuProvider.Library.Services.Users
             }
             catch (NpgsqlException ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 throw new ApplicationException("Failed to check the user in PostgreSQL.", ex);
             }
         }

@@ -1,6 +1,7 @@
 using Dapper;
 using Microsoft.Extensions.Logging;
 using Npgsql;
+using Sengoku.Observability;
 
 namespace SengokuProvider.Library.Services.Players;
 
@@ -10,7 +11,7 @@ public sealed class PlayerLegendLookup(string connectionString, ILogger<PlayerLe
 {
     public async Task<IEnumerable<PlayerLegendResponse>> GetByPlayerId(int playerId, CancellationToken ct)
     {
-        return await Sengoku.Observability.OperationLog.RunAsync<IEnumerable<PlayerLegendResponse>>("PlayerLegendLookup.GetByPlayerId", async () =>
+        return await OperationLog.RunAsync<IEnumerable<PlayerLegendResponse>>("PlayerLegendLookup.GetByPlayerId", async () =>
         {
             try
             {
@@ -23,7 +24,7 @@ public sealed class PlayerLegendLookup(string connectionString, ILogger<PlayerLe
             }
             catch (NpgsqlException ex)
             {
-                Sengoku.Observability.OperationLog.Failure(ex);
+                OperationLog.Failure(ex);
                 logger.LogError("Legend lookup failed for player {PlayerId} (SQLSTATE {SqlState})", playerId, ex.SqlState);
                 throw new ApplicationException("Unable to query player legends.", ex);
             }

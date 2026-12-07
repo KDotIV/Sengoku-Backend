@@ -8,6 +8,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using SengokuProvider.Library.Models.User;
+using Sengoku.Observability;
 namespace SengokuProvider.Library.Services.Users;
 
 public sealed record VerifiedStartggLink(int UserId, int PlayerId, int StartggUserId, int StartggPlayerId, string Slug, DateTime VerifiedAt);
@@ -23,7 +24,7 @@ public sealed class StartggOAuthService(string connectionString, IConfiguration 
 
     public async Task<string> Begin(int userId, string sessionToken, CancellationToken ct)
     {
-        return await Sengoku.Observability.OperationLog.RunAsync<string>("StartggOAuthService.Begin", async () =>
+        return await OperationLog.RunAsync<string>("StartggOAuthService.Begin", async () =>
         {
             CheckEnabled();
             var state = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
@@ -42,7 +43,7 @@ public sealed class StartggOAuthService(string connectionString, IConfiguration 
     }
     public async Task<VerifiedStartggLink> Complete(int userId, string sessionToken, string? state, string? code, string? error, CancellationToken ct)
     {
-        return await Sengoku.Observability.OperationLog.RunAsync<VerifiedStartggLink>("StartggOAuthService.Complete", async () =>
+        return await OperationLog.RunAsync<VerifiedStartggLink>("StartggOAuthService.Complete", async () =>
         {
             CheckEnabled();
             if (state is not { Length: 64 } || !state.All(Uri.IsHexDigit)) throw new ArgumentException("Invalid OAuth state. Restart verification.");
@@ -107,7 +108,7 @@ public sealed class StartggOAuthService(string connectionString, IConfiguration 
     }
     internal async Task<VerifiedStartggLink> SaveVerifiedIdentity(int userId, CommonUserNode profile, CancellationToken ct)
     {
-        return await Sengoku.Observability.OperationLog.RunAsync<VerifiedStartggLink>("StartggOAuthService.SaveVerifiedIdentity", async () =>
+        return await OperationLog.RunAsync<VerifiedStartggLink>("StartggOAuthService.SaveVerifiedIdentity", async () =>
         {
             await using var conn = new NpgsqlConnection(connectionString);
             await conn.OpenAsync(ct);
@@ -157,15 +158,15 @@ public sealed class StartggOAuthService(string connectionString, IConfiguration 
 
             var verifiedAt = await conn.ExecuteScalarAsync<DateTime>(Cmd("SELECT startgg_verified_at FROM users WHERE id = @userId", new { userId }));
             await tx.CommitAsync(ct);
-            Sengoku.Observability.OperationLog.Event("Database.Committed", ("Committed", true));
-            Sengoku.Observability.OperationLog.Event("StartggLink.Committed", ("Committed", true), ("UserId", userId));
+            OperationLog.Event("Database.Committed", ("Committed", true));
+            OperationLog.Event("StartggLink.Committed", ("Committed", true), ("UserId", userId));
 
             return new(userId, playerId, profile.Id, profile.Player.Id, profile.Slug!, verifiedAt);
         });
     }
     public async Task<VerifiedStartggLink?> GetLink(int userId, CancellationToken ct)
     {
-        return await Sengoku.Observability.OperationLog.RunAsync<VerifiedStartggLink?>("StartggOAuthService.GetLink", async () =>
+        return await OperationLog.RunAsync<VerifiedStartggLink?>("StartggOAuthService.GetLink", async () =>
         {
             await using var conn = new NpgsqlConnection(connectionString);
             return await conn.QuerySingleOrDefaultAsync<VerifiedStartggLink>(new CommandDefinition(@"

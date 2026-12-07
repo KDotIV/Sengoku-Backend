@@ -1,5 +1,6 @@
 using Dapper;
 using Npgsql;
+using Sengoku.Observability;
 using SengokuProvider.Library.Models.Feeds;
 
 namespace SengokuProvider.Library.Services.Events;
@@ -70,9 +71,9 @@ public partial class EventQueryService : IEventFeedQueryService
             return new(selected, rows.Count > filter.MaxEvents, nowUtc);
         }
         catch (PostgresException ex) when (ex.SqlState == "P4000") {
-            Sengoku.Observability.OperationLog.Failure(ex); throw new ArgumentException(ex.MessageText); }
+            OperationLog.Failure(ex); throw new ArgumentException(ex.MessageText); }
         catch (NpgsqlException ex) {
-            Sengoku.Observability.OperationLog.Failure(ex); throw new ApplicationException("Unable to query upcoming feed events.", ex); }
+            OperationLog.Failure(ex); throw new ApplicationException("Unable to query upcoming feed events.", ex); }
     }
 }
 
