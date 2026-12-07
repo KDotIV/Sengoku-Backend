@@ -9,8 +9,9 @@ baseline; this handoff does not review or certify that concurrent implementation
 
 | Reviewed source | Revision and scope |
 | --- | --- |
-| Backend runtime and QA hosts | [`99e7e06`](https://github.com/KDotIV/Sengoku-Backend/commit/99e7e064cfc6e0981689c5e324e324ea2e3a7b68): scoring implementation, matching Provider/Dispatcher deployment |
+| Scoring acceptance runtime | [`99e7e06`](https://github.com/KDotIV/Sengoku-Backend/commit/99e7e064cfc6e0981689c5e324e324ea2e3a7b68): scoring implementation, matching Provider/Dispatcher deployment |
 | Backend rollout record | [`875f2ba`](https://github.com/KDotIV/Sengoku-Backend/commit/875f2baa32b443c5042a2f513fb84049337a179a): verified rollout documentation; documentation-only commit did not redeploy hosts |
+| Latest QA runtime | [`45034ae`](https://github.com/KDotIV/Sengoku-Backend/commit/45034ae4cdccaa7dbc0b67ef960e82fa1433fb98): subsequent VIP audit fix, matching Provider/Dispatcher readiness verified; standings contract unchanged |
 | Frontend source | [`4b6351d`](https://github.com/KDotIV/Sengoku-FrontEnd/commit/4b6351ddcc9937fb7597f8b6ea5f511cdb9147e0), clean `main` at initial review: committed source still uses legacy result rows and client aggregation |
 
 This implemented contract supersedes the proposals and Backend `190fa9b` observations
@@ -174,7 +175,10 @@ all passed for that code revision. The Docker/private-artifact setup is availabl
 
 Useful read-only QA examples from that acceptance are `333404` (27 game/player rows),
 `404438` (45 rows), and `404590` (empty). Counts are recorded observations, not permanent
-test constants. No new QA calls were made to prepare this handoff.
+test constants. No new standings QA calls were made to prepare this handoff. Both hosts
+subsequently deployed `45034ae` for the separate [VIP human-audit acceptance](vip-admin-integration.md#human-audit-export-follow-up);
+that deployment did not change scoring. The detailed scoring observations above remain
+tied to `99e7e06`, rather than being represented as a second scoring acceptance run.
 
 The historical backfill was a guarded database-operator call to the shared publisher;
 the deployed Admin HTTP check covered one unchanged empty league. Corrections, removals,

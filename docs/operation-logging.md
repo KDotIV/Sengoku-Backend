@@ -151,7 +151,7 @@ check. Compare with Junes' separate persisted gateway audit; its gateway identit
 does not identify the human. No accepted record is emitted for denied, conflicted or
 ambiguous writes. Delivery has the operational telemetry limits described above; this
 does not add an atomic audit store or automatically replay a VIP save. See the
-[VIP audit acceptance gate](vip-admin-integration.md#human-audit-export-follow-up).
+[VIP audit contract and completed QA acceptance](vip-admin-integration.md#human-audit-export-follow-up).
 
 ## Verification
 

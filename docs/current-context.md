@@ -38,7 +38,8 @@ Junes' existing uncommitted
 [Frontend standings cutover handoff](frontend-standings-handoff.md) gives the delivered
 API, verified QA evidence and exact client changes. The updated
 [VIP integration record](vip-admin-integration.md) incorporates Junes' real gateway
-acceptance and identifies the remaining human-audit export work separately.
+acceptance and records the subsequently completed human-audit QA verification at Backend
+`45034ae`; the existing synthetic source is now disabled at version 5.
 
 Local database scaffolding uses a persistent PostgreSQL 18 Docker volume backed by the
 pinned private Azure artifact `1.0.0-qa.20261206.1`. Tests use fresh databases and the same
@@ -164,13 +165,15 @@ Do not register broad Provider/Dispatcher startup just to reuse a library.
 - **Version-specific rollout:** Junes' current record confirms migration 005 and
   `grant-content-eligibility.sql` from DatabaseAssets `1.0.0-rc.3` applied to QA, with both
   hosts verified at `873f71d` on schema 5. Junes Worker polling remains disabled. Later VIP
-  acceptance retained one disabled synthetic source at version 4; this supersedes the
+  acceptance retained one disabled synthetic source at version 4; Backend's later audit
+  verification saved that unchanged disabled definition at version 5. These supersede the
   deployment-time empty-registry count. Do not enable polling or real sources from these checks.
 - **Human VIP audit:** Junes verified four persisted versions attributed to gateway
   `sengoku-backend`; that does not identify the human administrator. Its latest handoff
-  requests retained export of Provider's accepted `VipSourceSaved` record and a fresh
-  disabled-source save matched to the corresponding Junes audit. See the Backend
-  [audit contract and acceptance gate](vip-admin-integration.md#human-audit-export-follow-up).
+  requested retained export of Provider's accepted `VipSourceSaved` record. Backend
+  `45034ae` is deployed on both QA hosts; its December 6 verification matched one retained
+  human event to the new version-5 gateway audit, with 401/400/409 negative checks and
+  polling still disabled. See the [audit contract and QA evidence](vip-admin-integration.md#human-audit-export-follow-up).
 - **Media transfer remains in shadow:** `socials`, `viewership` and `matcherino_slug` are the
   approved legacy columns for a staged transfer. `LegendQueryService` still selects
   `tlink.viewership`; Junes identifies `event_feed_matching_editions`, `event_feed_upcoming`

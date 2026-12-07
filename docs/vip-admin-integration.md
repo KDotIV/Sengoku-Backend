@@ -6,8 +6,8 @@ ID are required before MVC binds request data. Junes remains the registry owner.
 editor is implemented at `/admin/vip-sources`; its browser deployment acceptance remains
 separate. PR #15 merged as `861ad53b128aedf8da860b1c2afdd5377dbbaacc`; later Junes handoff
 `57b1938` records real QA proxy read/write, security and gateway-audit acceptance. The
-remaining Backend follow-up is retained export and deployed verification of the human
-administrator's accepted-save event, described below. Junes discovery polling is not enabled by it.
+human-administrator audit follow-up is now implemented and verified on QA at `45034ae`,
+as recorded below. Junes discovery polling remains disabled.
 
 ## Browser contract
 
@@ -211,12 +211,55 @@ process failure can lose records; business saves are not rolled back on an expor
 Do not call it lossless or infer a failed save from a missing event. Stronger transactional
 delivery would require a separate persistence/reconciliation design across the two services.
 
-Closure requires the tested fix to be deployed, then a freshly read, versioned save of the
-existing disabled synthetic source with polling still disabled. Match the exported human
-identity/key/version/request/trace to the corresponding new Junes gateway audit row. Verify
-denied and conflicted requests do not add accepted records. Record the exact deployed
-revision, query destination and observations here; local exporter tests alone do not close
-that deployed acceptance gate.
+### Verified QA acceptance — December 6, 2026
+
+The owner approved deployment and one unchanged save of the existing disabled synthetic
+source. Backend commit [`45034ae`](https://github.com/KDotIV/Sengoku-Backend/commit/45034ae4cdccaa7dbc0b67ef960e82fa1433fb98)
+passed both [Provider deployment/readiness](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47737910663)
+and [Dispatcher deployment/readiness](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47737910603).
+Independent readiness checks confirmed both hosts on that exact revision; Dispatcher
+readiness used its existing service authentication.
+
+At **21:58 Eastern**, the CLI used the owner's existing QA Admin session, freshly obtained
+CSRF, and a freshly read complete source definition. The session was handed off through a
+one-use loopback Postman request and stored with Windows user encryption; no account password
+was exported. The verifier deleted the encrypted handoff afterward and did not log out or
+revoke the shared Postman session. It never retried a PUT.
+
+| Deployed request | Result and observed state |
+| --- | --- |
+| Anonymous complete PUT | 401; fresh registry read unchanged |
+| Admin complete PUT without CSRF | 400; fresh registry read unchanged |
+| Admin + CSRF unchanged disabled definition at version 4 | 200, accepted version 5; independent read matched every field |
+| Admin + CSRF deliberate old version | 409; version 5 and its definition remained unchanged |
+
+Read-only repeatable-read database checks confirmed exactly **one new Junes audit row**:
+five total versions, all attributed to gateway `sengoku-backend`. The version-5 definition
+SHA256, excluding version, matched version 4. The VIP and corresponding broadcast remained
+disabled. Gateway and request timestamps were consistent within the checked five-second
+cross-host clock tolerance; key, version and definition provide the exact persisted match.
+
+Application Insights `sengoku-alexandria-qa` / `customEvents` retained exactly one matching
+`VipSourceSaved` / 8401 success. Its administrator ID matched the server's authenticated
+Session response; source key and version matched the new Junes row. Its request ID was
+present, and its trace matched the successful HTTP request and retained request operation.
+The three denied/conflicted request traces had their expected HTTP outcomes and **no
+accepted-save event**. Junes' table has no human/trace fields: the cross-service match uses
+source key, accepted version, definition and time, with human attribution supplied by Provider.
+
+Final Azure configuration verification at **22:01 Eastern** confirmed
+`Broadcasts__Enabled=false` on the Junes Worker. No migration, gateway permission, source
+activation, ownership change or polling change was performed. Safe detailed evidence remains
+in the Git-ignored `.local-e2e/vip-audit-rollout/` directory. This closes the human-audit
+acceptance gap from Junes `57b1938`; frontend browser acceptance and stronger transactional
+audit delivery remain separate concerns.
+
+The [automatic release](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47738523943)
+also passed: three libraries and the sanitized QA database artifact were published at
+`1.0.0-ci.1796611550.g45034ae4cdccaa7dbc0b67ef960e82fa1433fb98`, with downloaded-byte and
+clean-consumer checks. Publication does not upgrade Junes' consumer pins.
+The [duplicate release trigger](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47738525966)
+reused all three identical packages and the existing snapshot without another QA capture.
 
 ## Verification
 
@@ -250,8 +293,7 @@ against local ingestion, and selective VIP registration with default/custom audi
 All three libraries also passed local package-content, dependency, locked-restore and clean
 consumer startup/shutdown checks using test-only version `0.0.0-vip-audit.20261206.1`;
 those packages were not uploaded.
-No QA save or deployment of this audit change is included in those local results; the
-deployed acceptance gate above remains open.
+Those local results are separate from the subsequently completed deployed acceptance above.
 
 [junes-vip]: https://github.com/KDotIV/Sengoku-Junes/blob/57b193849024e898e1dd2d6ef460f0d434ecc5c8/docs/vip-admin-handoff.md
 [junes-deployment]: https://github.com/KDotIV/Sengoku-Junes/blob/57b193849024e898e1dd2d6ef460f0d434ecc5c8/docs/worker-azure-deployment.md
