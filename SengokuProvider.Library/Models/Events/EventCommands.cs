@@ -22,6 +22,25 @@ namespace SengokuProvider.Library.Models.Events
             else return false;
         }
     }
+    public sealed class IntakeOnlineEventsCommand : ICommand
+    {
+        public required int PerPage { get; set; }
+        public required int StartDate { get; set; }
+        public required int EndDate { get; set; }
+        public string[] VariableDefinitions { get; set; } = ["$perPage: Int"];
+        public required int[] GameIDs { get; set; } = [];
+        public CommandRegistry Topic { get; set; }
+        public string? Response { get; set; }
+
+        public bool Validate()
+        {
+            if(PerPage > 0 &&
+                StartDate > 0 &&
+                EndDate > 0)
+                return true;
+            else return false;
+        }
+    }
     public class IntakeNewRegionByIdCommand : ICommand
     {
         public required string RegionId { get; set; }

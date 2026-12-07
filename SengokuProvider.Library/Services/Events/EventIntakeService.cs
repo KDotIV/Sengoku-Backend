@@ -115,16 +115,56 @@ public sealed class EventIntakeService : IEventIntakeService
         OperationLog.Event("Database.Committed", ("Committed", true));
         return resolved.Count(x => x.Created);
     }
+    public async Task<OnlineEventCatalogIntakeResult> InsertOnlineEventCatalogData(IReadOnlyList<EventCatalogEntry> data, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(data, nameof(data));
+        if (data.Count == 0) return new OnlineEventCatalogIntakeResult(0);
+        if (data.Count > 1000) throw new ArgumentException("Catalog batches cannot exceed 1000 records.", nameof(data));
 
+        foreach (var captured in data) { ArgumentNullException.ThrowIfNull(captured); captured.ValidateOnline(); }
+
+        var payload = JsonSerializer.Serialize(data.Select(capture => new
+        {
+            link_id = capture.Event.LinkID, event_name = capture.Event.EventName, event_description = capture.Event.EventDescription,
+            region = capture.Event.Region, start_time = JsonUtcClock(capture.Event.StartTime), end_time = JsonUtcClock(capture.Event.EndTime),
+            closing_registration_date = JsonUtcClock(capture.Event.ClosingRegistration), registration_open = capture.Event.IsRegistrationOpen,
+            online_tournament = capture.Event.IsOnline, has_offline_events = capture.Event.HasOfflineEvents,
+            url_slug = capture.Event.UrlSlug, last_updated = JsonUtcClock(capture.Event.LastUpdate),
+        }));
+        await using var connection = new NpgsqlConnection(_connectionString);
+        await connection.OpenAsync(cancellationToken);
+
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+
+        await using var command = new NpgsqlCommand(
+            "SELECT events_written FROM public.online_event_catalog_intake(@records)", connection, transaction);
+        command.Parameters.AddWithValue("records", NpgsqlTypes.NpgsqlDbType.Jsonb, payload);
+        OnlineEventCatalogIntakeResult result;
+
+        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+        {
+            if (!await reader.ReadAsync(cancellationToken))
+                throw new InvalidOperationException("Catalog persistence returned no result.");
+            result = new OnlineEventCatalogIntakeResult(reader.GetInt32(0));
+            if (result.Events != data.Count || await reader.ReadAsync(cancellationToken))
+                throw new InvalidOperationException("Catalog persistence returned an incomplete result.");
+        }
+        await transaction.CommitAsync(cancellationToken);
+        OperationLog.Event("Database.Committed", ("Committed", true));
+        return result;
+    }
     public async Task<EventCatalogIntakeResult> InsertEventCatalogData(
         IReadOnlyList<EventCatalogEntry> data, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(data);
         if (data.Count == 0) return new(0, 0);
         if (data.Count > 1000) throw new ArgumentException("Catalog batches cannot exceed 1000 records.", nameof(data));
+
         foreach (var capture in data) { ArgumentNullException.ThrowIfNull(capture); capture.Validate(); }
+
         if (data.Select(x => x.Event.LinkID).Distinct().Count() != data.Count)
             throw new ArgumentException("Catalog batches cannot contain duplicate parent identities.", nameof(data));
+
         var payload = JsonSerializer.Serialize(data.Select(capture => new
         {
             link_id = capture.Event.LinkID, event_name = capture.Event.EventName,
@@ -137,13 +177,17 @@ public sealed class EventIntakeService : IEventIntakeService
             addr_state = capture.Event.AddrState, country_code = capture.Event.CountryCode,
             address = capture.Address?.Address?.Trim(), latitude = capture.Address?.Latitude, longitude = capture.Address?.Longitude
         }));
+
         await using var connection = new NpgsqlConnection(_connectionString);
         await connection.OpenAsync(cancellationToken);
+
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+
         await using var command = new NpgsqlCommand(
             "SELECT events_written, addresses_created FROM public.event_catalog_intake(@records)", connection, transaction);
         command.Parameters.AddWithValue("records", NpgsqlTypes.NpgsqlDbType.Jsonb, payload);
         EventCatalogIntakeResult result;
+
         await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
         {
             if (!await reader.ReadAsync(cancellationToken))
@@ -156,11 +200,9 @@ public sealed class EventIntakeService : IEventIntakeService
         OperationLog.Event("Database.Committed", ("Committed", true));
         return result;
     }
-
     private static string? JsonUtcClock(DateTime? value) => value.HasValue
         ? DateTime.SpecifyKind((DateTime)UtcClock(value), DateTimeKind.Utc).ToString("O", CultureInfo.InvariantCulture)
         : null;
-
     public async Task<int> InsertNewEventsData(List<EventData> data)
     {
         ArgumentNullException.ThrowIfNull(data);
@@ -181,7 +223,6 @@ public sealed class EventIntakeService : IEventIntakeService
         if (captures.Any(x => x.Address is null)) throw new ArgumentException("The supplied venue address does not exist.");
         return (await InsertEventCatalogData(captures)).Events;
     }
-
     public async Task<int> InsertNewRegionData(RegionData newData)
         {
             try
@@ -217,89 +258,88 @@ public sealed class EventIntakeService : IEventIntakeService
             }
             return 0;
         }
-        public async Task<bool> UpdateEventData(UpdateEventCommand command)
+    public async Task<bool> UpdateEventData(UpdateEventCommand command)
+    {
+        if (!command.Validate())
         {
-            if (!command.Validate())
-            {
-                throw new ArgumentException("Invalid command parameters");
-            }
+            throw new ArgumentException("Invalid command parameters");
+        }
 
-            try
+        try
+        {
+            using (var conn = new NpgsqlConnection(_connectionString))
             {
-                using (var conn = new NpgsqlConnection(_connectionString))
+                await conn.OpenAsync();
+
+                var updateCommand = new StringBuilder("UPDATE public.events SET ");
+                var parameters = new List<NpgsqlParameter>();
+
+                for (int i = 0; i < command.UpdateParameters.Count; i++)
                 {
-                    await conn.OpenAsync();
+                    var param = command.UpdateParameters[i];
+                    var paramValue = $"@ParamValue{i}";
 
-                    var updateCommand = new StringBuilder("UPDATE public.events SET ");
-                    var parameters = new List<NpgsqlParameter>();
-
-                    for (int i = 0; i < command.UpdateParameters.Count; i++)
+                    // Add the column assignment to the SQL command
+                    updateCommand.Append($"{param.Item1} = {paramValue}");
+                    if (i < command.UpdateParameters.Count - 1)
                     {
-                        var param = command.UpdateParameters[i];
-                        var paramValue = $"@ParamValue{i}";
-
-                        // Add the column assignment to the SQL command
-                        updateCommand.Append($"{param.Item1} = {paramValue}");
-                        if (i < command.UpdateParameters.Count - 1)
-                        {
-                            updateCommand.Append(", ");
-                        }
-
-                        // Determine the parameter type and add the parameter to the list
-                        var parameter = new NpgsqlParameter(paramValue, param.Item2);
-
-                        if (int.TryParse(param.Item2, out int intValue))
-                        {
-                            parameter.NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Integer;
-                            parameter.Value = intValue;
-                        }
-                        else if (DateTime.TryParse(param.Item2, out DateTime dateValue))
-                        {
-                            parameter.NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp;
-                            parameter.Value = dateValue;
-                        }
-                        else if (bool.TryParse(param.Item2, out bool boolValue))
-                        {
-                            parameter.NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Boolean;
-                            parameter.Value = boolValue;
-                        }
-                        else
-                        {
-                            parameter.NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text;
-                        }
-
-                        parameters.Add(parameter);
+                        updateCommand.Append(", ");
                     }
 
-                    // Complete the SQL command with the WHERE clause
-                    updateCommand.Append(" WHERE id = @EventId");
-                    parameters.Add(new NpgsqlParameter("@EventId", NpgsqlTypes.NpgsqlDbType.Integer) { Value = command.EventId });
+                    // Determine the parameter type and add the parameter to the list
+                    var parameter = new NpgsqlParameter(paramValue, param.Item2);
 
-                    // Execute the dynamically built SQL command
-                    using (var cmd = new NpgsqlCommand(updateCommand.ToString(), conn))
+                    if (int.TryParse(param.Item2, out int intValue))
                     {
-                        cmd.Parameters.AddRange(parameters.ToArray());
-                        var result = await cmd.ExecuteNonQueryAsync();
-                        return result > 0;
+                        parameter.NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Integer;
+                        parameter.Value = intValue;
                     }
+                    else if (DateTime.TryParse(param.Item2, out DateTime dateValue))
+                    {
+                        parameter.NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp;
+                        parameter.Value = dateValue;
+                    }
+                    else if (bool.TryParse(param.Item2, out bool boolValue))
+                    {
+                        parameter.NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Boolean;
+                        parameter.Value = boolValue;
+                    }
+                    else
+                    {
+                        parameter.NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text;
+                    }
+
+                    parameters.Add(parameter);
+                }
+
+                // Complete the SQL command with the WHERE clause
+                updateCommand.Append(" WHERE id = @EventId");
+                parameters.Add(new NpgsqlParameter("@EventId", NpgsqlTypes.NpgsqlDbType.Integer) { Value = command.EventId });
+
+                // Execute the dynamically built SQL command
+                using (var cmd = new NpgsqlCommand(updateCommand.ToString(), conn))
+                {
+                    cmd.Parameters.AddRange(parameters.ToArray());
+                    var result = await cmd.ExecuteNonQueryAsync();
+                    return result > 0;
                 }
             }
-            catch (NpgsqlException ex)
-            {
-                OperationLog.Failure(ex);
-                throw new ApplicationException($"Database error occurred: {ex.Message}", ex);
-            }
-            catch (Exception ex)
-            {
-                OperationLog.Failure(ex);
-                Console.WriteLine($"Error While Processing: {ex.Message} - {ex.StackTrace}");
-            }
-
-            return false;
         }
-        // PostgreSQL's legacy timestamp columns store UTC clock values without a timezone.
-        private static object UtcClock(DateTime? value) => value.HasValue
-            ? DateTime.SpecifyKind(value.Value.Kind == DateTimeKind.Local ? value.Value.ToUniversalTime() : value.Value, DateTimeKind.Unspecified)
-            : DBNull.Value;
+        catch (NpgsqlException ex)
+        {
+            OperationLog.Failure(ex);
+            throw new ApplicationException($"Database error occurred: {ex.Message}", ex);
+        }
+        catch (Exception ex)
+        {
+            OperationLog.Failure(ex);
+            Console.WriteLine($"Error While Processing: {ex.Message} - {ex.StackTrace}");
+        }
 
+        return false;
+    }
+    // PostgreSQL's legacy timestamp columns store UTC clock values without a timezone.
+    private static object UtcClock(DateTime? value) => value.HasValue
+        ? DateTime.SpecifyKind(value.Value.Kind == DateTimeKind.Local ? value.Value.ToUniversalTime() : value.Value, DateTimeKind.Unspecified)
+        : DBNull.Value;
 }

@@ -73,6 +73,29 @@ namespace SengokuDispatcher.Library.Workflows.Events
                 throw;
             }
         }
+        public async Task<List<int>> IntakeOnlineTournamentData(IntakeOnlineEventsCommand command)
+        {
+            try
+            {
+                EventGraphQLResult newEventData = await QueryStartggOnlineTournamentDataByGameIDs(command);
+                var intakeResult = new List<int>();
+                var eventsResult = await ProcessOnlineEventData(newEventData);
+                intakeResult.Add(eventsResult);
+
+                Console.WriteLine($"Online Events Inserted: {eventsResult}");
+
+                intakeResult.Add(await ProcessOnlineTournamentData(newEventData));
+
+                return intakeResult;
+            }
+            catch (ArgumentException) { throw; }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex)
+            {
+                OperationLog.Failure(ex);
+                throw;
+            }
+        }
         public async Task<int> IntakeTournamentIdData(LinkTournamentByEventIdCommand command)
         {
             EventGraphQLResult? newEventData = await QueryStartggTournamentDataByEventLink(command.EventLinkId);
@@ -278,44 +301,74 @@ namespace SengokuDispatcher.Library.Workflows.Events
                 return totalSuccess;
             });
         }
+        private async Task<int> ProcessOnlineTournamentData(EventGraphQLResult newEventData)
+        {
+            return await OperationLog.RunAsync<int>("EventOperations.ProcessTournamentData", async () =>
+            {
+                var totalSuccess = 0;
+                try
+                {
+                    var currentBatch = BuildTournamentData(newEventData);
+                    if (currentBatch == null || currentBatch.Count == 0) { return 0; }
+                    totalSuccess = await _intakeService.InsertNewTournamentData(totalSuccess, currentBatch);
+
+                    Console.WriteLine($"Sending Tournament Links for Player Intake");
+                    foreach (var tournamentLink in currentBatch)
+                    {
+                        await SendTournamentPlayerIntakeMessage(tournamentLink.Id);
+                    }
+                    return totalSuccess;
+                }
+                catch (NpgsqlException ex)
+                {
+                    OperationLog.Failure(ex);
+                    throw new ApplicationException($"Database error occurred: {ex.StackTrace}", ex);
+                }
+                catch (ArgumentException) { throw; }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception ex)
+                {
+                    OperationLog.Failure(ex);
+                    Console.WriteLine($"Error While Processing: {ex.Message} - {ex.StackTrace}");
+                }
+                return totalSuccess;
+            });
+        }
         private List<TournamentData>? BuildTournamentData(EventGraphQLResult newEventData)
         {
-            return OperationLog.Run<List<TournamentData>?>("EventOperations.BuildTournamentData", () =>
+            ArgumentNullException.ThrowIfNull(newEventData);
+            if (newEventData.Events?.Nodes is null)
+                throw new ArgumentException("Tournament capture is missing its parent records.", nameof(newEventData));
+            var tournamentBatch = new List<TournamentData>();
+            var childIds = new HashSet<int>();
+
+            foreach (var currentEvent in newEventData.Events.Nodes)
             {
-                ArgumentNullException.ThrowIfNull(newEventData);
-                if (newEventData.Events?.Nodes is null)
-                    throw new ArgumentException("Tournament capture is missing its parent records.", nameof(newEventData));
-                var tournamentBatch = new List<TournamentData>();
-                var childIds = new HashSet<int>();
+                if (currentEvent?.Tournaments is null)
+                    throw new InvalidOperationException("Start.gg returned incomplete child tournament data.");
+                if (currentEvent.Tournaments.Count == 0) continue;
 
-                foreach (var currentEvent in newEventData.Events.Nodes)
+                foreach (var tournament in currentEvent.Tournaments)
                 {
-                    if (currentEvent?.Tournaments is null)
-                        throw new InvalidOperationException("Start.gg returned incomplete child tournament data.");
-                    if (currentEvent.Tournaments.Count == 0) continue;
-
-                    foreach (var tournament in currentEvent.Tournaments)
+                    if (tournament is null) throw new InvalidOperationException("Start.gg returned a missing child tournament.");
+                    TournamentData newTournamentData = new TournamentData
                     {
-                        if (tournament is null) throw new InvalidOperationException("Start.gg returned a missing child tournament.");
-                        TournamentData newTournamentData = new TournamentData
-                        {
-                            Id = tournament.Id,
-                            UrlSlug = tournament.UrlSlug ?? "",
-                            EventId = currentEvent.Id,
-                            GameId = tournament?.Videogame?.Id ?? 0,
-                            EntrantsNum = tournament?.NumEntrants ?? 0,
-                            StartTimeUtc = tournament?.StartAt is > 0 ? DateTimeOffset.FromUnixTimeSeconds(tournament.StartAt.Value).UtcDateTime : null,
-                            LastUpdated = DateTime.UtcNow
-                        };
-                        newTournamentData.ValidateForIntake();
-                        if (!childIds.Add(newTournamentData.Id))
-                            throw new ArgumentException("Tournament capture contains duplicate child identities.", nameof(newEventData));
-                        tournamentBatch.Add(newTournamentData);
-                    }
+                        Id = tournament.Id,
+                        UrlSlug = tournament.UrlSlug ?? "",
+                        EventId = currentEvent.Id,
+                        GameId = tournament?.Videogame?.Id ?? 0,
+                        EntrantsNum = tournament?.NumEntrants ?? 0,
+                        StartTimeUtc = tournament?.StartAt is > 0 ? DateTimeOffset.FromUnixTimeSeconds(tournament.StartAt.Value).UtcDateTime : null,
+                        LastUpdated = DateTime.UtcNow
+                    };
+                    newTournamentData.ValidateForIntake();
+                    if (!childIds.Add(newTournamentData.Id)) { Console.WriteLine($"Duplicate Child ID {newTournamentData.Id} for {currentEvent.Id}, Skipping."); continue; }
+
+                    tournamentBatch.Add(newTournamentData);
                 }
-                OperationLog.Data(("ItemCount", tournamentBatch.Count));
-                return tournamentBatch;
-            });
+            }
+            OperationLog.Data(("ItemCount", tournamentBatch.Count));
+            return tournamentBatch;
         }
         private List<TournamentData> BuildTournamentData(List<TournamentLinkGraphQLResult?> newEventData)
         {
@@ -340,12 +393,56 @@ namespace SengokuDispatcher.Library.Workflows.Events
                     };
                     newTournamentData.ValidateForIntake();
                     if (!childIds.Add(newTournamentData.Id))
-                        throw new ArgumentException("Tournament capture contains duplicate child identities.", nameof(newEventData));
+                        Console.WriteLine($"Duplicate Child ID {newTournamentData.Id} for {currentLink.TournamentLink}, Skipping.");
                     tournamentBatch.Add(newTournamentData);
                 }
                 OperationLog.Data(("ItemCount", tournamentBatch.Count));
                 return tournamentBatch;
             });
+        }
+        private async Task<int> ProcessOnlineEventData(EventGraphQLResult queryData)
+        {
+            if (queryData.Events?.Nodes is null)
+                throw new ArgumentException("Tournament capture is missing its parent records.");
+            _ = BuildTournamentData(queryData); // Validate child identities before parent/address persistence
+            var captures = new List<EventCatalogEntry>(queryData.Events.Nodes.Count);
+
+            foreach (var node in queryData.Events.Nodes)
+            {
+                if(node is null || node.StartAt <= 0)
+                    throw new ArgumentException("Tournament capture is missing a valid parent start time.");
+
+                var onlineCheck = (node.IsOnline is true && node.HasOfflineEvents is false);
+                if(onlineCheck is false)
+                {
+                    Console.WriteLine($"Skipping non-online event {node.Id}");
+                    continue;
+                }
+
+                var data = new EventData
+                {
+                    LinkID = node.Id, EventName = node.Name, UrlSlug = node.Slug, City = node.City, AddrState = node.AddrState,
+                    CountryCode = node.CountryCode, StartTime = DateTimeOffset.FromUnixTimeSeconds(node.StartAt).UtcDateTime,
+                    EndTime = node.EndAt > 0 ? DateTimeOffset.FromUnixTimeSeconds(node.EndAt).UtcDateTime : null,
+                    ClosingRegistration = node.RegistrationClosesAt > 0
+                        ? DateTimeOffset.FromUnixTimeSeconds(node.RegistrationClosesAt).UtcDateTime : null,
+                    IsRegistrationOpen = node.IsRegistrationOpen, IsOnline = node.IsOnline, HasOfflineEvents = node.HasOfflineEvents, 
+                    LastUpdate = DateTime.UtcNow
+                };
+                var capture = new EventCatalogEntry(data, null, onlineCheck);
+                captures.Add(capture);
+            }
+
+            foreach (var capture in captures)
+                capture.Event.Region = await GetRegionId(capture.Event.City);
+
+            var events = 0;
+            foreach (var batch in captures.Chunk(1000))
+            {
+                var result = await _intakeService.InsertOnlineEventCatalogData(batch);
+                events += result.Events;
+            }
+            return events;
         }
         private async Task<Tuple<int, int>> ProcessEventData(EventGraphQLResult queryData)
         {
@@ -358,7 +455,10 @@ namespace SengokuDispatcher.Library.Workflows.Events
                 foreach (var node in queryData.Events.Nodes)
                 {
                     if (node is null || node.StartAt <= 0)
-                        throw new ArgumentException("Tournament capture is missing a valid parent start time.");
+                    {
+                        Console.WriteLine($"Tournament: {node?.Id} capture is missing a valid parent start time, Skipping...");
+                        continue;
+                    }
                     var requiresAddress = !(node.IsOnline is true && node.HasOfflineEvents is false);
                     var address = string.IsNullOrWhiteSpace(node.VenueAddress) ? null : new AddressData
                     {
@@ -379,15 +479,15 @@ namespace SengokuDispatcher.Library.Workflows.Events
                     capture.Validate();
                     captures.Add(capture);
                 }
-                if (captures.Select(x => x.Event.LinkID).Distinct().Count() != captures.Count)
-                    throw new ArgumentException("Tournament capture contains duplicate parent identities.");
 
                 // Validate the complete capture before any writes. Address resolution and parent
                 // persistence then share a database transaction, without a connection over HTTP.
                 foreach (var capture in captures)
                     capture.Event.Region = await GetRegionId(capture.Event.City);
+
                 var addresses = 0;
                 var events = 0;
+
                 foreach (var batch in captures.Chunk(1000))
                 {
                     var result = await _intakeService.InsertEventCatalogData(batch);
@@ -506,12 +606,93 @@ namespace SengokuDispatcher.Library.Workflows.Events
         }
         #endregion
         #region Query Commands
+        private async Task<EventGraphQLResult> QueryStartggOnlineTournamentDataByGameIDs(IntakeOnlineEventsCommand command)
+        {
+            var tempQuery = @"query TournamentQuery($perPage: Int, $videogameIds: [ID], $yearStart: Timestamp, $yearEnd: Timestamp) {
+                      tournaments( query: {perPage: $perPage, filter: { hasOnlineEvents: true, videogameIds: $videogameIds, afterDate: $yearStart, beforeDate: $yearEnd}}) {
+                        nodes { id name slug startAt endAt addrState countryCode city lat lng venueAddress registrationClosesAt isRegistrationOpen isOnline hasOfflineEvents 
+                            events { id startAt videogame { id } slug numEntrants }}pageInfo { total totalPages page perPage }}}";
+
+            var allNodes = new List<EventNode>();
+            int currentPage = 1;
+            int totalPages = int.MaxValue;
+
+            for (int i = 0; currentPage <= totalPages; currentPage++)
+            {
+                var request = new GraphQLHttpRequest
+                {
+                    Query = tempQuery,
+                    Variables = new
+                    {
+                        perPage = command.PerPage,
+                        videogameIds = command.GameIDs,
+                        yearStart = command.StartDate,
+                        yearEnd = command.EndDate
+                    }
+                };
+                bool success = false;
+                int retryCount = 0;
+                const int maxRetries = 3;
+                const int delay = 1000;
+
+                while (!success && retryCount < maxRetries)
+                {
+                    await _requestThrottler.WaitIfPaused();
+
+                    try
+                    {
+                        var response = await _client.SendQueryAsync<JObject>(request);
+                        if (response.Errors is { Length: > 0 }) throw new InvalidOperationException("Start.gg returned an incomplete tournament response.");
+                        if (response.Data == null) throw new InvalidOperationException("Start.gg returned no tournament data.");
+
+                        var tempJson = JsonConvert.SerializeObject(response.Data, Formatting.Indented);
+                        var eventData = JsonConvert.DeserializeObject<EventGraphQLResult>(tempJson);
+
+                        if (eventData?.Events?.Nodes is null || eventData.Events.PageInfo is not { } pageInfo)
+                            throw new InvalidOperationException("Start.gg returned incomplete tournament page metadata.");
+                        allNodes.AddRange(eventData.Events.Nodes);
+                        totalPages = pageInfo.TotalPages;
+                        Console.WriteLine($"On Location Events Page: {currentPage}");
+                        success = true;
+                    }
+                    catch (GraphQLHttpRequestException ex) when (ex.StatusCode == HttpStatusCode.TooManyRequests)
+                    {
+                        OperationLog.Event("Dependency.Retry", ("Retryable", true));
+                        var errorContent = ex.Content;
+                        Console.WriteLine($"Rate limit exceeded: {errorContent}");
+                        retryCount++;
+                        if (retryCount >= maxRetries)
+                        {
+                            Console.WriteLine("Max retries reached. Pausing further requests.");
+                            await _requestThrottler.PauseRequests(_client);
+                            OperationLog.Current?.Reject("DependencyRetriesExhausted");
+                            throw;
+                        }
+                        Console.WriteLine($"Too many requests. Retrying in {delay}ms... Attempt {retryCount}/{maxRetries}");
+                        await Task.Delay(delay);
+                    }
+                    catch (Exception ex)
+                    {
+                        OperationLog.Failure(ex);
+                        Console.WriteLine(ex.Message + ": " + ex.StackTrace);
+                        throw;
+                    }
+                }
+                if (!success) throw new InvalidOperationException("Start.gg returned an incomplete tournament capture.");
+            }
+            var eventResult = new EventGraphQLResult
+            {
+                Events = new EventResult { Nodes = allNodes }
+            };
+            return eventResult;
+        }
         private async Task<EventGraphQLResult?> QueryStartggTournamentDataByEventLink(int eventLinkId)
         {
             return await OperationLog.RunAsync<EventGraphQLResult?>("EventOperations.QueryStartggTournamentDataByEventLink", async () =>
             {
                 var tempQuery = @"query TournamentQuery($tournamentId: ID) {
                                 tournaments(query: {filter: {id: $tournamentId}}) {
+                                    pageInfo { total totalPages page perPage }
                                     nodes { id, name, addrState,countryCode, lat, lng, registrationClosesAt, isRegistrationOpen, city, isOnline, hasOfflineEvents, venueAddress, startAt, endAt, slug,
                                         events { id, slug, startAt, numEntrants, videogame { id }}}}}";
 
@@ -646,13 +827,14 @@ namespace SengokuDispatcher.Library.Workflows.Events
             return await OperationLog.RunAsync<EventGraphQLResult>("EventOperations.QueryStartggTournamentsByState", async () =>
             {
                 var tempQuery = @"query TournamentQuery($perPage: Int, $pagenum:Int, $state: String!, $yearStart: Timestamp, $yearEnd: Timestamp)
-        { tournaments(query: {
-            perPage: $perPage, page: $pagenum
-            filter: {
-                addrState: $state,afterDate: $yearStart,beforeDate: $yearEnd
-                    }}) {
-                    nodes { id,name,addrState,countryCode,lat,lng,registrationClosesAt,isRegistrationOpen,city,isOnline,hasOfflineEvents,venueAddress,startAt,endAt, slug, events { id, slug, startAt, numEntrants, videogame { id }}}
-                    pageInfo { total totalPages page perPage }}}";
+                        { tournaments(query: {
+                            perPage: $perPage, page: $pagenum
+                            filter: {
+                                addrState: $state,afterDate: $yearStart,beforeDate: $yearEnd
+                                    }}) {
+                                    nodes { id,name,addrState,countryCode,lat,lng,registrationClosesAt,isRegistrationOpen,city,isOnline,hasOfflineEvents,venueAddress,startAt,endAt, 
+                                        slug, events { id, slug, startAt, numEntrants, videogame { id }}}
+                                    pageInfo { total totalPages page perPage }}}";
 
                 var allNodes = new List<EventNode>();
                 int currentPage = 1;

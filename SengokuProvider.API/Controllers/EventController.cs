@@ -57,6 +57,32 @@ namespace SengokuProvider.API.Controllers
 
             }
         }
+        [HttpPost("IntakeOnlineEvents")]
+        [Authorize(Roles = "Admin"), ValidateAntiForgeryToken]
+        public async Task<IActionResult> IntakeOnlineEvents([FromBody] IntakeOnlineEventsCommand command)
+        {
+            if (command == null)
+            {
+                _log.LogError("Command is null");
+                return new BadRequestObjectResult("Command cannot be null.") { StatusCode = StatusCodes.Status400BadRequest };
+            }
+            var parsedRequest = await _commandProcessor.ParseRequest(command);
+            if (parsedRequest.Response != "Success")
+            {
+                _log.LogError($"Request parsing failed: {parsedRequest.Response}");
+                return new BadRequestObjectResult(parsedRequest.Response);
+            }
+            try
+            {
+                var result = await _eventIntakeService.IntakeOnlineTournamentData(command);
+                return Ok(result);
+            }
+            catch (Exception ex)
+            {
+                _log.LogError(ex, "Error Intaking Tournament Data.");
+                return StatusCode(StatusCodes.Status500InternalServerError, "The request could not be completed.");
+            }
+        }
         [HttpPost("IntakeNewRegion")]
         [Authorize(Roles = "Admin"), ValidateAntiForgeryToken]
         public async Task<IActionResult> IntakeNewRegion([FromBody] IntakeNewRegionByIdCommand command)

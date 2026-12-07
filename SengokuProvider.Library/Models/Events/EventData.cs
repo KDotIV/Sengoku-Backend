@@ -48,16 +48,30 @@ namespace SengokuProvider.Library.Models.Events
             }
             ValidateAddress(Address);
         }
+        public void ValidateOnline()
+        {
+            ArgumentNullException.ThrowIfNull(Event);
+            if (Event.LinkID <= 0 || string.IsNullOrWhiteSpace(Event.EventName) || Event.EventName.Length > 255 ||
+                string.IsNullOrWhiteSpace(Event.UrlSlug) || Event.StartTime is not { } start ||
+                start <= DateTime.UnixEpoch || Event.LastUpdate <= DateTime.UnixEpoch ||
+                Event.EndTime is { } end && end < start)
+                throw new ArgumentException("Catalog events require a valid parent identity, name, slug and UTC dates.");
+            var requiresAddress = (Event.IsOnline is true && Event.HasOfflineEvents is false);
+            if (RequiresAddress != requiresAddress)
+                throw new ArgumentException("Online requirements must match the source attendance flags.");
+        }
 
         public static void ValidateAddress(AddressData address)
         {
             ArgumentNullException.ThrowIfNull(address);
             if (string.IsNullOrWhiteSpace(address.Address) || PlaceholderAddresses.Contains(address.Address.Trim()))
                 throw new ArgumentException("A venue/street address is required; placeholder addresses are not accepted.");
+
             if (address.Latitude is { } latitude && (!double.IsFinite(latitude) || latitude is < -90 or > 90) ||
                 address.Longitude is { } longitude && (!double.IsFinite(longitude) || longitude is < -180 or > 180))
                 throw new ArgumentException("Venue coordinates must be finite and within latitude/longitude bounds.");
         }
     }
     public sealed record EventCatalogIntakeResult(int Events, int Addresses);
+    public sealed record OnlineEventCatalogIntakeResult(int Events);
 }

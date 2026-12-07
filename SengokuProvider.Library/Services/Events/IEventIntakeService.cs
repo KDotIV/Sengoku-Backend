@@ -10,4 +10,5 @@ public interface IEventIntakeService
     Task<EventCatalogIntakeResult> InsertEventCatalogData(IReadOnlyList<EventCatalogEntry> data, CancellationToken cancellationToken = default);
     Task<int> InsertNewRegionData(RegionData newData);
     Task<bool> UpdateEventData(UpdateEventCommand command);
+    Task<OnlineEventCatalogIntakeResult> InsertOnlineEventCatalogData(IReadOnlyList<EventCatalogEntry> data, CancellationToken cancellationToken = default);
 }

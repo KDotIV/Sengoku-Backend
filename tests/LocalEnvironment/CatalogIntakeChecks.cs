@@ -98,6 +98,7 @@ static class CatalogIntakeChecks
                 _ => "Start.gg returned incomplete tournament page metadata."
             };
             var result = await location.ProcessLocationMessage();
+
             Check(result.Failure is InvalidOperationException { InnerException: null } && result.Failure.Message == expectedMessage,
                 "incomplete later location page propagates its original exception type/message through the worker");
             Check(result.Receiver.Completed.Count == 0 && result.Receiver.DeadLetters.Count == 1 &&
@@ -487,6 +488,7 @@ static class CatalogIntakeChecks
             using var services = new ServiceCollection().AddSingleton<IEventOperations>(_operations).BuildServiceProvider();
             await using var client = new MemoryBus();
             await using var receiver = new SettlementReceiver();
+
             using var worker = new EventReceivedWorker(NullLogger<EventReceivedWorker>.Instance, new ConfigurationBuilder().Build(),
                 client, new EventHandlerFactory(services), new OperationLogger(new NoOpOperationSink(), new OperationDataPolicy()));
             var command = new IntakeEventsByLocationCommand

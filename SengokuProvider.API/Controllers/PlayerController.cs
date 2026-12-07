@@ -7,6 +7,7 @@ using SengokuProvider.Library.Models.Players;
 using SengokuProvider.Library.Services.Common;
 using SengokuProvider.Library.Services.Players;
 using SengokuDispatcher.Library.Workflows.Players;
+using SengokuProvider.Library.Services.Users;
 
 namespace SengokuProvider.API.Controllers
 {
@@ -191,7 +192,7 @@ namespace SengokuProvider.API.Controllers
         }
         [Authorize, ValidateAntiForgeryToken]
         [HttpPost("BracketProcessing/{operationId:guid}/Retry")]
-        public async Task<IActionResult> RetryBracketProcessing(Guid operationId, [FromServices] SengokuProvider.Library.Services.Users.StartggOAuthService oauth, CancellationToken cancellationToken)
+        public async Task<IActionResult> RetryBracketProcessing(Guid operationId, [FromServices] StartggOAuthService oauth, CancellationToken cancellationToken)
         {
             if (!int.TryParse(User.FindFirstValue("player_id"), out var owner) || await _playerOpService.GetBracketProcessingStatus(operationId, owner) == null) return NotFound();
             if (await oauth.GetLink(int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!), cancellationToken) == null)
@@ -203,7 +204,7 @@ namespace SengokuProvider.API.Controllers
         [Authorize]
         [ValidateAntiForgeryToken]
         [HttpPost("OnboardBracketPathByBracketSlug")]
-        public async Task<IActionResult> OnboardBracketPathByBracketSlug([FromBody] OnboardBracketPathByBracketSlug command, [FromServices] SengokuProvider.Library.Services.Users.StartggOAuthService oauth, CancellationToken cancellationToken)
+        public async Task<IActionResult> OnboardBracketPathByBracketSlug([FromBody] OnboardBracketPathByBracketSlug command, [FromServices] StartggOAuthService oauth, CancellationToken cancellationToken)
         {
             if (command == null || command.PlayerId.ToString() != User.FindFirstValue("player_id")) return Forbid();
             if (await oauth.GetLink(int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!), cancellationToken) == null)

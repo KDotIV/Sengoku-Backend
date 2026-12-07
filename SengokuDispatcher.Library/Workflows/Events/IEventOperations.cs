@@ -5,6 +5,7 @@ namespace SengokuDispatcher.Library.Workflows.Events;
 public interface IEventOperations
 {
     Task<List<int>> IntakeTournamentData(IntakeEventsByLocationCommand command);
+    Task<List<int>> IntakeOnlineTournamentData(IntakeOnlineEventsCommand command);
     Task<int> IntakeTournamentIdData(LinkTournamentByEventIdCommand command);
     Task<int> IntakeEventsByGameId(IntakeEventsByGameIdCommand command);
     Task<int> IntakeTournamentsByLinkId(int[] tournamentLinks);
