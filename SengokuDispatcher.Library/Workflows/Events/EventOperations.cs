@@ -231,6 +231,43 @@ namespace SengokuDispatcher.Library.Workflows.Events
                 throw new ApplicationException($"Unexpected Error Occurred: {ex.StackTrace}", ex);
             }
         }
+        public async Task<bool> SendEventIntakeOnlineMessage(IntakeOnlineEventsCommand eventCmd)
+        {
+            if (string.IsNullOrEmpty(_config["ServiceBusSettings:eventreceivedqueue"]) || _config == null)
+            {
+                Console.WriteLine("Service Bus Settings Cannot be empty or null");
+                return false;
+            }
+            try
+            {
+                var newCommand = new EventReceivedData
+                {
+                    Command = new IntakeOnlineEventsCommand
+                    {
+                        PerPage = eventCmd.PerPage,
+                        StartDate = eventCmd.StartDate,
+                        EndDate = eventCmd.EndDate,
+                        GameIDs = eventCmd.GameIDs,
+                        Topic = CommandRegistry.IntakeOnlineEvents
+                    },
+                    MessagePriority = MessagePriority.SystemIntake
+                };
+                var messageJson = JsonConvert.SerializeObject(newCommand, JsonSettings.DefaultSettings);
+                var result = await _azureBusApiService.SendBatchAsync(_config["ServiceBusSettings:eventreceivedqueue"], messageJson);
+
+                if (!result)
+                {
+                    Console.WriteLine("Failed to Send Service Bus Message to Event Received Queue. Check Data");
+                    return false;
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                OperationLog.Failure(ex);
+                throw new ApplicationException($"Unexpected Error Occurred: {ex.StackTrace}", ex);
+            }
+        }
         private async Task<bool> SendTournamentPlayerIntakeMessage(int tournamentLink)
         {
             return await OperationLog.RunAsync<bool>("EventOperations.SendTournamentPlayerIntakeMessage", async () =>
@@ -617,7 +654,7 @@ namespace SengokuDispatcher.Library.Workflows.Events
             int currentPage = 1;
             int totalPages = int.MaxValue;
 
-            for (int i = 0; currentPage <= totalPages; currentPage++)
+            for (; currentPage <= totalPages; currentPage++)
             {
                 var request = new GraphQLHttpRequest
                 {

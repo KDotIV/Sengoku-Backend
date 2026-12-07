@@ -137,6 +137,12 @@ namespace SengokuDispatcher.Library.Handlers
                         if (tournamentResult == 0) { Console.WriteLine($"Failed to Intake Tournament"); }
                         Console.WriteLine($"Successfully Added Tournament Data");
                         break;
+                    case CommandRegistry.IntakeOnlineEvents:
+                        var onlineTournamentResult = await IntakeOnlineEventsByGameIDs(currentMessage);
+                        if(onlineTournamentResult.Count == 0) { Console.WriteLine($"Failed to Intake Online Tournaments"); }
+                        else
+                            Console.WriteLine($"Successfully Added: {onlineTournamentResult.Count} Online Events");
+                        break;  
                     default:
                         throw new NotSupportedException("Unsupported event command.");
                 }
@@ -158,6 +164,17 @@ namespace SengokuDispatcher.Library.Handlers
                 await lockRenewalTask;
                 cts.Dispose();
             }
+        }
+
+        private async Task<List<int>> IntakeOnlineEventsByGameIDs(EventReceivedData currentMessage)
+        {
+            if(currentMessage == null) { return new List<int>(); }
+            if (currentMessage.Command is IntakeOnlineEventsCommand intakeCommand)
+            {
+                var currentIntakeHandler = _eventFactory.CreateIntakeHandler();
+                return await currentIntakeHandler.IntakeOnlineTournamentData(intakeCommand);
+            }
+            return new List<int>();
         }
 
         private async Task<int> IntakeEventByTournamentId(EventReceivedData currentMessage)

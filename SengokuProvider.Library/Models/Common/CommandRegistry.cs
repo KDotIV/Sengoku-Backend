@@ -7,7 +7,8 @@
         LinkTournamentByEvent = 102,
         IntakeEventsByLocation = 103,
         IntakeEventsByGames = 104,
-        GetTournamentByLocation = 105,
+        IntakeOnlineEvents = 105,
+        GetTournamentByLocation = 106,
         //Player Commands
         UpdatePlayer = 201,
         OnboardPlayerData = 202,

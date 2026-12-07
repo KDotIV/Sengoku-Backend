@@ -12,5 +12,6 @@ namespace SengokuDispatcher.Library.Services.Scheduling
         ];
         public static string[] Filters = ["addrState: $state"];
         public static string[] VariableDefinitions = ["$perPage: Int", "$state: String!"];
+        public static int[] GameIDs = [49783, 48599, 48548, 43868, 41040, 36963, 33945, 22406, 22107, 10838, 9690, 8681, 5836, 4985, 3742, 1144, 610, 287, 18, 36];
     }
 }

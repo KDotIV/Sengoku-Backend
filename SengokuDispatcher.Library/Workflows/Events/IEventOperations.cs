@@ -13,4 +13,5 @@ public interface IEventOperations
     Task<bool> SendEventIntakeLocationMessage(IntakeEventsByLocationCommand command);
     Task<bool> UpdateEventData(UpdateEventCommand command);
     Task<string> IntakeNewRegion(AddressData addressData);
+    Task<bool> SendEventIntakeOnlineMessage(IntakeOnlineEventsCommand eventCmd);
 }

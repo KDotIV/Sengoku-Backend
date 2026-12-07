@@ -116,7 +116,33 @@ namespace SengokuDispatcher.Library.Services.Scheduling
                 Success = new Dictionary<string, string>(),
                 Errors = new Dictionary<string, string>()
             };
-
+            Console.WriteLine("Intaking Online Events....");
+            try
+            {
+                var eventCmd = new IntakeOnlineEventsCommand
+                {
+                    PerPage = 10,
+                    StartDate = startTimestamp,
+                    EndDate = endTimestamp,
+                    GameIDs = EventRequestConstants.GameIDs,
+                    Topic = CommandRegistry.IntakeOnlineEvents
+                };
+                cancellationToken.ThrowIfCancellationRequested();
+                if(!await _events.SendEventIntakeOnlineMessage(eventCmd))
+                {
+                    currentResult.Errors.Add("Online", "The event command could not be dispatched.");
+                }
+                else
+                {
+                    currentResult.Success.Add("Online", "Queued");
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+            catch (Exception ex)
+            {
+                OperationLog.Failure(ex);
+                currentResult.Errors.Add("Online", $"Error Intaking Events: {ex.Message} - {ex.InnerException}");
+            }
             Console.WriteLine("Verifying States...");
             foreach (var state in EventRequestConstants.StateCodes)
             {
