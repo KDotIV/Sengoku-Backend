@@ -207,6 +207,12 @@ the evidence. Check their newer versions before beginning implementation.
 
 ## Verification for the next change
 
+QA Admin/session checks can use the tracked [Postman-to-CLI handoff](qa-session-handoff.md).
+Start its local receiver and ask the user to send the generated Postman request; subsequent
+checks use `Invoke-QaSessionCheck` from `scripts/QaSession.psm1`. This replaces desktop
+control and ad hoc password/session export for that workflow. The encrypted handoff is
+short-lived and removed after use; QA mutations still need task-specific authorization.
+
 For backend behavior changes, build and run the six console harnesses plus isolated
 PostgreSQL/HTTPS integration with PowerShell 7.4+ and the pinned SDK:
 

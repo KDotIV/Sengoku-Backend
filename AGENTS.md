@@ -16,6 +16,30 @@ while waiting. Distinguish requests for missing information/access from approval
 routine authorized edits and checks do not need repeated permission. Never request
 passwords, tokens or keys in chat; use local sign-in or the existing secret-management path.
 
+## QA sessions without desktop control
+
+- Use the tracked Postman-to-CLI handoff for QA API/session checks. Start
+  `node scripts/Receive-QaSession.cjs`, then ask the user to sign in through their existing
+  Sengoku QA Login request if needed, import the generated collection, and send its single
+  session-handoff request. Do not take over their desktop or ask for a password/token export.
+- Follow [the session handoff guide](docs/qa-session-handoff.md). The receiver is one-use,
+  loopback-only and expires after 15 minutes. Each run generates a fresh collection under
+  Git-ignored `.local-e2e/qa-session/`; an old import cannot establish a new handoff.
+- Consume the Windows-user-encrypted session through `scripts/QaSession.psm1` and
+  `Invoke-QaSessionCheck`. Verify the server-derived Admin identity, use fresh CSRF for
+  authorized writes, keep TLS validation enabled, and never retry an ambiguous write.
+  The helper deletes the local handoff and disposes its clients in `finally`; it does not
+  log out or revoke the user's shared Postman session. Do not print client objects,
+  credentials, cookies or CSRF tokens, or commit generated handoff files.
+- A session handoff supplies authentication, not permission for new QA mutations. Keep
+  each check within the user's authorized scope; `-AllowWrite` only prevents accidental
+  writes. Azure CLI/DevOps credentials cannot substitute for an application Admin session.
+  If the handoff is absent, expired, revoked or not Admin, ask for a fresh handoff and
+  continue independent checks. Do not fall back to browser-profile or Postman database scraping.
+- For changes to this tooling, run `node tests/Test-QaSessionHandoff.cjs` and
+  `pwsh ./tests/Test-QaSession.ps1 -RequireWindows` on Windows with PowerShell 7.4+ and Node 22+.
+  These tests use only synthetic credentials and local/fake transports; never point them at QA.
+
 ## Current context and cross-repository work
 
 - Start with [docs/current-context.md](docs/current-context.md) for reviewed revisions,

@@ -66,6 +66,17 @@ The old **Get league leaderboard** request returns result rows for existing clie
 See [league scoring](../docs/league-scoring.md) for the private migration, response states,
 error codes and rollout requirements. Reading standings never schedules a write.
 
+## QA session handoff to CLI checks
+
+For authorized QA verification without desktop automation, run
+`node scripts/Receive-QaSession.cjs` from the Backend checkout. Sign in through the normal
+QA Login request if needed, import the exact freshly generated collection path printed
+under `.local-e2e/qa-session/`, and send its single
+**Verify QA Admin and save local session** request. The agent can then use the encrypted
+session from PowerShell. No password export or changes to this private Core collection are
+needed. Follow the [session handoff guide](../docs/qa-session-handoff.md) for CLI usage,
+expiry, cleanup and the synthetic tests. A handoff does not authorize new QA writes.
+
 ## Junes VIP source administration
 
 `35 Junes VIP sources (admin)` calls Provider with your existing `sengoku_admin` session.

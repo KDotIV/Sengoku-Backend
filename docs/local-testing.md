@@ -153,6 +153,14 @@ dotnet build SengokuProvider.API/SengokuProvider.API.sln -m:1
 pwsh ./tests/Run-RegressionTests.ps1
 ```
 
+## QA session checks without desktop control
+
+For separately authorized deployed QA checks, use the [Postman-to-CLI session handoff](qa-session-handoff.md).
+It keeps the user's normal Postman sign-in and gives a bounded PowerShell check an encrypted
+local session. Its focused tests are `node tests/Test-QaSessionHandoff.cjs` and
+`pwsh ./tests/Test-QaSession.ps1 -RequireWindows` on Windows; they use synthetic data and no QA access.
+This is separate from local database/HTTP regression harnesses, which must never target QA.
+
 ## QA recovery verified November 11, 2026
 
 The November 4 local Dispatcher protected the destination with a key absent from Azure. Azure recorded `Failed / SecretUnavailable`, and the completion function disabled the subscription. Reconnecting through Azure encrypted the destination with its persistent ring. A new delivery was confirmed `Sent` at 22:21:09 UTC (5:21:09 PM Eastern) on November 11. No schema changes or bulk replay were needed.

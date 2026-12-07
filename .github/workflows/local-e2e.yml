@@ -10,6 +10,24 @@ on:
 permissions:
   contents: read
 jobs:
+  qa-session-tools:
+    name: QA session handoff (synthetic)
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify loopback handoff and Windows session encryption
+        run: node tests/Test-QaSessionHandoff.cjs
+      - name: Verify bounded CLI session use and cleanup
+        shell: pwsh
+        run: ./tests/Test-QaSession.ps1 -RequireWindows
   regression:
     name: Regression and security boundaries
     if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
