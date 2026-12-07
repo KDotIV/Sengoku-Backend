@@ -110,7 +110,11 @@ sanitized data, with fresh restore/validation evidence and original provenance r
 It also distributes the fixture exporter/snapshot publisher privately, as requested;
 the public wrapper verifies their manifest before use, and trusted CI hydrates them before
 dependent checks. Both scripts remain Git-ignored and automatic snapshots remain enabled.
-Cleanup preparation is in progress. The owner approved removing invalid feed-candidate work only for otherwise
+The private cleanup operator passed million-row backup/delete/restore rehearsal and final
+focused schema/control safeguards; its reviewed script hashes and evidence are frozen.
+Read-only QA fingerprint differences were explained by historical physical metadata and
+reproduced locally before deriving the post-005 guard. No live cleanup has occurred.
+The owner approved removing invalid feed-candidate work only for otherwise
 unreferenced strict placeholders; referenced addresses/history remain protected for repair
 or review. Broader online discovery, child/outbox atomicity and queue reliability remain
 later priorities; intake concurrency and disabled Junes polling are unchanged.

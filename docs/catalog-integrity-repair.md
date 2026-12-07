@@ -157,6 +157,23 @@ conservative retention signals, not proof of a relationship. Root-reviewed FK ac
 include feed candidates/notifications/seen and league cascades; those must never silently
 remove protected history. Exact inventories and backups remain Git-ignored/private.
 
+The private cleanup operator was frozen after a disposable PostgreSQL rehearsal of
+backup, bounded deletion and restoration of 1,000,007 synthetic addresses, ten parents,
+ten children and one feed candidate (919.73 seconds). The final schema/control safeguards
+then passed focused Preview/Execute/Restore and tampering tests. Immutable control and SQL
+hashes, exact preimages, both-host revision gates and dependency checks protect each batch.
+The operator checks the full reviewed schema before Preview and each deletion/restoration
+batch, including helper/secondary-trigger definitions; unexpected metadata fails closed.
+
+Read-only comparison of all 1,368 QA definitions explained the logical-restore fingerprint
+difference entirely through dropped-column ordinal gaps and historical index-column names.
+Recreating that physical layout in isolated PostgreSQL reproduced the exact QA fingerprint;
+applying the unchanged 005 migration locally established the expected post-migration
+fingerprint. A bounded QA metadata query confirmed the new column's ordinal. This did not
+modify QA or broaden snapshot-policy allowlists. Frozen scripts, hashes and evidence remain
+private under `.local-e2e/catalog-integrity/cleanup/frozen-evidence.json`; this is preparation,
+not evidence of live cleanup. Recheck host state and schema immediately before cutover.
+
 ## Verification and remaining work
 
 `pwsh ./tests/Run-LocalTests.ps1 -DatabaseRuntime Docker -Configuration Release` passed:
