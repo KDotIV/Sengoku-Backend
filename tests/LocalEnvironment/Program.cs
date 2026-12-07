@@ -97,16 +97,18 @@ if (validateDatabase)
 }
 if (snapshot)
 {
-    // The deployed QA snapshot may precede the current checkout's scoring contract.
-    // Apply only this repeatable migration to the verified local copy, never fixture seeds.
-    const string migrationPath = "database/migrations/004_league_scoring.sql";
-    if (!File.Exists(migrationPath))
-        throw new FileNotFoundException("The local scoring migration 004 is missing. Sync the private database artifact before starting the current backend.");
-    var migrationBytes = await File.ReadAllBytesAsync(migrationPath);
-    var migrationSql = System.Text.Encoding.UTF8.GetString(migrationBytes).TrimStart('\uFEFF');
-    await db.ExecuteAsync(migrationSql, commandTimeout: 60);
-    var migrationHash = Convert.ToHexString(SHA256.HashData(migrationBytes)).ToLowerInvariant();
-    Console.WriteLine($"Applied local migration 004_league_scoring.sql (SHA256 {migrationHash}); the source snapshot is unchanged.");
+    // Apply repeatable contracts only to this verified local copy, never fixture seeds.
+    foreach (var migration in new[] { "004_league_scoring.sql", "005_CatalogIntegrity.sql" })
+    {
+        var migrationPath = Path.Combine("database/migrations", migration);
+        if (!File.Exists(migrationPath))
+            throw new FileNotFoundException($"The local migration {migration} is missing. Sync the private database artifact before starting the current backend.");
+        var migrationBytes = await File.ReadAllBytesAsync(migrationPath);
+        var migrationSql = System.Text.Encoding.UTF8.GetString(migrationBytes).TrimStart('\uFEFF');
+        await db.ExecuteAsync(migrationSql, commandTimeout: 90);
+        var migrationHash = Convert.ToHexString(SHA256.HashData(migrationBytes)).ToLowerInvariant();
+        Console.WriteLine($"Applied local migration {migration} (SHA256 {migrationHash}); the source snapshot is unchanged.");
+    }
 }
 if (!snapshot)
 {
@@ -131,6 +133,10 @@ if (!snapshot)
         """);
 
     await LeagueReadChecks.Seed(db);
+    // Preserve deliberate legacy-null reader fixtures before the NOT VALID guards.
+    // Every subsequent catalog write, including the new regression checks, is constrained.
+    await db.ExecuteAsync(await File.ReadAllTextAsync("database/migrations/005_CatalogIntegrity.sql"), commandTimeout: 90);
+    if (!serve) await CatalogIntakeChecks.Run(connection);
 }
 
 using var rsa = RSA.Create(2048);

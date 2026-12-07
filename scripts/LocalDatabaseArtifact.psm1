@@ -202,7 +202,7 @@ function Test-LocalDatabaseArtifact {
             throw 'Artifact file inventory is invalid.'
         }
         $relative = [string]$file.path
-        if (($relative -cnotin @('snapshot.dump','sanitization.json') -and $relative -cnotmatch '^database/.+\.sql$') -or !$seen.Add($relative)) {
+        if (($relative -cnotin @('snapshot.dump','sanitization.json','tooling/Export-PrivateDatabaseFixtures.ps1','tooling/Publish-LocalDatabaseSnapshot.ps1') -and $relative -cnotmatch '^database/.+\.sql$') -or !$seen.Add($relative)) {
             throw 'Artifact inventory has an unexpected or duplicate file.'
         }
         $path = Resolve-LocalArtifactFile $packageRoot $relative
@@ -280,4 +280,41 @@ function Import-LocalDatabaseAssets {
     return [pscustomobject]@{ ImportedAssets=$imported.ToArray(); LocalOverrides=$overrides.ToArray() }
 }
 
-Export-ModuleMember -Function Assert-LocalArtifactVersion,Assert-LocalArtifactPath,Resolve-LocalArtifactFile,Test-LocalDatabaseArtifact,Import-LocalDatabaseAssets,Invoke-LocalArtifactTransfer,New-ArtifactToolTransferException,Invoke-ArtifactToolFallback
+function Import-LocalDatabaseTools {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] $Artifact, [Parameter(Mandatory)][string] $ScriptsRoot)
+    # Unlike editable SQL overrides, executable tools must exactly match the verified pin.
+    $verified=Test-LocalDatabaseArtifact $Artifact.PackagePath -ExpectedVersion $Artifact.Manifest.packageVersion -ExpectedManifestSha256 $Artifact.ManifestSha256
+    $targetRoot=Assert-LocalArtifactPath $ScriptsRoot
+    $copies=@()
+    foreach ($name in @('Export-PrivateDatabaseFixtures.ps1','Publish-LocalDatabaseSnapshot.ps1')) {
+        $entry=@($verified.Manifest.files | Where-Object path -CEQ "tooling/$name")
+        if ($entry.Count -ne 1) { throw "The pinned artifact lacks private tool $name. Publish a reviewed tooling package and update the pin." }
+        $target=Resolve-LocalArtifactFile $targetRoot $name
+        if (Test-Path -LiteralPath $target) {
+            if (!(Test-Path -LiteralPath $target -PathType Leaf) -or (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant() -cne $entry[0].sha256) {
+                throw "Private tool $name differs from the verified pin. Preserve and review local changes before replacing it; no tool was executed."
+            }
+        }
+        $copies+=@{Name=$name;Source=(Join-Path $verified.PackagePath "tooling/$name");Target=$target;Sha256=$entry[0].sha256}
+    }
+    # Preflight both destinations before copying either. Never replace a local edit.
+    foreach ($copy in $copies) {
+        if (!(Test-Path -LiteralPath $copy.Target)) {
+            New-Item -ItemType Directory -Path $targetRoot -Force | Out-Null
+            $temporary=Resolve-LocalArtifactFile $targetRoot ('.private-tool-'+[Guid]::NewGuid().ToString('N')+'.tmp')
+            try {
+                [IO.File]::Copy($copy.Source,$temporary,$false)
+                if ((Get-FileHash -LiteralPath $temporary -Algorithm SHA256).Hash.ToLowerInvariant() -cne $copy.Sha256) { throw 'Private tool changed during hydration.' }
+                $null=Assert-LocalArtifactPath $copy.Target
+                try { [IO.File]::Move($temporary,$copy.Target,$false) }
+                catch { if (!(Test-Path -LiteralPath $copy.Target -PathType Leaf) -or (Get-FileHash -LiteralPath $copy.Target -Algorithm SHA256).Hash.ToLowerInvariant() -cne $copy.Sha256) { throw } }
+            } finally { if (Test-Path -LiteralPath $temporary) { $null=Assert-LocalArtifactPath $temporary; Remove-Item -LiteralPath $temporary -Force } }
+        }
+        $null=Assert-LocalArtifactPath $copy.Target
+        if ((Get-FileHash -LiteralPath $copy.Target -Algorithm SHA256).Hash.ToLowerInvariant() -cne $copy.Sha256) { throw 'Private tool changed after hydration; no tool was executed.' }
+    }
+    [pscustomobject]@{PublisherPath=(Join-Path $targetRoot 'Publish-LocalDatabaseSnapshot.ps1');ExporterPath=(Join-Path $targetRoot 'Export-PrivateDatabaseFixtures.ps1');ManifestSha256=$verified.ManifestSha256;Version=$verified.Manifest.packageVersion}
+}
+
+Export-ModuleMember -Function Assert-LocalArtifactVersion,Assert-LocalArtifactPath,Resolve-LocalArtifactFile,Test-LocalDatabaseArtifact,Import-LocalDatabaseAssets,Import-LocalDatabaseTools,Invoke-LocalArtifactTransfer,New-ArtifactToolTransferException,Invoke-ArtifactToolFallback

@@ -104,18 +104,23 @@ try {
     # These are deliberately non-restorable package-metadata fixtures; Docker producer tests cover real dumps.
     $assets=Join-Path $work 'database'
     $assetNames=@('schema/local-baseline.sql','schema/local-seed.sql','schema/event-feed-calendar-current.sql','schema/event-feed-tables-before.sql','schema/event-feed-functions-before.sql',
-        'migrations/001_bracket_processing.sql','migrations/002_bracket_matchup_keys.sql','migrations/003_bracket_runner_snapshots.sql','migrations/004_league_scoring.sql',
+        'migrations/001_bracket_processing.sql','migrations/002_bracket_matchup_keys.sql','migrations/003_bracket_runner_snapshots.sql','migrations/004_league_scoring.sql','migrations/005_CatalogIntegrity.sql',
         'migrations/20261006_user_startgg_profile.sql','migrations/20261009_user_authentication.sql','migrations/20261010_registration_bracket_e2e.sql','migrations/20261020_shared_event_feeds.sql','local/sanitize.sql','local/validate.sql')
     foreach ($name in $assetNames) { $path=Join-Path $assets $name; New-Item -ItemType Directory -Path (Split-Path $path) -Force | Out-Null; Set-Content $path '-- Synthetic release metadata test.' }
     Assert-SnapshotRequiredAssets $assets
     Remove-Item (Join-Path $assets 'migrations/004_league_scoring.sql')
     Rejected { Assert-SnapshotRequiredAssets $assets } '004_league_scoring.sql'
     Set-Content (Join-Path $assets 'migrations/004_league_scoring.sql') '-- Synthetic migration.'
+    Remove-Item (Join-Path $assets 'migrations/005_CatalogIntegrity.sql')
+    Rejected { Assert-SnapshotRequiredAssets $assets } '005_CatalogIntegrity.sql'
+    Set-Content (Join-Path $assets 'migrations/005_CatalogIntegrity.sql') '-- Synthetic catalog migration.'
     $dump=Join-Path $work 'source.dump'; [IO.File]::WriteAllText($dump,'PGDMPmetadata-test')
     $evidence=Join-Path $work 'evidence.json'
     @{formatVersion=1;datasetKind='sanitized-qa';policyVersion='qa-local-v1';sourceRevision=('a'*40);snapshotSha256=(Get-FileHash $dump).Hash.ToLowerInvariant();postgresMajor=18;validatedAt=[DateTimeOffset]::UtcNow.ToString('O');
         checks=@{restore='passed';credentials='passed';sessions='passed';destinations='passed';pendingWork='passed';syntheticAdmin='passed'}} | ConvertTo-Json | Set-Content $evidence
-    $package=& (Join-Path $repo 'scripts/Export-LocalDatabaseArtifact.ps1') -SnapshotPath $dump -DatabaseRoot $assets -SanitizationEvidencePath $evidence -OutputDirectory (Join-Path $work 'source-package') -Version '1.2.3' -PolicyVersion 'qa-local-v1' -SourceRevision ('a'*40) -DatasetKind sanitized-qa
+    $syntheticTools=Join-Path $work 'tools'; New-Item -ItemType Directory -Path $syntheticTools | Out-Null
+    foreach ($name in @('Export-PrivateDatabaseFixtures.ps1','Publish-LocalDatabaseSnapshot.ps1')) { Set-Content -LiteralPath (Join-Path $syntheticTools $name) "throw 'Synthetic private tool must never be executed by release metadata tests.'" }
+    $package=& (Join-Path $repo 'scripts/Export-LocalDatabaseArtifact.ps1') -SnapshotPath $dump -DatabaseRoot $assets -SanitizationEvidencePath $evidence -OutputDirectory (Join-Path $work 'source-package') -Version '1.2.3' -PolicyVersion 'qa-local-v1' -SourceRevision ('a'*40) -DatasetKind sanitized-qa -PrivateToolRoot $syntheticTools
     $script:packageSource=$package.PackagePath; $script:gateCalls=0; $script:publishCalls=0; $script:downloadCalls=0; $script:forceGateFailure=$false
     function Assert-SnapshotRelease { param($ReleaseVersion,$Revision) $script:gateCalls++; if ($script:forceGateFailure) { throw 'gate denied' }; return $script:release }
     function Get-SnapshotPublisherToken { return 'short-lived-test-token' }

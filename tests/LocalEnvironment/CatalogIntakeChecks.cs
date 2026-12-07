@@ -1,0 +1,406 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using Dapper;
+using GraphQL.Client.Http;
+using GraphQL.Client.Serializer.Newtonsoft;
+using Microsoft.Extensions.Configuration;
+using Npgsql;
+using SengokuDispatcher.Library.Services.Common.Interfaces;
+using SengokuDispatcher.Library.Workflows.Events;
+using SengokuProvider.Library.Models.Common;
+using SengokuProvider.Library.Models.Events;
+using SengokuProvider.Library.Services.Common;
+using SengokuProvider.Library.Services.Events;
+
+namespace LocalEnvironment;
+
+// Uses the real private SQL in the disposable local database; upstream and queue I/O are synthetic.
+static class CatalogIntakeChecks
+{
+    private const int FirstId = 1_950_000_000;
+    private static readonly DateTime Start = new(2020, 1, 2, 18, 0, 0, DateTimeKind.Utc);
+
+    public static async Task Run(string connection)
+    {
+        var settings = new NpgsqlConnectionStringBuilder(connection);
+        if (settings.Host is not ("localhost" or "127.0.0.1" or "::1") ||
+            settings.Database?.StartsWith("sengoku_local", StringComparison.Ordinal) != true)
+            throw new InvalidOperationException("Catalog checks require a disposable local database.");
+
+        await using var db = new NpgsqlConnection(connection);
+        await db.OpenAsync();
+        if (await db.ExecuteScalarAsync<bool>("SELECT to_regclass('sengoku_local_control.snapshot_metadata') IS NOT NULL"))
+            throw new InvalidOperationException("Catalog checks cannot modify a persistent snapshot.");
+        if (await db.ExecuteScalarAsync<bool>("SELECT EXISTS(SELECT FROM events WHERE link_id>=@first) OR EXISTS(SELECT FROM tournament_links WHERE id>=@first)", new { first = FirstId }))
+            throw new InvalidOperationException("Catalog synthetic identities are already occupied; use a fresh test database.");
+
+        var region = await db.QueryFirstAsync<Region>("SELECT id::text AS \"Id\", name AS \"Name\" FROM regions ORDER BY id LIMIT 1");
+        var assertions = 0;
+        void Check(bool valid, string message)
+        {
+            assertions++;
+            if (!valid) throw new Exception("Catalog intake: " + message);
+        }
+
+        var bus = new RecordingBus();
+        using var fixture = new WorkflowFixture(connection, bus);
+        var writer = new EventIntakeService(connection);
+        var venue = "123 Catalog Regression Avenue, Savannah, GA 31401";
+
+        // Parent IDs must never be used to reserve child rows.
+        fixture.Nodes = [Node(FirstId, FirstId + 1, venue, region.Name)];
+        Check(await fixture.ImportParent(FirstId) == 1, "parent import reports its real child");
+        Check(await db.ExecuteScalarAsync<bool>("SELECT EXISTS(SELECT FROM events WHERE link_id=@parent) AND EXISTS(SELECT FROM tournament_links WHERE id=@child AND event_link=@parent)",
+            new { parent = FirstId, child = FirstId + 1 }), "distinct parent and child identities persist");
+        Check(!await db.ExecuteScalarAsync<bool>("SELECT EXISTS(SELECT FROM tournament_links WHERE id=@parent)", new { parent = FirstId }),
+            "parent intake creates no ID-only child placeholder");
+        Check(bus.Children.SequenceEqual([FirstId + 1]), "only the actual child is enqueued");
+
+        // GraphQL can return data and errors together; a plausible partial node is not a capture.
+        {
+            var before = await Snapshot(db);
+            var sends = bus.Children.Count;
+            var requests = fixture.QueryCount;
+            fixture.Nodes = [Node(FirstId + 2, FirstId + 3, venue, region.Name)];
+            fixture.GraphQlErrors = true;
+            var rejected = false;
+            try { await fixture.ImportParent(FirstId + 2); }
+            catch (InvalidOperationException ex) when (ex.Message == "Start.gg returned an incomplete tournament response.") { rejected = true; }
+            finally { fixture.GraphQlErrors = false; }
+            Check(rejected && fixture.QueryCount == requests + 1, "partial GraphQL data is rejected without a hidden retry");
+            Check(await Snapshot(db) == before && bus.Children.Count == sends, "partial GraphQL data causes no catalog or queue effects");
+        }
+
+        // A real child may legitimately share an integer with an unrelated parent.
+        fixture.Nodes = [Node(FirstId + 10, FirstId + 20, venue, region.Name)];
+        await fixture.ImportParent(FirstId + 10);
+        var existingChild = await db.ExecuteScalarAsync<string>("SELECT to_jsonb(t)::text FROM tournament_links t WHERE id=@id", new { id = FirstId + 20 });
+        fixture.Nodes = [Node(FirstId + 20, FirstId + 21, venue, region.Name)];
+        await fixture.ImportParent(FirstId + 20);
+        Check(existingChild == await db.ExecuteScalarAsync<string>("SELECT to_jsonb(t)::text FROM tournament_links t WHERE id=@id", new { id = FirstId + 20 }),
+            "overlapping parent identity preserves the unrelated genuine child row");
+        Check(await db.ExecuteScalarAsync<int>("SELECT event_link FROM tournament_links WHERE id=@id", new { id = FirstId + 21 }) == FirstId + 20,
+            "overlapping identity still imports the new parent's own child");
+
+        // Reuse within one response, in the same workflow, and in a fresh workflow instance.
+        var shared = "456 Catalog Regression Street, Savannah, GA 31401";
+        fixture.Nodes = [Node(FirstId + 30, FirstId + 31, shared, region.Name), Node(FirstId + 32, FirstId + 33, shared, region.Name)];
+        await fixture.ImportLocation();
+        var sharedId = await db.ExecuteScalarAsync<int>("SELECT id FROM addresses WHERE address=@shared", new { shared });
+        Check(sharedId > 0 && await db.ExecuteScalarAsync<int>("SELECT count(*) FROM addresses WHERE address=@shared", new { shared }) == 1,
+            "two parents in one response share one stored address");
+        Check(await db.ExecuteScalarAsync<int>("SELECT count(*) FROM events WHERE link_id=ANY(@ids) AND address_id=@sharedId",
+            new { ids = new[] { FirstId + 30, FirstId + 32 }, sharedId }) == 2, "both parents reference the resolved shared address");
+        await fixture.ImportLocation();
+        using (var fresh = new WorkflowFixture(connection, bus) { Nodes = fixture.Nodes })
+            await fresh.ImportLocation();
+        Check(await db.ExecuteScalarAsync<int>("SELECT count(*) FROM addresses WHERE address=@shared", new { shared }) == 1,
+            "repeated imports and fresh workflows do not duplicate the venue");
+        Check(await db.ExecuteScalarAsync<bool>("SELECT latitude IS NULL AND longitude IS NULL FROM addresses WHERE id=@sharedId", new { sharedId }),
+            "omitted coordinates stay null instead of becoming zero");
+        var sharedAddress = await fixture.ReadAddress(sharedId);
+        Check(sharedAddress.Id == sharedId && sharedAddress.Address == shared && sharedAddress.Latitude is null && sharedAddress.Longitude is null,
+            "legacy address reads preserve nullable coordinates and the resolved identity");
+        var knownRegion = await db.ExecuteScalarAsync<string?>("SELECT region FROM events WHERE link_id=@id", new { id = FirstId + 30 });
+        fixture.Nodes = [Node(FirstId + 30, FirstId + 31, shared, "")];
+        await fixture.ImportParent(FirstId + 30);
+        Check(await db.ExecuteScalarAsync<string?>("SELECT region FROM events WHERE link_id=@id", new { id = FirstId + 30 }) == knownRegion,
+            "unknown region on refresh preserves the previously resolved region");
+
+        // Only positive online-only evidence permits an absent physical venue.
+        var addressCount = await db.ExecuteScalarAsync<int>("SELECT count(*) FROM addresses");
+        fixture.Nodes = [Node(FirstId + 40, FirstId + 41, null, region.Name, online: true, offline: false)];
+        await fixture.ImportParent(FirstId + 40);
+        Check(await db.ExecuteScalarAsync<bool>("SELECT address_id IS NULL AND online_tournament FROM events WHERE link_id=@id", new { id = FirstId + 40 }),
+            "online-only intake persists a null address reference");
+        Check(await db.ExecuteScalarAsync<int>("SELECT count(*) FROM addresses") == addressCount,
+            "online-only intake creates no invented address or coordinates");
+        fixture.Nodes = [Node(FirstId + 42, FirstId + 43, "  ", region.Name, online: true, offline: false)];
+        await fixture.ImportParent(FirstId + 42);
+        Check(await db.ExecuteScalarAsync<bool>("SELECT address_id IS NULL FROM events WHERE link_id=@id", new { id = FirstId + 42 }),
+            "blank online-only venue is treated as unknown, not persisted");
+        fixture.Nodes = [Node(FirstId + 44, FirstId + 45, venue, region.Name, online: true, offline: true),
+            Node(FirstId + 46, FirstId + 47, venue, region.Name, online: null, offline: null)];
+        await fixture.ImportLocation();
+        Check(await db.ExecuteScalarAsync<int>("SELECT count(*) FROM events WHERE link_id=ANY(@ids) AND address_id IS NOT NULL",
+            new { ids = new[] { FirstId + 44, FirstId + 46 } }) == 2,
+            "hybrid and unknown attendance remain valid when a real venue is supplied");
+        foreach (var sentinel in new[] { "online", "default", "unknown", "n/a" })
+        {
+            var before = await Snapshot(db);
+            var sends = bus.Children.Count;
+            fixture.Nodes = [Node(FirstId + 48, FirstId + 49, sentinel, region.Name, online: true, offline: false)];
+            await Reject(() => fixture.ImportParent(FirstId + 48));
+            Check(await Snapshot(db) == before && bus.Children.Count == sends,
+                "online-only attendance does not turn an explicit sentinel into an address");
+        }
+
+        // Reject an invalid refresh before it overwrites any last-good metadata or publishes work.
+        foreach (var invalid in new string?[] { null, "", "  ", "online", "DEFAULT", "unknown", "n/a" })
+        {
+            var before = await Snapshot(db);
+            var sends = bus.Children.Count;
+            var refresh = Node(FirstId, FirstId + 1, invalid, region.Name);
+            refresh["name"] = "Rejected replacement";
+            refresh["slug"] = "tournament/rejected-replacement";
+            refresh["startAt"] = new DateTimeOffset(Start.AddDays(2)).ToUnixTimeSeconds();
+            fixture.Nodes = [refresh];
+            await Reject(() => fixture.ImportParent(FirstId));
+            Check(await Snapshot(db) == before, "invalid offline refresh preserves all stored parent/child/address data");
+            Check(bus.Children.Count == sends, "invalid offline refresh sends no player work");
+        }
+        foreach (var attendance in new[] { (Online: (bool?)true, Offline: (bool?)true), (Online: (bool?)null, Offline: (bool?)null), (Online: (bool?)true, Offline: (bool?)null) })
+        {
+            var before = await Snapshot(db);
+            var sends = bus.Children.Count;
+            fixture.Nodes = [Node(FirstId + 50, FirstId + 51, null, region.Name, attendance.Online, attendance.Offline)];
+            await Reject(() => fixture.ImportParent(FirstId + 50));
+            Check(await Snapshot(db) == before && bus.Children.Count == sends,
+                "hybrid or insufficient attendance evidence cannot bypass the street-address requirement");
+        }
+
+        // Validate every node before beginning address or parent persistence.
+        {
+            var before = await Snapshot(db);
+            var sends = bus.Children.Count;
+            fixture.Nodes = [Node(FirstId + 60, FirstId + 61, "789 Catalog Regression Lane, Savannah, GA 31401", region.Name),
+                Node(FirstId + 62, FirstId + 63, null, region.Name)];
+            await Reject(fixture.ImportLocation);
+            Check(await Snapshot(db) == before && bus.Children.Count == sends,
+                "invalid second node leaves the valid first node, its address and downstream work unapplied");
+        }
+
+        // Duplicate child identities are rejected before valid parents or venues can be written.
+        {
+            var before = await Snapshot(db);
+            var sends = bus.Children.Count;
+            fixture.Nodes = [Node(FirstId + 64, FirstId + 65, "812 Catalog Duplicate Lane, Savannah, GA 31401", region.Name),
+                Node(FirstId + 66, FirstId + 65, "814 Catalog Duplicate Lane, Savannah, GA 31401", region.Name)];
+            await Reject(fixture.ImportLocation);
+            Check(await Snapshot(db) == before && bus.Children.Count == sends,
+                "duplicate child identities across valid parents leave all parents, addresses and downstream work unapplied");
+
+            var child = new TournamentData
+            {
+                Id = FirstId + 67, EventId = FirstId, GameId = 33945,
+                UrlSlug = "tournament/synthetic-duplicate/event/duplicate", LastUpdated = DateTime.UtcNow
+            };
+            await Reject(() => writer.InsertNewTournamentData(0, [child, child]));
+            Check(await Snapshot(db) == before && bus.Children.Count == sends,
+                "direct child persistence rejects duplicate identities before database effects");
+        }
+
+        // Coordinates are optional, but supplied coordinates must be valid.
+        foreach (var coordinate in new[] { (91d, 0d), (-91d, 0d), (0d, 181d), (0d, -181d) })
+        {
+            var before = await Snapshot(db);
+            var sends = bus.Children.Count;
+            var invalid = Node(FirstId + 70, FirstId + 71, venue, region.Name);
+            invalid["lat"] = coordinate.Item1;
+            invalid["lng"] = coordinate.Item2;
+            fixture.Nodes = [invalid];
+            await Reject(() => fixture.ImportParent(FirstId + 70));
+            Check(await Snapshot(db) == before && bus.Children.Count == sends, "out-of-range coordinates fail without side effects");
+        }
+
+        // Legacy public writer entry points cannot recreate incomplete records.
+        var legacy = Parent(FirstId + 80, region.Id, online: false);
+        legacy.AddressID = sharedId;
+        await writer.InsertNewEventsData([legacy]);
+        Check(await db.ExecuteScalarAsync<bool>("SELECT EXISTS(SELECT FROM events WHERE link_id=@id) AND NOT EXISTS(SELECT FROM tournament_links WHERE id=@id)", new { id = legacy.LinkID }),
+            "legacy parent writer no longer creates child placeholders");
+        Check(await db.ExecuteScalarAsync<int>("SELECT address_id FROM events WHERE link_id=@id", new { id = legacy.LinkID }) == sharedId,
+            "legacy parent writer retains the supplied existing venue");
+        var beforeLegacyRejection = await Snapshot(db);
+        await Reject(() => writer.InsertNewEventsData([Parent(FirstId + 81, region.Id, online: true)]));
+        Check(await Snapshot(db) == beforeLegacyRejection,
+            "legacy parent writer rejects absent address and requires the explicit online catalog path");
+        foreach (var invalid in new[] { "", "  ", "online", "default", "unknown", "n/a" })
+        {
+            var before = await Snapshot(db);
+            await Reject(() => writer.InsertNewAddressData([
+                new AddressData { Address = "901 Catalog Regression Drive, Savannah, GA 31401" }, new AddressData { Address = invalid }]));
+            Check(await Snapshot(db) == before, "legacy address writer validates the entire batch before inserting");
+        }
+        foreach (var coordinate in new[] { double.NaN, double.PositiveInfinity, double.NegativeInfinity })
+        {
+            var before = await Snapshot(db);
+            await Reject(() => writer.InsertNewAddressData([new AddressData { Address = venue, Latitude = coordinate }]));
+            Check(await Snapshot(db) == before, "legacy address writer rejects non-finite coordinates");
+        }
+
+        // A database failure after the first valid row must roll back the address and parents together.
+        var beforeRollback = await Snapshot(db);
+        try
+        {
+            await db.ExecuteAsync("""
+                CREATE FUNCTION catalog_regression_reject_parent() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN
+                    IF NEW.link_id = 1950000091 THEN
+                        RAISE EXCEPTION 'Synthetic catalog persistence failure' USING ERRCODE='P0001';
+                    END IF;
+                    RETURN NEW;
+                END $$;
+                CREATE TRIGGER catalog_regression_reject_parent BEFORE INSERT OR UPDATE ON events
+                    FOR EACH ROW EXECUTE FUNCTION catalog_regression_reject_parent();
+                """);
+            var rollbackVenue = "950 Catalog Regression Court, Savannah, GA 31401";
+            await RejectDatabase(() => writer.InsertEventCatalogData([
+                new EventCatalogEntry(Parent(FirstId + 90, region.Id, online: false), new AddressData { Address = rollbackVenue }, true),
+                new EventCatalogEntry(Parent(FirstId + 91, region.Id, online: false), new AddressData { Address = rollbackVenue }, true)], CancellationToken.None));
+            Check(await Snapshot(db) == beforeRollback, "second parent database failure rolls back first parent and new shared address");
+        }
+        finally
+        {
+            await db.ExecuteAsync("DROP TRIGGER IF EXISTS catalog_regression_reject_parent ON events; DROP FUNCTION IF EXISTS catalog_regression_reject_parent();");
+        }
+
+        // Database coordination must hold across independent writer instances, not just a workflow cache.
+        const int writers = 8;
+        var concurrentVenue = "1000 Catalog Regression Boulevard, Savannah, GA 31401";
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tasks = Enumerable.Range(0, writers).Select(async index =>
+        {
+            await gate.Task;
+            var isolatedWriter = new EventIntakeService(connection);
+            await isolatedWriter.InsertEventCatalogData([new EventCatalogEntry(
+                Parent(FirstId + 100 + index, region.Id, online: false),
+                new AddressData { Address = concurrentVenue, Latitude = 0, Longitude = 0 }, true)], CancellationToken.None);
+        }).ToArray();
+        gate.SetResult();
+        await Task.WhenAll(tasks);
+        Check(await db.ExecuteScalarAsync<int>("SELECT count(*) FROM addresses WHERE address=@address", new { address = concurrentVenue }) == 1,
+            "concurrent independent writers resolve exactly one shared address");
+        Check(await db.ExecuteScalarAsync<bool>("SELECT count(*)=@writers AND count(DISTINCT address_id)=1 AND count(address_id)=@writers FROM events WHERE link_id>=@first AND link_id<@last",
+            new { writers, first = FirstId + 100, last = FirstId + 100 + writers }), "all concurrent parents reference that same address");
+        Check(await db.ExecuteScalarAsync<bool>("SELECT latitude=0 AND longitude=0 FROM addresses WHERE address=@address", new { address = concurrentVenue }),
+            "explicit valid zero coordinates are preserved");
+        Check(!await db.ExecuteScalarAsync<bool>("SELECT EXISTS(SELECT FROM tournament_links WHERE id>=@first AND id<@last)",
+            new { first = FirstId + 100, last = FirstId + 100 + writers }), "concurrent parent writes create no child placeholders");
+        Check(fixture.QueryCount > 0, "workflow assertions traversed the GraphQL transport");
+        Console.WriteLine($"PASS catalog identity, venue validation, last-good preservation and concurrent address reuse ({assertions} assertions)");
+    }
+
+    private static EventData Parent(int id, string region, bool online) => new()
+    {
+        LinkID = id, EventName = "Synthetic catalog " + id, EventDescription = "Catalog regression",
+        Region = region, City = "Savannah", AddrState = "GA", CountryCode = "US", AddressID = null,
+        StartTime = Start, EndTime = Start.AddHours(4), ClosingRegistration = Start.AddHours(-1),
+        IsRegistrationOpen = false, IsOnline = online, HasOfflineEvents = !online,
+        UrlSlug = "tournament/catalog-regression-" + id, LastUpdate = Start
+    };
+
+    private static Dictionary<string, object?> Node(int parent, int child, string? venue, string city, bool? online = false, bool? offline = true) => new()
+    {
+        ["id"] = parent, ["name"] = "Synthetic catalog " + parent, ["countryCode"] = "US", ["addrState"] = "GA",
+        ["city"] = city, ["lat"] = null, ["lng"] = null, ["venueAddress"] = venue,
+        ["startAt"] = new DateTimeOffset(Start).ToUnixTimeSeconds(), ["endAt"] = new DateTimeOffset(Start.AddHours(4)).ToUnixTimeSeconds(),
+        ["registrationClosesAt"] = new DateTimeOffset(Start.AddHours(-1)).ToUnixTimeSeconds(), ["isRegistrationOpen"] = false,
+        ["isOnline"] = online, ["hasOfflineEvents"] = offline, ["slug"] = "tournament/catalog-regression-" + parent,
+        ["events"] = new[] { new { id = child, slug = "tournament/catalog-regression-" + parent + "/event/strive",
+            startAt = new DateTimeOffset(Start.AddHours(1)).ToUnixTimeSeconds(), numEntrants = 16, videogame = new { id = 33945 } } }
+    };
+
+    private static Task<string> Snapshot(NpgsqlConnection db) => db.ExecuteScalarAsync<string>("""
+        SELECT jsonb_build_object(
+            'events', (SELECT jsonb_agg(to_jsonb(e) ORDER BY id) FROM events e),
+            'children', (SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM tournament_links t),
+            'addresses', (SELECT jsonb_agg(to_jsonb(a) ORDER BY id) FROM addresses a))::text
+        """)!;
+
+    private static async Task Reject(Func<Task> action)
+    {
+        try { await action(); }
+        catch (ArgumentException) { return; }
+        throw new Exception("Catalog intake accepted invalid address metadata.");
+    }
+
+    private static async Task RejectDatabase(Func<Task> action)
+    {
+        try { await action(); }
+        catch (PostgresException ex) when (ex.SqlState == "P0001") { return; }
+        catch (ApplicationException ex) when (ex.InnerException is PostgresException { SqlState: "P0001" }) { return; }
+        throw new Exception("Catalog intake did not report the injected database failure.");
+    }
+
+    private sealed class Region
+    {
+        public string Id { get; set; } = "";
+        public string Name { get; set; } = "";
+    }
+
+    private sealed class RecordingBus : IAzureBusApiService
+    {
+        public List<int> Children { get; } = [];
+        public Task<bool> SendBatchAsync(string? queueName, string messages)
+        {
+            if (queueName != "catalog-regression-player") throw new Exception("Unexpected catalog queue.");
+            using var message = JsonDocument.Parse(messages);
+            Children.Add(message.RootElement.GetProperty("Command").GetProperty("TournamentLink").GetInt32());
+            return Task.FromResult(true);
+        }
+    }
+
+    private sealed class WorkflowFixture : IDisposable
+    {
+        private readonly HttpClient _http;
+        private readonly GraphQLHttpClient _graphql;
+        private readonly EventOperations _operations;
+        private readonly EventQueryService _query;
+        public Dictionary<string, object?>[] Nodes { get; set; } = [];
+        public bool GraphQlErrors { get; set; }
+        public int QueryCount { get; private set; }
+
+        public WorkflowFixture(string connection, RecordingBus bus)
+        {
+            var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["GraphQLSettings:EventBearer"] = "synthetic-catalog-token",
+                ["ServiceBusSettings:PlayerReceivedQueue"] = "catalog-regression-player"
+            }).Build();
+            _http = new HttpClient(new Transport(this));
+            _graphql = new GraphQLHttpClient(new GraphQLHttpClientOptions
+            {
+                EndPoint = new Uri("https://catalog-intake.local.test/graphql"), EnableAutomaticPersistedQueries = _ => false
+            }, new NewtonsoftJsonSerializer(), _http);
+            var validator = new IntakeValidator();
+            var throttler = new RequestThrottler(configuration);
+            _query = new EventQueryService(connection, _graphql, validator, throttler, new CommonDatabaseService(connection));
+            _operations = new EventOperations(connection, configuration, _graphql, _query, bus, validator, throttler, new EventIntakeService(connection));
+        }
+
+        public Task<int> ImportParent(int id) => _operations.IntakeTournamentIdData(new LinkTournamentByEventIdCommand { EventLinkId = id, Topic = default });
+        public Task<AddressData> ReadAddress(int id) => _query.GetAddressById(id);
+        public async Task ImportLocation()
+        {
+            await _operations.IntakeTournamentData(new IntakeEventsByLocationCommand
+            {
+                PerPage = 10, StateCode = "GA", StartDate = (int)new DateTimeOffset(Start.AddDays(-1)).ToUnixTimeSeconds(),
+                EndDate = (int)new DateTimeOffset(Start.AddDays(1)).ToUnixTimeSeconds(), Topic = default
+            });
+        }
+        public void Dispose() { _graphql.Dispose(); _http.Dispose(); }
+
+        private sealed class Transport(WorkflowFixture fixture) : HttpMessageHandler
+        {
+            protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            {
+                if (request.Method != HttpMethod.Post || request.RequestUri?.AbsoluteUri != "https://catalog-intake.local.test/graphql")
+                    throw new Exception("Unexpected catalog dependency request.");
+                using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken));
+                var query = body.RootElement.GetProperty("query").GetString()!;
+                if (!query.Contains("tournaments(", StringComparison.Ordinal) || !query.Contains("hasOfflineEvents", StringComparison.Ordinal))
+                    throw new Exception("Catalog query must request the attendance evidence used for venue validation.");
+                fixture.QueryCount++;
+                var response = new { data = new { tournaments = new { nodes = fixture.Nodes,
+                    pageInfo = new { total = fixture.Nodes.Length, totalPages = 1, page = 1, perPage = 10 } } },
+                    errors = fixture.GraphQlErrors ? new[] { new { message = "Synthetic partial catalog response" } } : null };
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(JsonSerializer.Serialize(response), Encoding.UTF8, "application/json")
+                };
+            }
+        }
+    }
+}

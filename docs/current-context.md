@@ -82,7 +82,7 @@ passed hosted regression, synthetic session-handoff and CodeQL checks. The priva
 database job was skipped for the PR; isolated Docker/PostgreSQL/HTTPS passed locally.
 
 Local database scaffolding uses a persistent PostgreSQL 18 Docker volume backed by the
-pinned private Azure artifact `1.0.0-qa.20261206.1`. Tests use fresh databases and the same
+pinned private Azure artifact `1.0.0-qa.20261207.2`. Tests use fresh databases and the same
 artifact's SQL assets. Scaffold commit `69323d4` and scoring commit `99e7e06` are on
 master; both revisions passed hosted checks and matching QA deployments. The
 [one-time bootstrap](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47724015248)
@@ -96,6 +96,24 @@ recurring snapshot release acceptance are tracked separately in
 [database artifacts](local-database-artifacts.md). Publication extends the existing
 post-deployment library workflow; no separate private repository or pipeline is required.
 Local consumers never connect to QA.
+
+The first [catalog integrity repair](catalog-integrity-repair.md) is implemented on the
+existing PR branch: no parent-ID child reservations, validated child metadata, atomic
+parent/address batches, shared venue resolution and explicit online-only null addresses.
+Offline, hybrid and unknown attendance require a venue/street field. Private migration
+005 is required; it has passed local PostgreSQL 16/18 application and repeatability checks.
+The final full Docker regression/PostgreSQL/HTTPS run passed, including 64 catalog checks
+and 48 release automation checks. This is local evidence: the repair is not deployed and
+QA migration/cleanup have not run. Private artifact `1.0.0-qa.20261207.2` was published and
+verified by a fresh download: it adds 005 and reviewed policies over byte-identical prior
+sanitized data, with fresh restore/validation evidence and original provenance retained.
+It also distributes the fixture exporter/snapshot publisher privately, as requested;
+the public wrapper verifies their manifest before use, and trusted CI hydrates them before
+dependent checks. Both scripts remain Git-ignored and automatic snapshots remain enabled.
+Cleanup preparation is in progress. The owner approved removing invalid feed-candidate work only for otherwise
+unreferenced strict placeholders; referenced addresses/history remain protected for repair
+or review. Broader online discovery, child/outbox atomicity and queue reliability remain
+later priorities; intake concurrency and disabled Junes polling are unchanged.
 
 | Change / evidence | Current meaning |
 | --- | --- |

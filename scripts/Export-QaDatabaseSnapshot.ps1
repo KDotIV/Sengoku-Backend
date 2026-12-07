@@ -3,7 +3,8 @@
 param([Parameter(Mandatory)][string] $Version, [Parameter(Mandatory)][string] $SourceRevision,
     [string] $WorkDirectory = '.local-e2e/database-release')
 $ErrorActionPreference='Stop'
-. (Join-Path $PSScriptRoot 'Publish-LocalDatabaseSnapshot.ps1') -Version $Version -SourceRevision $SourceRevision -WorkDirectory $WorkDirectory
+$qaPrivateTools=& (Join-Path $PSScriptRoot 'Sync-PrivateDatabaseTools.ps1')
+. $qaPrivateTools.PublisherPath -Version $Version -SourceRevision $SourceRevision -WorkDirectory $WorkDirectory
 
 function Get-QaSnapshotConnection($Settings, $ConnectionStrings) {
     $candidates=@($Settings | Where-Object { $_.name.Replace('__',':') -ceq 'ConnectionStrings:AlexandriaConnectionString' } | ForEach-Object value)
@@ -105,7 +106,7 @@ function Invoke-QaSnapshotProducer([string] $RawDump, [string] $Assets, [string]
     $null=& (Join-Path $PSScriptRoot 'Build-LocalDatabaseArtifact.ps1') -QaDumpPath $RawDump `
         -SanitizationSqlPath (Join-Path $Assets 'local/sanitize.sql') -ValidationSqlPath (Join-Path $Assets 'local/validate.sql') `
         -DatabaseRoot $Assets -Version $ReleaseVersion -PolicyVersion $PolicyVersion -SourceRevision $Revision `
-        -DatasetKind sanitized-qa -OutputDirectory $Output -DiscardPrivateDiagnostics
+        -DatasetKind sanitized-qa -OutputDirectory $Output -PrivateToolRoot $PSScriptRoot -DiscardPrivateDiagnostics
 }
 
 function Invoke-QaSnapshotCapture([string] $ReleaseVersion, [string] $Revision, [string] $Directory) {

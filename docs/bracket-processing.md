@@ -4,7 +4,7 @@
 
 The new snapshot API and `BracketRunnerService` support authenticated player/analyst generation and public reads. The frontend contract is in [registration-bracket-runner-integration.md](registration-bracket-runner-integration.md). Legacy checkpoint/Legend imports remain compatible and use the same corrected path builder.
 
-Apply the private `database/migrations/003_bracket_runner_snapshots.sql` before deploying both hosts. SQL stays in the existing private fixture distribution. Run `scripts/Export-PrivateDatabaseFixtures.ps1` to regenerate the ZIP and CI secret value; update the trusted repository fixture secret before running deployment integration checks. These are deployment prerequisites, not automatic production migrations.
+Apply the private `database/migrations/003_bracket_runner_snapshots.sql` before deploying both hosts. SQL and reviewed producer tooling are distributed in the immutable private database artifact; use `scripts/Sync-LocalDatabaseArtifact.ps1` and `scripts/Sync-PrivateDatabaseTools.ps1` with the current reviewed pin. Trusted master CI downloads through its read-only package identity, while public PR checks receive no private assets. A legacy SQL-only ZIP does not supply the producer tools required by the trusted release/bootstrap safeguards. Follow [local-database-artifacts.md](local-database-artifacts.md) for artifact publication and pin updates. These are deployment prerequisites, not automatic QA/production migrations.
 
 | Configuration key | Default | Accepted range |
 | --- | --- | --- |

@@ -47,6 +47,7 @@ try {
             'database/schema/event-feed-tables-before.sql','database/schema/event-feed-functions-before.sql',
             'database/migrations/001_bracket_processing.sql','database/migrations/002_bracket_matchup_keys.sql',
             'database/migrations/003_bracket_runner_snapshots.sql','database/migrations/004_league_scoring.sql',
+            'database/migrations/005_CatalogIntegrity.sql',
             'database/migrations/20261006_user_startgg_profile.sql','database/migrations/20261009_user_authentication.sql',
             'database/migrations/20261010_registration_bracket_e2e.sql','database/migrations/20261020_shared_event_feeds.sql')
         if ($ArtifactPath -or $LockPath -or @($required | Where-Object { !(Test-Path -LiteralPath $_) }).Count) {

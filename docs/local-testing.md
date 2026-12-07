@@ -109,6 +109,15 @@ BracketRunner checks cover incomplete downloads, correct current paths after a l
 
 ## Private database fixtures
 
+Catalog integrity requires private `database/migrations/005_CatalogIntegrity.sql`.
+The full local workflow exercises actual parent/address transactions, child identity
+validation, online/hybrid attendance, malformed captures, rollback and concurrent venue
+reuse in a disposable database. Legacy nullable fixture rows are seeded before the
+migration's `NOT VALID` guards; new writes remain constrained. Snapshot serve mode applies
+005 without seeding over the restored dataset. See [the repair record](catalog-integrity-repair.md)
+for artifact availability and separate PostgreSQL 16/18 acceptance; local tests do not
+establish a QA rollout.
+
 Authoritative league scoring requires `database/migrations/004_league_scoring.sql` in the
 private bundle. The AccountAuthentication harness includes a dedicated minimal-schema
 PostgreSQL/HTTP scoring suite; LocalEnvironment loads the same migration after the baseline.
@@ -136,11 +145,22 @@ pwsh ./scripts/Import-PrivateDatabaseFixtures.ps1 -ZipPath 'C:/private/private-d
 The legacy exporter can regenerate a ZIP and compressed CI value from ignored `database/`:
 
 ```powershell
-pwsh ./scripts/Export-PrivateDatabaseFixtures.ps1
+pwsh ./scripts/Invoke-PrivateDatabaseTool.ps1 -Tool ExportFixtures
 # Outputs: .local-e2e/private-fixtures/ (ignored).
 ```
 
-Use `pwsh` (PowerShell 7.4+), including when launching from a Windows PowerShell 5.1 terminal. The exporter rejects older runtimes before opening output files. If an older copy failed with `Unable to find type [IO.Compression.ZipArchive]` followed by a locked ZIP, close the Windows PowerShell window that ran it to release the leaked handle, then rerun using `pwsh -NoProfile -File ./scripts/Export-PrivateDatabaseFixtures.ps1`.
+Use `pwsh` (PowerShell 7.4+), including when launching from a Windows PowerShell 5.1 terminal.
+The wrapper verifies and hydrates the private exporter from the pinned Azure artifact;
+the exporter and snapshot publisher are Git-ignored. A new checkout needs an authorized
+artifact Reader login for the first download. Cached pinned tools work offline and are
+rechecked before use. Local executable edits are rejected; they must be reviewed and
+packaged before updating the pin. The regular artifact workflow avoids regenerating ZIPs.
+
+`Test-LocalDatabaseArtifact.ps1` and producer/lifecycle checks remain public and synthetic.
+`Test-LocalDatabaseRelease.ps1` and `Test-PrivateDatabaseBootstrap.ps1` require the reviewed
+private tools; trusted master CI hydrates them after Reader sign-in, then runs both suites.
+They still use synthetic data and mocked cloud boundaries, not live QA. Neither suite is
+silently skipped or supplied private code in a PR/fork job.
 
 The export is a manifest of required fixtures, not a database data dump. `local-baseline.sql` is a schema-only QA snapshot; `local-seed.sql` contains synthetic data. `event-feed-calendar-current.sql` reconstructs the currently installed calendar contract for tests. It is **not** a production migration; do not apply it to QA as a recovery action.
 

@@ -88,8 +88,10 @@ namespace SengokuDispatcher.Library.Services.Events
                             {
                                 eventToUpdate.Id = reader.GetInt32(reader.GetOrdinal("id"));
                                 eventToUpdate.EventName = reader.GetString(reader.GetOrdinal("event_name"));
-                                eventToUpdate.Region = reader.GetString(reader.GetOrdinal("region"));
-                                eventToUpdate.AddressID = reader.GetInt32(reader.GetOrdinal("address_id"));
+                                eventToUpdate.Region = reader.IsDBNull(reader.GetOrdinal("region"))
+                                    ? null : reader.GetString(reader.GetOrdinal("region"));
+                                eventToUpdate.AddressID = reader.IsDBNull(reader.GetOrdinal("address_id"))
+                                    ? null : reader.GetInt32(reader.GetOrdinal("address_id"));
                                 eventToUpdate.ClosingRegistration = reader.IsDBNull(reader.GetOrdinal("closing_registration_date"))
                                                                     ? null
                                                                     : reader.GetDateTime(reader.GetOrdinal("closing_registration_date"));
@@ -139,18 +141,18 @@ namespace SengokuDispatcher.Library.Services.Events
             {
                 newCommand.UpdateParameters.Add(new Tuple<string, string>("registration_open", firstNode.IsRegistrationOpen.ToString()));
             }
-            if (!eventToUpdate.IsOnline.HasValue || eventToUpdate.IsOnline != firstNode.IsOnline)
+            if (firstNode.IsOnline.HasValue && (!eventToUpdate.IsOnline.HasValue || eventToUpdate.IsOnline != firstNode.IsOnline))
             {
-                newCommand.UpdateParameters.Add(new Tuple<string, string>("online_tournament", firstNode.IsOnline.ToString()));
+                newCommand.UpdateParameters.Add(new Tuple<string, string>("online_tournament", firstNode.IsOnline.Value.ToString()));
             }
             if (string.IsNullOrEmpty(eventToUpdate.UrlSlug) || eventToUpdate.UrlSlug != firstNode.Slug)
             {
                 newCommand.UpdateParameters.Add(new Tuple<string, string>("url_slug", firstNode.Slug));
             }
             //We use 1 as a flag to update zipcodes/addresses for Events table
-            if (eventToUpdate.Region == "1")
+            if (eventToUpdate.Region == "1" && eventToUpdate.AddressID is > 0)
             {
-                var addressData = await _queryService.GetAddressById(eventToUpdate.AddressID);
+                var addressData = await _queryService.GetAddressById(eventToUpdate.AddressID.Value);
                 if (addressData == null)
                 {
                     throw new ApplicationException($"Unable to find Address by given ID: {eventToUpdate.AddressID}");

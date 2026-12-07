@@ -11,6 +11,11 @@ message settlement establishes complete parent/game associations. This audit cha
 runtime code, concurrency, QA data, queue configuration, source activation or polling.
 The related [Service Bus audit](service-bus-ingestion-audit.md) covers delivery and retries.
 
+The first repair is now implemented locally; see [catalog integrity repair](catalog-integrity-repair.md)
+for the changed writer, private migration 005, verification and cleanup gates. The findings
+below describe the original audited revision, not a claim that every listed defect remains
+in the current writer. Broader discovery and end-to-end publication reliability remain open.
+
 ## Read-only QA observations
 
 These are measured populations from read-only, repeatable-read QA queries on PostgreSQL

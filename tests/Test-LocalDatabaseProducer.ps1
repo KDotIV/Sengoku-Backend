@@ -51,7 +51,7 @@ function Build([string] $Case, [string] $Sanitizer, [string] $Validator, [string
         & (Join-Path $repo 'scripts/Build-LocalDatabaseArtifact.ps1') -QaDumpPath (Join-Path $work 'source.dump') `
             -SanitizationSqlPath $Sanitizer -ValidationSqlPath $Validator -DatabaseRoot (Join-Path $work 'database') `
             -Version '0.0.1-synthetic' -PolicyVersion 'synthetic-test-v1' -SourceRevision ('1' * 40) `
-            -DatasetKind synthetic -OutputDirectory $output -DiscardPrivateDiagnostics 6>&1 | ForEach-Object { $lines.Add($_) }
+            -DatasetKind synthetic -OutputDirectory $output -PrivateToolRoot (Join-Path $work 'tools') -DiscardPrivateDiagnostics 6>&1 | ForEach-Object { $lines.Add($_) }
     } catch { $failure = $_.Exception.Message }
     $visible = ($lines | Out-String) + $failure
     Assert (!$visible.Contains($marker)) 'Producer leaked raw fixture values to its output.'
@@ -103,6 +103,10 @@ SELECT json_build_object(
     [IO.File]::WriteAllText((Join-Path $work 'duplicate-validation.sql'),"SELECT '{`"credentials`":false,`"credentials`":true,`"sessions`":true,`"destinations`":true,`"pendingWork`":true,`"syntheticAdmin`":true}';")
     New-Item -ItemType Directory -Path (Join-Path $work 'database/schema') -Force | Out-Null
     [IO.File]::WriteAllText((Join-Path $work 'database/schema/synthetic.sql'),'SELECT 1; -- synthetic asset, not the private application schema')
+    New-Item -ItemType Directory -Path (Join-Path $work 'tools') | Out-Null
+    foreach ($name in @('Export-PrivateDatabaseFixtures.ps1','Publish-LocalDatabaseSnapshot.ps1')) {
+        [IO.File]::WriteAllText((Join-Path $work "tools/$name"),"throw 'Synthetic packaged tools must not execute during production.'")
+    }
     $null = Docker @('create','--name',$container,'--network','none','--label',$label,
         '--env','POSTGRES_HOST_AUTH_METHOD=trust','--env','POSTGRES_USER=sengoku_local','--env','POSTGRES_DB=sengoku_local_source',$image)
     $null = Docker @('start',$container)
@@ -121,6 +125,7 @@ SELECT json_build_object(
     $artifact = Build 'passed' (Join-Path $work 'sanitize.sql') (Join-Path $work 'validate.sql')
     $verified = Test-LocalDatabaseArtifact $artifact.PackagePath -ExpectedVersion '0.0.1-synthetic'
     Assert ($verified.Manifest.datasetKind -ceq 'synthetic') 'Synthetic artifact was incorrectly labelled as QA-derived.'
+    Assert (@($verified.Manifest.files | Where-Object { $_.path.StartsWith('tooling/') }).Count -eq 2) 'Recurring snapshot production must retain both explicitly supplied private tools.'
     $null = Docker @('cp',$artifact.SnapshotPath,"${container}:/tmp/final.dump")
     $null = Docker @('exec',$container,'createdb','--username=sengoku_local','--template=template0','sengoku_local_final')
     $null = Docker @('exec',$container,'pg_restore','--exit-on-error','--no-owner','--no-acl','--username=sengoku_local','--dbname=sengoku_local_final','/tmp/final.dump')

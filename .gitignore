@@ -60,3 +60,5 @@ private-database-fixtures*
 # Private generated NuGet artifacts and verification evidence.
 /artifacts/
 /postman/Core.postman_collection.json
+/scripts/Export-PrivateDatabaseFixtures.ps1
+/scripts/Publish-LocalDatabaseSnapshot.ps1

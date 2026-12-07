@@ -13,5 +13,12 @@
         public int EntrantsNum { get; set; }
         public DateTime? StartTimeUtc { get; set; }
         public required DateTime LastUpdated { get; set; }
+
+        public void ValidateForIntake()
+        {
+            if (Id <= 0 || EventId <= 0 || GameId <= 0 || string.IsNullOrWhiteSpace(UrlSlug) ||
+                LastUpdated <= DateTime.UnixEpoch || EntrantsNum < 0)
+                throw new ArgumentException("Child tournament intake requires valid identity, parent, game, slug and update metadata.");
+        }
     }
 }

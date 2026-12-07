@@ -9,13 +9,14 @@ param(
     [string] $WorkDirectory = '.local-e2e/database-bootstrap'
 )
 $ErrorActionPreference='Stop'
-. (Join-Path $PSScriptRoot 'Publish-LocalDatabaseSnapshot.ps1') -Version $Version -WorkDirectory $WorkDirectory
+$bootstrapPrivateTools=& (Join-Path $PSScriptRoot 'Sync-PrivateDatabaseTools.ps1')
+. $bootstrapPrivateTools.PublisherPath -Version $Version -WorkDirectory $WorkDirectory
 $script:bootstrapRequired=@('database/schema/local-baseline.sql','database/schema/local-seed.sql','database/schema/event-feed-calendar-current.sql',
     'database/schema/event-feed-tables-before.sql','database/schema/event-feed-functions-before.sql','database/migrations/001_bracket_processing.sql',
     'database/migrations/002_bracket_matchup_keys.sql','database/migrations/003_bracket_runner_snapshots.sql',
     'database/migrations/20261006_user_startgg_profile.sql','database/migrations/20261009_user_authentication.sql',
     'database/migrations/20261010_registration_bracket_e2e.sql','database/migrations/20261020_shared_event_feeds.sql')
-$script:bootstrapAllowed=$script:bootstrapRequired+@('database/migrations/004_league_scoring.sql','database/local/sanitize.sql','database/local/validate.sql')
+$script:bootstrapAllowed=$script:bootstrapRequired+@('database/migrations/004_league_scoring.sql','database/migrations/005_CatalogIntegrity.sql','database/local/sanitize.sql','database/local/validate.sql')
 
 function Assert-PrivateBootstrapContext($Context,[string] $ReleaseVersion) {
     Assert-LocalArtifactVersion $ReleaseVersion

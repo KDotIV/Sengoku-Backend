@@ -2,7 +2,7 @@
 
 The local environment uses PostgreSQL 18 in Docker and a versioned private Azure Universal
 Package. The package contains a sanitized logical QA snapshot, the private SQL assets used
-by regression tests, and validation evidence. It contains no PostgreSQL data directory or
+by regression tests, private producer/export tooling, and validation evidence. It contains no PostgreSQL data directory or
 source database credentials. The public repository contains only tooling and a version/hash
 pin in `dev/local-database.lock.json`.
 
@@ -72,17 +72,17 @@ creates a fresh disposable database for deterministic regression and HTTP workfl
 does not run those workflows over the persistent QA-shaped snapshot. Snapshot serve mode
 checks its restore marker and settings, skips the fixed-ID fixture seed, and uses the
 synthetic account supplied by the private sanitization policy. Starting the current backend
-also applies its repeatable scoring migration 004 to this verified local copy; the
+also applies its repeatable scoring migration 004 and catalog migration 005 to this verified local copy; the
 read-only provenance preflight does not apply migrations.
 
 Hydration adds missing SQL files and preserves different existing local files, reporting
-them as overrides. This protects in-progress migrations, including migration 004. A newer
+them as overrides. This protects in-progress migrations, including migrations 004/005. A newer
 artifact does not overwrite those files: review the reported differences when upgrading.
 Database-only `LocalDatabase.ps1 -Action Up` restores the artifact schema. The backend
-launcher applies only the known scoring migration needed by its current code, including a
-preserved local override, and reports its hash. Other migrations require an explicit local
+launcher applies only the known scoring/catalog migrations needed by its current code, including
+preserved local overrides, and reports their hashes. Other migrations require an explicit local
 application and testing against fresh databases. Reset restores the artifact schema;
-the next backend start reapplies migration 004. Deployment migrations remain separate.
+the next backend start reapplies migrations 004/005. Deployment migrations remain separate.
 
 ## Producing a dataset
 
@@ -218,8 +218,32 @@ published/download-verified dataset
 `1.0.0-ci.1796608579.g99e7e064cfc6e0981689c5e324e324ea2e3a7b68`.
 Its manifest SHA-256 is
 `38ad10146ae760cd1ad9773d31f31871d68ac75445273989ff16849f99333fd6`.
-The repository's local dataset pin remains `1.0.0-qa.20261206.1`; publication does not
-silently replace developers' existing volumes or pins.
+That recurring publication did not replace the repository's then-current pin
+`1.0.0-qa.20261206.1` or developers' existing volumes.
+
+The catalog repair and private tooling update pins `1.0.0-qa.20261207.2`, manifest SHA-256
+`a503790e828b99b6714d491e1775e8ab001bc3f0f9946c7ca138525500eed367`.
+This is a private SQL/policy refresh over the identical sanitized snapshot from `4002d57`,
+not a fresh QA capture. It includes migration 005 and policy `qa-schema-20261207-catalog-v2`;
+an independent restore passed all privacy checks and retains the original attestation as
+provenance. Fresh hydration verified all 17 SQL assets, and publication was verified by a
+fresh private-feed download. The policy accepts only the reviewed existing and post-005
+schema fingerprints, including the PostgreSQL 16 dump-to-18 restore representation.
+Existing local volumes remain intact. See [catalog repair](catalog-integrity-repair.md)
+for runtime/cleanup acceptance, which is separate from package publication.
+
+The owner requested that the fixture exporter and snapshot publisher stop being tracked.
+They now ship as the two explicitly allowlisted `tooling/*.ps1` files in the checked private
+manifest. `Sync-PrivateDatabaseTools.ps1` verifies the pinned artifact and hydrates the
+Git-ignored scripts without executing them or overwriting divergent files. The public
+`Invoke-PrivateDatabaseTool.ps1` wrapper selects only `PublishSnapshot` or `ExportFixtures`.
+QA capture/bootstrap helpers verify the same pin before loading shared private functions.
+No arbitrary executable path or unpinned package is accepted by this loader. SQL overrides
+retain their existing behavior; executable overrides fail closed and require review.
+The recurring snapshot producer carries both verified tools into each new private package.
+Deployment gates and separate Reader/Publisher/QA identities remain unchanged. The release
+and bootstrap safeguard tests now run after private hydration in trusted CI; public PR
+checks exercise the loader and producer with synthetic tool files and no private access.
 
 References: [Azure Universal Packages](https://learn.microsoft.com/en-us/azure/devops/artifacts/quickstarts/universal-packages?view=azure-devops),
 [CLI download/publish](https://learn.microsoft.com/en-us/cli/azure/artifacts/universal?view=azure-cli-latest),

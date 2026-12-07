@@ -114,6 +114,8 @@ try {
     $contents['database/local/validate.sql']='-- Optional existing validator.'
     $decoded=Expand-PrivateBootstrapSecret (Compress-TestManifest $contents)
     Assert ($decoded.Count -eq 15) 'Only the reviewed optional migration and two policy files may extend the legacy inventory.'
+    $catalogBundle=$contents.Clone(); $catalogBundle['database/migrations/005_CatalogIntegrity.sql']='-- Optional catalog migration from the private exporter.'
+    Assert ((Expand-PrivateBootstrapSecret (Compress-TestManifest $catalogBundle)).Count -eq 16) 'Updated private exports must accept migration 005 while retaining historical bundle compatibility.'
     $first=New-PrivateBootstrapPackage $decoded (Join-Path $testRoot 'first') $version $revision
     $second=New-PrivateBootstrapPackage $decoded (Join-Path $testRoot 'second') $version $revision
     Assert ($first.ManifestSha256 -ceq $second.ManifestSha256) 'Repeated bootstrap generation must yield identical manifest bytes.'

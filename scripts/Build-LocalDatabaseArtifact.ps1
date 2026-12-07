@@ -17,6 +17,7 @@ param(
     [Parameter(Mandatory)][string] $SanitizationSqlPath,
     [Parameter(Mandatory)][string] $ValidationSqlPath,
     [Parameter(Mandatory)][string] $DatabaseRoot,
+    [string] $PrivateToolRoot,
     [Parameter(Mandatory)][string] $Version,
     [Parameter(Mandatory)][ValidatePattern('^[a-z0-9][a-z0-9._-]{0,99}$')][string] $PolicyVersion,
     [Parameter(Mandatory)][ValidatePattern('^[a-fA-F0-9]{40}$')][string] $SourceRevision,
@@ -216,7 +217,7 @@ try {
     }
     [IO.File]::WriteAllText($evidencePath, ($evidence | ConvertTo-Json -Depth 5))
     $result = & $exporter -SnapshotPath $snapshotPath -DatabaseRoot $assetRoot -SanitizationEvidencePath $evidencePath `
-        -OutputDirectory $output -Version $Version -PolicyVersion $PolicyVersion -SourceRevision $SourceRevision -DatasetKind $DatasetKind
+        -OutputDirectory $output -Version $Version -PolicyVersion $PolicyVersion -SourceRevision $SourceRevision -DatasetKind $DatasetKind -PrivateToolRoot $PrivateToolRoot
 } finally {
     try { if ($localEndpointVerified) { Remove-OwnedDockerResources } }
     finally {

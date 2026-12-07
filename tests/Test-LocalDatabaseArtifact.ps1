@@ -72,6 +72,45 @@ try {
     Assert-Rejected { Test-LocalDatabaseArtifact $validPackage.PackagePath -ExpectedManifestSha256 ('0' * 64) } 'manifest does not match'
     Assert-Rejected { & $exportScript @exportArgs } 'already exists'
 
+    # Executable tools are opt-in, named explicitly and byte-verified, never editable SQL overrides.
+    $toolSource=Join-Path $source 'tools'
+    New-Item -ItemType Directory -Path $toolSource | Out-Null
+    foreach ($name in @('Export-PrivateDatabaseFixtures.ps1','Publish-LocalDatabaseSnapshot.ps1')) {
+        Set-Content -LiteralPath (Join-Path $toolSource $name) "throw 'Tool hydration must not execute scripts.'"
+    }
+    $toolArgs=$exportArgs.Clone(); $toolArgs.OutputDirectory=Join-Path $testRoot 'with-tools'; $toolArgs.PrivateToolRoot=$toolSource
+    $withTools=& $exportScript @toolArgs
+    Assert-That ($withTools.Manifest.files.Count -eq 6) 'Explicit private tooling must be inventoried with exact hashes.'
+    $hydratedTools=Join-Path $testRoot 'hydrated-tools'
+    $toolResult=Import-LocalDatabaseTools $withTools $hydratedTools
+    Assert-That ((Get-FileHash $toolResult.PublisherPath).Hash -ceq (Get-FileHash (Join-Path $toolSource 'Publish-LocalDatabaseSnapshot.ps1')).Hash) 'Tool hydration must preserve reviewed bytes without execution.'
+    $null=Import-LocalDatabaseTools $withTools $hydratedTools
+    Assert-Rejected { Import-LocalDatabaseTools $validPackage (Join-Path $testRoot 'missing-tools') } 'lacks private tool'
+    Add-Content -LiteralPath $toolResult.PublisherPath 'local edit'
+    Remove-Item -LiteralPath $toolResult.ExporterPath
+    Assert-Rejected { Import-LocalDatabaseTools $withTools $hydratedTools } 'differs from the verified pin'
+    Assert-That (!(Test-Path -LiteralPath $toolResult.ExporterPath)) 'Conflicting executable overrides must reject the whole preflight before copying any tool.'
+    $badTools=Join-Path $testRoot 'tampered-tools'; Copy-Item -LiteralPath $withTools.PackagePath -Destination $badTools -Recurse
+    Add-Content -LiteralPath (Join-Path $badTools 'tooling/Publish-LocalDatabaseSnapshot.ps1') 'tamper'
+    Assert-Rejected { Test-LocalDatabaseArtifact $badTools } 'checksum or size'
+    $unknownTools=Join-Path $testRoot 'unknown-tools'; Copy-Item -LiteralPath $withTools.PackagePath -Destination $unknownTools -Recurse
+    Change-Manifest $unknownTools { param($m) ($m.files | Where-Object path -CEQ 'tooling/Publish-LocalDatabaseSnapshot.ps1').path='tooling/arbitrary.ps1' }
+    Assert-Rejected { Test-LocalDatabaseArtifact $unknownTools } 'unexpected or duplicate'
+    $cleanCheckout=Join-Path $testRoot 'clean-tool-checkout'
+    $cleanScripts=Join-Path $cleanCheckout 'scripts'
+    $cleanCache=Join-Path $cleanCheckout '.local-e2e/artifacts/sengoku-local-database'
+    New-Item -ItemType Directory -Path $cleanScripts,$cleanCache,(Join-Path $cleanCheckout 'dev') -Force | Out-Null
+    foreach ($name in @('LocalDatabaseArtifact.psm1','Sync-LocalDatabaseArtifact.ps1','Sync-PrivateDatabaseTools.ps1','Invoke-PrivateDatabaseTool.ps1')) {
+        Copy-Item -LiteralPath (Join-Path $repoRoot "scripts/$name") -Destination (Join-Path $cleanScripts $name)
+    }
+    Copy-Item -LiteralPath $withTools.PackagePath -Destination (Join-Path $cleanCache '1.2.3') -Recurse
+    Write-Json @{formatVersion=1;organization='https://dev.azure.com/BattleLedger';project='Sengoku';feed='sengoku-private';package='sengoku-local-database';version='1.2.3';manifestSha256=$withTools.ManifestSha256;postgresMajor=18} (Join-Path $cleanCheckout 'dev/local-database.lock.json')
+    # The synthetic tool throws only when explicitly invoked; resolving/hydrating it must not execute it.
+    Assert-Rejected { & (Join-Path $cleanScripts 'Invoke-PrivateDatabaseTool.ps1') -Tool ExportFixtures } 'Tool hydration must not execute scripts.'
+    Assert-That (Test-Path -LiteralPath (Join-Path $cleanScripts 'Publish-LocalDatabaseSnapshot.ps1')) 'A clean checkout must hydrate its private tools from the verified cache without cloud access.'
+    Add-Content -LiteralPath (Join-Path $cleanScripts 'Export-PrivateDatabaseFixtures.ps1') 'changed'
+    Assert-Rejected { & (Join-Path $cleanScripts 'Invoke-PrivateDatabaseTool.ps1') -Tool ExportFixtures } 'differs from the verified pin'
+
     $damaged = Copy-Package 'tampered'
     Add-Content -LiteralPath (Join-Path $damaged 'snapshot.dump') -Value 'tamper'
     Assert-Rejected { Test-LocalDatabaseArtifact $damaged } 'checksum or size'
