@@ -1,0 +1,48 @@
+services:
+  database:
+    image: postgres@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      POSTGRES_DB: sengoku_local
+      POSTGRES_USER: sengoku_local
+      POSTGRES_PASSWORD_FILE: /run/secrets/database_password
+      PGDATA: /var/lib/postgresql/18/docker
+    secrets:
+      - database_password
+    ports:
+      - target: 5432
+        published: "0"
+        host_ip: 127.0.0.1
+        protocol: tcp
+    volumes:
+      - database_data:/var/lib/postgresql
+      - type: bind
+        source: ${DB_SNAPSHOT_FILE:?}
+        target: /snapshot/snapshot.dump
+        read_only: true
+    networks:
+      - local
+    labels:
+      io.sengoku.local-db.owner: ${DB_OWNER_ID:?}
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "sengoku_local", "-d", "sengoku_local"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+secrets:
+  database_password:
+    file: ${DB_PASSWORD_FILE:?}
+
+volumes:
+  database_data:
+    name: ${DB_PROJECT:?}_data
+    labels:
+      io.sengoku.local-db.owner: ${DB_OWNER_ID:?}
+
+networks:
+  local:
+    name: ${DB_PROJECT:?}_local
+    labels:
+      io.sengoku.local-db.owner: ${DB_OWNER_ID:?}

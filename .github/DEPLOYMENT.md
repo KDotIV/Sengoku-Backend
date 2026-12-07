@@ -16,6 +16,20 @@ Checks do not send notifications, claim jobs or replay failures. Normal App Serv
 
 The two workflows may overlap. Provider waits for the matching Dispatcher revision. If Dispatcher takes longer than the deadline, rerun Provider verification when Dispatcher is healthy. Deploying just one app from a different revision intentionally leaves Provider readiness unready.
 
+## Local database snapshot publication
+
+The existing post-deployment library workflow also owns the private QA snapshot release.
+It must retain the same-commit Provider/Dispatcher deployment and readiness gates. A
+trusted capture step reads only the fixed QA source; a separate Docker scratch database
+runs the private sanitizer and validator before publishing to `sengoku-private`.
+Local startup downloads/caches the resulting artifact and never connects to QA.
+
+See [database artifacts](../docs/local-database-artifacts.md) for initial policy/identity
+setup, version/hash pins, persistent local volumes, deterministic tests and evidence limits.
+No raw QA dumps, private SQL or diagnostics belong in public Actions artifacts. Publication
+does not apply database migrations, update consumer pins or prove a deployment beyond the
+recorded readiness checks.
+
 ## .NET 10 rollout
 
 All workflows install the SDK from `global.json`; local builds use the same pin and may use a newer servicing patch within the 10.0.4xx band. Feature branches, including `cerebral/feature/**`, build and run the public regression harnesses without deploying. Private fixture integration remains restricted to trusted `master` code. Run `tests/Run-LocalTests.ps1 -Configuration Release` with the private fixtures before merging.
@@ -52,4 +66,4 @@ Provider authenticates/enforces CSRF and delegates Discord connections to Dispat
 - Register the Provider callback URI with Discord for OAuth. Keep bot credentials separate from the service authentication key.
 - No local Dispatcher may use `alexandia-qa.postgres.database.azure.com` database `qa`. The startup guard requires the QA App Service identity; it prevents configuration mistakes, not malicious credential use.
 
-The trusted integration job uses `PRIVATE_DATABASE_FIXTURES_B64` and temporary PostgreSQL. It does not run QA migrations. See [local testing](../docs/local-testing.md) for fixture maintenance and transport limits. Public clones deliberately exclude the database definitions.
+The trusted integration job downloads the pinned private database artifact using the package Reader identity and tests against temporary PostgreSQL. The legacy `PRIVATE_DATABASE_FIXTURES_B64` import is retained only for an unpinned bootstrap checkout. This job does not run QA migrations. See [local testing](../docs/local-testing.md) for fixture maintenance and transport limits. Public clones deliberately exclude the database definitions.

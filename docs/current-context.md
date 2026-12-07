@@ -29,6 +29,21 @@ Backend contract and the committed Frontend handoffs below instead.
 
 ## Recent changes now present
 
+Local database scaffolding uses a persistent PostgreSQL 18 Docker volume backed by the
+pinned private Azure artifact `1.0.0-qa.20261206.1`. Tests use fresh databases and the same
+artifact's SQL assets. Tooling commit `4002d57` is on master; both
+QA deployments passed. The [one-time bootstrap](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47724015248)
+published historical SQL privately at `0.0.0-bootstrap.20261206.1`. It is a SQL recovery
+package, not a QA data snapshot. The approved QA capture was sanitized, independently
+restored and published privately with all historical assets. Raw capture and temporary
+credentials were deleted. Schema-reviewed private sanitization policies passed on the
+observed QA schema and its local migration 004 variant; full local regression and
+PostgreSQL/HTTPS integration passed after SQL recovery. Hosted dataset consumption and
+recurring snapshot release acceptance are tracked separately in
+[database artifacts](local-database-artifacts.md). Publication extends the existing
+post-deployment library workflow; no separate private repository or pipeline is required.
+Local consumers never connect to QA.
+
 | Change / evidence | Current meaning |
 | --- | --- |
 | League integration, `250691a` | Session-derived `GET/POST /api/leagues/{leagueId}/registration`, legacy write authorization and corrected league-read DTO/query handling are present. The old account-creating registration route returns 410. These changes do not repair the legacy score publication workflow. |
@@ -167,7 +182,7 @@ For backend behavior changes, build and run the six console harnesses plus isola
 PostgreSQL/HTTPS integration with PowerShell 7.4+ and the pinned SDK:
 
 ```powershell
-./tests/Run-LocalTests.ps1 -DatabaseRuntime Native -PostgresBin 'C:/Program Files/PostgreSQL/18/bin' -Configuration Release
+./tests/Run-LocalTests.ps1 -DatabaseRuntime Docker -Configuration Release
 ```
 
 Without private fixtures, use the solution Release build followed by

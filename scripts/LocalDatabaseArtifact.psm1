@@ -8,6 +8,31 @@ function Assert-LocalArtifactVersion([string] $Version) {
     }
 }
 
+function New-ArtifactToolTransferException([string] $Operation,[string] $PrivateError) {
+    $exception=[InvalidOperationException]::new("Private database artifact $Operation failed; private command output suppressed.")
+    if ($PrivateError.Contains('Failed to update Universal Packages tooling.') -and $PrivateError.Contains('TF400813:')) {
+        $exception.Data['ArtifactToolDiscoveryDenied']=$true
+    }
+    return $exception
+}
+
+function Invoke-ArtifactToolFallback {
+    param([string[]] $Arguments,[string] $AccessToken,[scriptblock] $Execute,
+        [scriptblock] $ResolveTool = { param($Token) & (Join-Path $PSScriptRoot 'Install-LocalArtifactTool.ps1') -AccessToken $Token })
+    if ($Arguments.Count -lt 3 -or $Arguments[0] -cne 'artifacts' -or $Arguments[1] -cne 'universal' -or
+        $Arguments[2] -cnotin @('download','publish') -or !$AccessToken) { throw 'A scoped Universal Package transfer is required.' }
+    $environment=@{AZURE_DEVOPS_EXT_PAT=$AccessToken}
+    try { & $Execute $Arguments $environment }
+    catch {
+        if (!$IsWindows -or !$_.Exception.Data.Contains('ArtifactToolDiscoveryDenied') -or !$_.Exception.Data['ArtifactToolDiscoveryDenied']) { throw }
+        # The observed Windows SDK discovery denial is the only retryable error.
+        # Package authorization failures, collisions and other errors remain terminal.
+        $directory=& $ResolveTool $AccessToken
+        $environment.AZURE_DEVOPS_EXT_ARTIFACTTOOL_OVERRIDE_PATH=$directory
+        & $Execute $Arguments $environment
+    }
+}
+
 function Invoke-LocalArtifactTransfer {
     [CmdletBinding()]
     param(
@@ -35,8 +60,27 @@ function Invoke-LocalArtifactTransfer {
             '--project','Sengoku','--scope','project','--feed','sengoku-private','--name','sengoku-local-database',
             '--version',$Version,'--path',$checkedPath,'--only-show-errors','--output','none')
         if ($Operation -eq 'Publish') { $arguments+=@('--description','Validated local PostgreSQL 18 test database and private SQL assets') }
-        & az @arguments *> $null
-        if ($LASTEXITCODE -ne 0) { throw "Private database artifact $($Operation.ToLowerInvariant()) failed. Verify current Azure login, private feed access and immutable version availability; private command output suppressed." }
+        Invoke-ArtifactToolFallback $arguments $token {
+            param($TransferArguments,$TransferEnvironment)
+            $previous=@{}
+            foreach ($name in @('AZURE_DEVOPS_EXT_ARTIFACTTOOL_OVERRIDE_PATH','AZURE_DEVOPS_EXT_ARTIFACTTOOL_OVERRIDE_URL','AZURE_DEVOPS_EXT_ARTIFACTTOOL_OVERRIDE_VERSION')) {
+                $previous[$name]=[Environment]::GetEnvironmentVariable($name)
+                # .NET can preserve a null assignment as a present, empty variable.
+                # Azure CLI treats presence as an override, even when the value is empty.
+                Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
+            }
+            try {
+                if ($TransferEnvironment.ContainsKey('AZURE_DEVOPS_EXT_ARTIFACTTOOL_OVERRIDE_PATH')) { $env:AZURE_DEVOPS_EXT_ARTIFACTTOOL_OVERRIDE_PATH=$TransferEnvironment.AZURE_DEVOPS_EXT_ARTIFACTTOOL_OVERRIDE_PATH }
+                $PSNativeCommandUseErrorActionPreference=$false
+                $privateOutput=& az @TransferArguments 2>&1
+                if ($LASTEXITCODE -ne 0) { throw (New-ArtifactToolTransferException $TransferArguments[2] ($privateOutput -join "`n")) }
+            } finally {
+                foreach ($name in $previous.Keys) {
+                    if ($null -eq $previous[$name]) { Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue }
+                    else { Set-Item -LiteralPath "Env:$name" -Value $previous[$name] }
+                }
+            }
+        }
     } finally {
         $env:AZURE_DEVOPS_EXT_PAT=$oldToken
         $env:AZURE_DEVOPS_EXT_ARTIFACTTOOL_PATVAR=$oldPatVariable
@@ -236,4 +280,4 @@ function Import-LocalDatabaseAssets {
     return [pscustomobject]@{ ImportedAssets=$imported.ToArray(); LocalOverrides=$overrides.ToArray() }
 }
 
-Export-ModuleMember -Function Assert-LocalArtifactVersion,Assert-LocalArtifactPath,Resolve-LocalArtifactFile,Test-LocalDatabaseArtifact,Import-LocalDatabaseAssets,Invoke-LocalArtifactTransfer
+Export-ModuleMember -Function Assert-LocalArtifactVersion,Assert-LocalArtifactPath,Resolve-LocalArtifactFile,Test-LocalDatabaseArtifact,Import-LocalDatabaseAssets,Invoke-LocalArtifactTransfer,New-ArtifactToolTransferException,Invoke-ArtifactToolFallback

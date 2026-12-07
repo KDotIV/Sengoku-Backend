@@ -6,7 +6,7 @@ on:
   workflow_call:
     secrets:
       PRIVATE_DATABASE_FIXTURES_B64:
-        required: true
+        required: false
 permissions:
   contents: read
 jobs:
@@ -28,6 +28,24 @@ jobs:
         run: ./tests/Run-RegressionTests.ps1 -Configuration Release
       - name: Verify Postman request safeguards
         run: node tests/Test-PostmanCollection.cjs
+      - name: Verify local database artifact validation
+        shell: pwsh
+        run: ./tests/Test-LocalDatabaseArtifact.ps1
+      - name: Verify scoped ArtifactTool fallback
+        shell: pwsh
+        run: ./tests/Test-LocalArtifactTool.ps1
+      - name: Verify Docker snapshot lifecycle
+        shell: pwsh
+        run: ./tests/Test-LocalDatabaseDocker.ps1 -IncludeLauncherChecks -Configuration Release
+      - name: Verify snapshot sanitization pipeline
+        shell: pwsh
+        run: ./tests/Test-LocalDatabaseProducer.ps1
+      - name: Verify database release safeguards
+        shell: pwsh
+        run: ./tests/Test-LocalDatabaseRelease.ps1
+      - name: Verify one-time private SQL bootstrap safeguards
+        shell: pwsh
+        run: ./tests/Test-PrivateDatabaseBootstrap.ps1
       - name: Verify library package contents and clean consumers
         shell: pwsh
         run: ./scripts/Build-LibraryPackages.ps1 -Version 0.0.0-ci.${{ github.run_id }} -OutputDirectory artifacts/nuget-ci
@@ -35,9 +53,12 @@ jobs:
     # Private database definitions are never provided to pull-request/fork code.
     if: github.repository == 'KDotIV/Sengoku-Backend' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     services:
       postgres:
-        image: postgres:18
+        image: postgres@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
         env:
           POSTGRES_USER: sengoku_local
           POSTGRES_PASSWORD: local-ci-only
@@ -51,7 +72,30 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           global-json-file: global.json
-      - name: Import private fixtures
+      - name: Select private artifact source
+        id: dataset
+        shell: pwsh
+        run: |
+          $pin = Get-Content dev/local-database.lock.json -Raw | ConvertFrom-Json
+          if ([bool]$pin.version -ne [bool]$pin.manifestSha256) { throw 'Both database artifact version and SHA-256 must be pinned.' }
+          "pinned=$([bool]$pin.version)".ToLowerInvariant() >> $env:GITHUB_OUTPUT
+      - name: Sign in as the Backend database artifact reader
+        if: steps.dataset.outputs.pinned == 'true'
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.LOCAL_DATABASE_READER_CLIENT_ID }}
+          tenant-id: 22d4bb2e-1538-4fc1-a991-586254084c2e
+          allow-no-subscriptions: true
+      - name: Download pinned private database artifact
+        if: steps.dataset.outputs.pinned == 'true'
+        shell: pwsh
+        run: |
+          az extension add --name azure-devops --version 1.0.2 --only-show-errors
+          if ($LASTEXITCODE -ne 0) { throw 'Azure DevOps CLI installation failed.' }
+          # Sync acquires a fresh short-lived Entra token from the active reader login.
+          ./scripts/Sync-LocalDatabaseArtifact.ps1 | Out-Null
+      - name: Import legacy fixtures until the initial artifact is pinned
+        if: steps.dataset.outputs.pinned != 'true'
         shell: pwsh
         env:
           PRIVATE_DATABASE_FIXTURES_B64: ${{ secrets.PRIVATE_DATABASE_FIXTURES_B64 }}

@@ -28,6 +28,10 @@ Exact issuer `https://token.actions.githubusercontent.com`, audience
 
 - Publisher: `repo:KDotIV/Sengoku-Backend:ref:refs/heads/master`.
 - Reader: `repo:KDotIV@11451196/Sengoku-Junes@1485330822:ref:refs/heads/main`.
+- Reader additionally trusts `repo:KDotIV/Sengoku-Backend:ref:refs/heads/master` for
+  private database artifact integration checks, approved and read back December 6, 2026.
+  The Reader role and existing Junes binding are retained. Backend repository variable
+  `LOCAL_DATABASE_READER_CLIENT_ID` points to this Reader; uploads use the Publisher.
 
 Junes uses immutable repository/owner IDs; Backend currently uses its existing legacy
 subject. Do not add an environment to either job without deliberately updating trust:
@@ -139,7 +143,8 @@ All three packages are published at **`1.0.0-rc.1`** from Backend source
 `d15ea5995146e62b78d7934a23fb457f502a0c74` and promoted to the **private Prerelease view**.
 The publisher and reader downloaded identical package bytes; SHA-256 values below
 were compared across the two hosted runners. Local, Prerelease and Release views
-remain private. The real Reader and Publisher roles and federation bindings are unchanged.
+remain private. Those acceptance runs retained the Reader and Publisher roles/bindings.
+The later approved Backend Reader federation is recorded above.
 
 | Package | SHA-256 |
 | --- | --- |

@@ -12,13 +12,13 @@ Public IDs and concurrency versions are saved in the selected environment. Sessi
 
 ## Local workflow
 
-1. Start `pwsh ./scripts/Start-LocalEnvironment.ps1` from the repository root. See [local setup and private fixtures](../docs/local-testing.md).
+1. For the prefilled deterministic workflow, start `pwsh ./scripts/Start-LocalEnvironment.ps1 -Mode Fixtures` from the repository root. See [local setup](../docs/local-testing.md). The default snapshot mode preserves a QA-shaped dataset; use its synthetic account and local record IDs instead of assuming these fixtures exist.
 2. Select **Sengoku Local**. Synthetic credentials, current Strive/Granblue game IDs (`33945`, `48548`), tournament and captured webhook are prefilled.
 3. Disable SSL verification for local requests using the temporary self-signed certificate. Keep the cookie jar enabled.
 4. Select Authentication, Health, Feed workflow and optionally Feed inspection, in that order. Optional league/bracket examples need extra data; Cleanup logs out.
 5. Inspect Delivery history and `GET https://localhost:7028/_local/messages`. The wait request polls up to 75 seconds and asserts a new `Sent` delivery.
 
-Each launcher run has a fresh database. Repeated runs within one instance leave feeds available for inspection. To remove a test feed, set `allowDeletes=true` and run explicit cleanup for its saved IDs. Delivery polls approximately every 30 seconds; existing subscriptions use the feed's configurable `cooldownHours` (default five hours).
+Each fixture-mode launcher run has a fresh database; snapshot mode preserves its Docker volume across runs. Repeated runs within one instance leave feeds available for inspection. To remove a test feed, set `allowDeletes=true` and run explicit cleanup for its saved IDs. Delivery polls approximately every 30 seconds; existing subscriptions use the feed's configurable `cooldownHours` (default five hours).
 
 CLI alternative while the local server runs:
 

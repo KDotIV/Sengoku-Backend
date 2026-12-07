@@ -126,9 +126,10 @@ function Invoke-PrivateBootstrapTransfer([string] $Operation,[string] $ReleaseVe
     if ($Operation -cnotin @('download','publish')) { throw 'Unsupported bootstrap transfer.' }
     Assert-LocalArtifactVersion $ReleaseVersion
     $checked=Assert-LocalArtifactPath $Path
-    $null=Invoke-SnapshotProcess az @('artifacts','universal',$Operation,'--organization','https://dev.azure.com/BattleLedger',
+    $arguments=@('artifacts','universal',$Operation,'--organization','https://dev.azure.com/BattleLedger',
         '--project','Sengoku','--scope','project','--feed','sengoku-private','--name','sengoku-database-bootstrap','--version',$ReleaseVersion,
-        '--path',$checked,'--only-show-errors','--output','none') -Environment @{AZURE_DEVOPS_EXT_PAT=$Token}
+        '--path',$checked,'--only-show-errors','--output','none')
+    Invoke-ArtifactToolFallback $arguments $Token { param($TransferArguments,$TransferEnvironment) $null=Invoke-SnapshotProcess az $TransferArguments -Environment $TransferEnvironment }
 }
 
 function Write-PrivateBootstrapEvidence($Artifact,[bool] $Existing,[string] $Directory) {

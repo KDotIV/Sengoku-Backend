@@ -1,0 +1,211 @@
+# Local database artifacts
+
+The local environment uses PostgreSQL 18 in Docker and a versioned private Azure Universal
+Package. The package contains a sanitized logical QA snapshot, the private SQL assets used
+by regression tests, and validation evidence. It contains no PostgreSQL data directory or
+source database credentials. The public repository contains only tooling and a version/hash
+pin in `dev/local-database.lock.json`.
+
+## Everyday use
+
+Install Docker, PowerShell 7.4+ and the SDK in `global.json`. For the first download, install
+Azure CLI and its `azure-devops` extension, then sign in locally with a Reader identity for
+`BattleLedger / Sengoku / sengoku-private`. Do not send credentials through chat.
+
+```powershell
+az extension add --name azure-devops
+az login --tenant 22d4bb2e-1538-4fc1-a991-586254084c2e
+pwsh ./scripts/Start-LocalEnvironment.ps1
+```
+
+The launcher downloads the exact pinned `sengoku-local-database` version, validates its
+manifest and every file, restores it once, and starts the local API hosts. Subsequent starts
+reuse the volume and local changes. Once the package and PostgreSQL image are cached, no
+Azure, QA or production access is needed for database startup. NuGet restore may still need
+network access when dependencies are not cached. External application transports remain
+synthetic unless live Start.gg is explicitly selected.
+
+On Windows, the known Azure CLI ArtifactTool discovery denial triggers one retry with
+Microsoft ArtifactTool 0.2.582 in the ignored tools cache. Installation checks the official
+source, pinned archive hash, extracted files and Microsoft signature. Package permission
+errors still fail; saved CLI credentials and environment settings are preserved.
+
+```powershell
+# Database only; output contains the private settings file path, never its password.
+pwsh ./scripts/LocalDatabase.ps1 -Action Up
+pwsh ./scripts/LocalDatabase.ps1 -Action Status
+pwsh ./scripts/LocalDatabase.ps1 -Action Stop
+# Discards this scaffold's database changes and restores the selected artifact.
+pwsh ./scripts/LocalDatabase.ps1 -Action Reset
+```
+
+Ctrl+C stops the API hosts, leaving the database available for other local tools. Stop
+preserves its volume. Reset removes only resources with this workspace's ownership labels.
+Changing the package pin never silently replaces an existing database: explicitly reset
+when ready to discard local changes. The port binds only to `127.0.0.1`; the container uses
+a dedicated Docker bridge. That bridge allows outbound networking; the source credentials
+are absent and application delivery transports are captured locally. The producer's scratch
+database uses an internal-only network without published ports. Settings, random credentials, cached artifacts and logs stay
+under ignored `.local-e2e/`. Do not share that directory or commit imported `database/` SQL.
+
+The pinned snapshot supplies `admin@local.test` and `member@local.test`, both with password
+`LocalOnly-12345!`. These are synthetic local accounts. Source accounts are disabled and
+their original identities, permissions and password hashes are removed.
+
+An already validated package directory can be supplied with `-ArtifactPath` to either
+launcher. This explicit local override bypasses the repository version/hash pin, but still
+checks the complete manifest and evidence. Use it only for a trusted local package.
+
+## Tests and schema development
+
+```powershell
+pwsh ./tests/Run-LocalTests.ps1 -DatabaseRuntime Docker -Configuration Release
+```
+
+The test launcher automatically obtains missing private SQL assets from the artifact, then
+creates a fresh disposable database for deterministic regression and HTTP workflows. It
+does not run those workflows over the persistent QA-shaped snapshot. Snapshot serve mode
+checks its restore marker and settings, skips the fixed-ID fixture seed, and uses the
+synthetic account supplied by the private sanitization policy. Starting the current backend
+also applies its repeatable scoring migration 004 to this verified local copy; the
+read-only provenance preflight does not apply migrations.
+
+Hydration adds missing SQL files and preserves different existing local files, reporting
+them as overrides. This protects in-progress migrations, including migration 004. A newer
+artifact does not overwrite those files: review the reported differences when upgrading.
+Database-only `LocalDatabase.ps1 -Action Up` restores the artifact schema. The backend
+launcher applies only the known scoring migration needed by its current code, including a
+preserved local override, and reports its hash. Other migrations require an explicit local
+application and testing against fresh databases. Reset restores the artifact schema;
+the next backend start reapplies migration 004. Deployment migrations remain separate.
+
+## Producing a dataset
+
+Database publication belongs in the existing post-deployment library release workflow,
+after both QA deployments and readiness checks pass for the same source revision. The
+source connection is available only to the trusted publisher job. It takes a logical dump,
+restores it into a private Docker scratch database, executes the private sanitizer, dumps
+the sanitized result, restores that dump again, and runs the private validator. The local
+consumer never reads App Service settings or connects to the source database.
+
+The private policies must cover the complete current schema and reject unexpected schema
+drift. In particular, replace account identities/password hashes with synthetic test
+identities; remove sessions, OAuth states and provider tokens; clear or replace encrypted
+destinations, webhook URLs and external credentials; clear pending deliveries, outboxes,
+leases and jobs; and create documented synthetic accounts and useful scenarios. Consider
+private player/profile fields and free text, not just login tables. Do not preserve source
+Data Protection keys. The policy must state which useful tournament/league data is retained.
+
+The validator must return exactly one JSON object with boolean results calculated from
+actual database state:
+
+```json
+{"credentials":true,"sessions":true,"destinations":true,"pendingWork":true,"syntheticAdmin":true}
+```
+
+Constant `true` values are not a validation policy. The producer separately proves a clean
+restore, requires every category to pass, and binds the evidence to the exported dump's
+SHA-256, policy version and source revision. SQL output remains in the private ignored
+producer workspace because database errors may contain sensitive values. Never upload
+raw dumps, SQL, validation output or private logs as public GitHub Actions artifacts.
+
+For an existing dump, the same producer can run without any live source connection:
+
+```powershell
+pwsh ./scripts/Build-LocalDatabaseArtifact.ps1 `
+  -QaDumpPath '<private QA custom-format dump>' `
+  -SanitizationSqlPath '<private sanitizer.sql>' `
+  -ValidationSqlPath '<private validator.sql>' `
+  -DatabaseRoot './database' -Version '1.0.0' -PolicyVersion 'qa-v1' `
+  -SourceRevision '<full reviewed source commit>'
+```
+
+`Export-LocalDatabaseArtifact.ps1` packages an already validated dump and its evidence;
+it does not sanitize data. Its `-Publish` switch uploads only to the fixed private feed.
+Hashes establish integrity and provenance, not independent proof of sanitization. The
+reviewed policy and trusted publisher are essential.
+
+## Published dataset and release setup
+
+The initial sanitized QA dataset is published privately as `1.0.0-qa.20261206.1`, from QA
+source revision `4002d5725d4c4279e427ee01acc670b095c5fe1b`. The repository pins manifest
+SHA-256 `c4f64ce2f688f9b59a08a12b51972609bc9ee56737e9ce65cf837af712bdcfc5`.
+It includes the complete historical SQL assets and reviewed private policies
+(`qa-schema-20261206-v1`), so subsequent releases do not require replacement fixture ZIPs.
+The captured database precedes migration 004; that migration is included for local startup
+and fresh integration databases. Publishing this artifact did not migrate QA.
+
+The one-time recovery completed in [the existing release workflow](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47724015248)
+using its manual `bootstrap_database_assets=true` option. It copies the historical SQL secret into the
+private `sengoku-database-bootstrap` Universal Package and verifies the downloaded bytes.
+This manual mode skips library publication and QA capture; it makes no sanitization claim.
+Only trusted `master` workflow code can publish it. The already published historical bundle
+can be recovered when needed:
+
+```powershell
+pwsh ./scripts/Bootstrap-PrivateDatabaseAssets.ps1 -Action Download `
+  -Version '0.0.0-bootstrap.20261206.1' `
+  -ManifestSha256 'eda525363fd1e4f6b739c3a237cacfccf8f55952375a3bcd5cd78913190b78bd'
+```
+
+The download fills missing SQL files and preserves local differences, including migration
+004 and newly reviewed policy scripts. Those assets were combined with the validated sanitized
+dump to build the first complete database package. This bridge avoids another manually
+transferred ZIP; it is not the normal recurring dataset workflow. The workflow changes
+must be reviewed and available on `master` before dispatching it.
+
+The workflow is `.github/workflows/publish-libraries.yml`, job `database-snapshot`, after
+successful library publication. Set `LOCAL_DATABASE_SNAPSHOTS_ENABLED=true` only after
+the policies and initial assets are available. It reuses the existing deployment identity
+to read the fixed QA source and the existing package Publisher identity to publish. It
+rechecks deployment evidence before privileged stages. Repeated completion events verify
+and reuse the already published version instead of capturing a different database under
+the same immutable version. Published packages are downloaded again and hash-checked.
+
+Normal releases load `database/local/sanitize.sql` and `database/local/validate.sql` and
+their policy version from the pinned artifact. For first bootstrap only, the existing
+private fixture secret can include those two files; the legacy exporter includes them
+when both exist. A missing policy, required SQL asset, permission or source connection
+fails the release step. Do not enable a placeholder policy to get a green workflow.
+
+Record a selected package version and manifest SHA-256 in the lock.
+New snapshot versions are immutable; selecting a newer local dataset is an explicit pin
+update. Publication does not modify the repository or reset developer volumes.
+
+Trusted-master integration CI switches from the legacy fixture secret to the pinned
+artifact when both pin fields are populated. Backend-master federation was added to the
+existing Reader identity on December 6, 2026, with user approval; the existing Junes
+binding is retained. Repository variable `LOCAL_DATABASE_READER_CLIENT_ID` was set to
+`cbdf196b-c11c-4e0c-ab99-a1704a288e08` and read back. Hosted Reader acceptance remains a
+separate check after the pinned consumer workflow is published.
+Private assets never go to pull-request jobs. The existing legacy CI import remains
+available for unpinned bootstrap checkouts so deployment gates are not silently disabled.
+
+The smoke tests create only small synthetic datasets:
+
+```powershell
+pwsh ./tests/Test-LocalDatabaseArtifact.ps1
+pwsh ./tests/Test-LocalArtifactTool.ps1
+pwsh ./tests/Test-LocalDatabaseDocker.ps1 -IncludeLauncherChecks -Configuration Release
+pwsh ./tests/Test-LocalDatabaseProducer.ps1
+pwsh ./tests/Test-LocalDatabaseRelease.ps1
+pwsh ./tests/Test-PrivateDatabaseBootstrap.ps1
+```
+
+These smoke checks establish packaging, sanitization execution and Docker lifecycle
+behavior. Separately, the private policies passed tests on the captured QA schema and its
+local migration 004 variant. The approved QA capture from source `4002d57` was sanitized
+and independently restored: 241,407 players, 92,856 tournament links, 783,273 standings,
+14 leagues and 26 games remained, with zero source passwords, sessions, private profiles,
+feed destinations or queued deliveries/comms. The raw dump and temporary credentials were
+deleted. The complete package passed another restore/validation before private publication.
+The full six regression harnesses, library automation checks and historical-fixture
+PostgreSQL/HTTPS integration suite passed locally. The final QA snapshot also passed 26
+local checks covering startup/migration, readiness, Admin login/CSRF, preserved data and
+local edits across database and host restarts; its source archive stayed unchanged.
+Hosted Reader and recurring release
+acceptance are tracked separately from these local checks.
+
+References: [Azure Universal Packages](https://learn.microsoft.com/en-us/azure/devops/artifacts/quickstarts/universal-packages?view=azure-devops),
+[CLI download/publish](https://learn.microsoft.com/en-us/cli/azure/artifacts/universal?view=azure-cli-latest),
+[PostgreSQL logical restore](https://www.postgresql.org/docs/18/app-pgrestore.html).

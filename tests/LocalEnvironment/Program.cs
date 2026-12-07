@@ -26,6 +26,9 @@ while (root != null && !File.Exists(Path.Combine(root.FullName, "SengokuProvider
 if (root == null) throw new DirectoryNotFoundException("Run the local harness from a source checkout.");
 Directory.SetCurrentDirectory(root.FullName);
 var serve = args.Contains("--serve");
+var snapshot = args.Contains("--snapshot");
+var validateDatabase = args.Contains("--validate-database");
+if (snapshot && !serve) throw new ArgumentException("Snapshot mode is serve-only; regression checks require a fresh database.");
 var liveIndex = Array.IndexOf(args, "--live-startgg-settings");
 string? liveToken = null;
 if (liveIndex >= 0)
@@ -41,8 +44,23 @@ if (liveIndex >= 0)
             : bearers.ValueKind == JsonValueKind.String ? bearers.GetString() : null;
     if (string.IsNullOrWhiteSpace(liveToken)) throw new ArgumentException("A private Start.gg bearer is required for live mode.");
 }
-if (!serve) await ControllerBoundaryChecks.Run();
+if (!serve && !validateDatabase) await ControllerBoundaryChecks.Run();
 using var settings = JsonDocument.Parse(await File.ReadAllTextAsync(args[0]));
+if (settings.RootElement.TryGetProperty("LocalDatabaseSnapshot", out var provenance) != snapshot)
+    throw new InvalidOperationException("Snapshot settings require --serve --snapshot and provenance from LocalDatabase.ps1.");
+if (snapshot)
+{
+    if (provenance.ValueKind != JsonValueKind.Object
+        || !provenance.TryGetProperty("FormatVersion", out var formatVersion)
+        || formatVersion.ValueKind != JsonValueKind.Number
+        || !formatVersion.TryGetInt32(out var version) || version != 1)
+        throw new InvalidOperationException("Snapshot provenance is invalid. Use LocalDatabase.ps1.");
+    foreach (var key in new[] { "PackageVersion", "ManifestSha256", "DatasetKind", "SourceRevision", "RestoreToken" })
+        if (!provenance.TryGetProperty(key, out var value) || value.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(value.GetString()))
+            throw new InvalidOperationException("Snapshot provenance is invalid. Use LocalDatabase.ps1.");
+    if (!Guid.TryParse(provenance.GetProperty("RestoreToken").GetString(), out _))
+        throw new InvalidOperationException("Snapshot provenance is invalid. Use LocalDatabase.ps1.");
+}
 var connection = settings.RootElement.GetProperty("ConnectionStrings").GetProperty("AlexandriaConnectionString").GetString()!;
 var cs = new NpgsqlConnectionStringBuilder(connection);
 if (cs.Host is not ("127.0.0.1" or "localhost" or "::1") || cs.Database?.StartsWith("sengoku_local", StringComparison.Ordinal) != true)
@@ -50,26 +68,70 @@ if (cs.Host is not ("127.0.0.1" or "localhost" or "::1") || cs.Database?.StartsW
 var runtime = Path.GetDirectoryName(Path.GetFullPath(args[0]))!;
 await using var db = new NpgsqlConnection(connection);
 await db.OpenAsync();
-if (!serve) await ControllerBoundaryChecks.CheckCoOpPersistence(connection);
-if (!await db.ExecuteScalarAsync<bool>("SELECT to_regclass('public.user_sessions') IS NOT NULL"))
-    await db.ExecuteAsync(await File.ReadAllTextAsync("database/schema/local-baseline.sql"), commandTimeout: 60);
-await db.ExecuteAsync(await File.ReadAllTextAsync("database/schema/local-seed.sql"), new { password = AccountPassword.Hash("LocalOnly-12345!") });
-await db.ExecuteAsync(await File.ReadAllTextAsync("database/migrations/003_bracket_runner_snapshots.sql"));
-await db.ExecuteAsync("""
-    INSERT INTO games(id,game_name) VALUES(33945,'Guilty Gear Strive'),(48548,'Granblue Fantasy Versus Rising'),(43868,'Street Fighter 6')
-    ON CONFLICT DO NOTHING;
-    """);
+if (snapshot)
+{
+    if (!await db.ExecuteScalarAsync<bool>("SELECT to_regclass('sengoku_local_control.snapshot_metadata') IS NOT NULL"))
+        throw new InvalidOperationException("Snapshot provenance is invalid or restoration is incomplete. Use LocalDatabase.ps1.");
+    var matches = await db.ExecuteScalarAsync<bool>("""
+        SELECT EXISTS(SELECT FROM sengoku_local_control.snapshot_metadata
+            WHERE singleton = true AND package_version = @version AND manifest_sha256 = @sha
+              AND dataset_kind = @kind AND source_revision = @revision AND restore_token = @token)
+        """, new {
+            version = provenance.GetProperty("PackageVersion").GetString(),
+            sha = provenance.GetProperty("ManifestSha256").GetString(),
+            kind = provenance.GetProperty("DatasetKind").GetString(),
+            revision = provenance.GetProperty("SourceRevision").GetString(),
+            token = provenance.GetProperty("RestoreToken").GetString()
+        });
+    if (!matches) throw new InvalidOperationException("Snapshot settings do not match the restored database. Use LocalDatabase.ps1.");
+}
+else
+{
+    if (await db.ExecuteScalarAsync<bool>("SELECT to_regclass('sengoku_local_control.snapshot_metadata') IS NOT NULL"))
+        throw new InvalidOperationException("A persistent snapshot cannot be reseeded by the deterministic harness.");
+}
+if (validateDatabase)
+{
+    Console.WriteLine("Local database provenance validated; no setup or hosts were started.");
+    return;
+}
+if (snapshot)
+{
+    // The deployed QA snapshot may precede the current checkout's scoring contract.
+    // Apply only this repeatable migration to the verified local copy, never fixture seeds.
+    const string migrationPath = "database/migrations/004_league_scoring.sql";
+    if (!File.Exists(migrationPath))
+        throw new FileNotFoundException("The local scoring migration 004 is missing. Sync the private database artifact before starting the current backend.");
+    var migrationBytes = await File.ReadAllBytesAsync(migrationPath);
+    var migrationSql = System.Text.Encoding.UTF8.GetString(migrationBytes).TrimStart('\uFEFF');
+    await db.ExecuteAsync(migrationSql, commandTimeout: 60);
+    var migrationHash = Convert.ToHexString(SHA256.HashData(migrationBytes)).ToLowerInvariant();
+    Console.WriteLine($"Applied local migration 004_league_scoring.sql (SHA256 {migrationHash}); the source snapshot is unchanged.");
+}
+if (!snapshot)
+{
+    if (!serve) await ControllerBoundaryChecks.CheckCoOpPersistence(connection);
+    if (!await db.ExecuteScalarAsync<bool>("SELECT to_regclass('public.user_sessions') IS NOT NULL"))
+        await db.ExecuteAsync(await File.ReadAllTextAsync("database/schema/local-baseline.sql"), commandTimeout: 60);
+    await db.ExecuteAsync(await File.ReadAllTextAsync("database/schema/local-seed.sql"), new { password = AccountPassword.Hash("LocalOnly-12345!") });
+    await db.ExecuteAsync(await File.ReadAllTextAsync("database/migrations/003_bracket_runner_snapshots.sql"));
+    await db.ExecuteAsync(await File.ReadAllTextAsync("database/migrations/004_league_scoring.sql"));
+    await db.ExecuteAsync("""
+        INSERT INTO games(id,game_name) VALUES(33945,'Guilty Gear Strive'),(48548,'Granblue Fantasy Versus Rising'),(43868,'Street Fighter 6')
+        ON CONFLICT DO NOTHING;
+        """);
 
-// Synthetic leagues for browser membership checks. Only the local harness seeds these.
-await db.ExecuteAsync("""
-    INSERT INTO organizations(id,org_name) VALUES(900011,'Local League Organizer') ON CONFLICT DO NOTHING;
-    INSERT INTO leagues(id,name,org_id,start_date,end_date,game,active) VALUES
-    (900021,'Local Starter League',900011,CURRENT_DATE,CURRENT_DATE+30,33945,true),
-    (900022,'Local Closed League',900011,CURRENT_DATE,CURRENT_DATE+30,33945,false)
-    ON CONFLICT DO NOTHING;
-    """);
+    // Synthetic leagues for browser membership checks. Only the local harness seeds these.
+    await db.ExecuteAsync("""
+        INSERT INTO organizations(id,org_name) VALUES(900011,'Local League Organizer') ON CONFLICT DO NOTHING;
+        INSERT INTO leagues(id,name,org_id,start_date,end_date,game,active) VALUES
+        (900021,'Local Starter League',900011,CURRENT_DATE,CURRENT_DATE+30,33945,true),
+        (900022,'Local Closed League',900011,CURRENT_DATE,CURRENT_DATE+30,33945,false)
+        ON CONFLICT DO NOTHING;
+        """);
 
-await LeagueReadChecks.Seed(db);
+    await LeagueReadChecks.Seed(db);
+}
 
 using var rsa = RSA.Create(2048);
 var certificateRequest = new CertificateRequest("CN=localhost", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
@@ -101,6 +163,7 @@ WebApplicationBuilder Builder(bool dispatcher, int port)
         ["Junes:VipAdmin:BaseUrl"] = "https://junes.example.test",
         ["Junes:VipAdmin:GatewayKey"] = VipSessionChecks.GatewayKey,
         ["Dispatcher:ServiceBusEnabled"] = "true", ["Dispatcher:SchedulingEnabled"] = "false", ["Dispatcher:DiscordEnabled"] = "false",
+        ["LeagueScoring:RefreshEnabled"] = "false",
         ["EventFeeds:DeliveryEnabled"] = "true", ["EventFeeds:CommsDeliverablesEnabled"] = "true",
         ["EventFeeds:AssetsBaseUrl"] = artworkHost,
         ["Authentication:DataProtectionKeyPath"] = Path.Combine(runtime, "keys", dispatcher ? "dispatcher" : "provider"),
@@ -139,24 +202,32 @@ var providerBuilder = Builder(false, serve ? 7028 : 0);
 providerBuilder.Configuration["Dispatcher:BaseUrl"] = dispatcherUrl;
 await using var provider = ProviderApplication.Build(providerBuilder, ExternalOverrides);
 provider.MapGet("/_local/messages", () => Results.Ok(external.Digests.ToArray()));
-provider.MapGet("/_local/environment", () => Results.Ok(new { startgg = liveToken == null ? "synthetic" : "live", database = "isolated", deliveries = "captured" }));
+provider.MapGet("/_local/environment", () => Results.Ok(new {
+    startgg = liveToken == null ? "synthetic" : "live", database = "isolated", deliveries = "captured",
+    dataset = snapshot ? provenance.GetProperty("DatasetKind").GetString() : "synthetic-fixtures",
+    datasetVersion = snapshot ? provenance.GetProperty("PackageVersion").GetString() : null
+}));
 await provider.StartAsync();
 artworkHost = Address(provider);
 dispatcher.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<DiscordFeedPresentationOptions>>().Value.AssetsBaseUrl = artworkHost;
 // This route and all mock transports exist only in the test executable, never in either deployment.
 Console.WriteLine($"Local Provider: {Address(provider)}; Dispatcher: {dispatcherUrl}");
-Console.WriteLine("Synthetic login: admin@local.test / LocalOnly-12345!; Discord and Service Bus remain captured locally.");
+Console.WriteLine(snapshot ? "Use the synthetic account supplied by the snapshot policy; Discord and Service Bus remain captured locally."
+    : "Synthetic login: admin@local.test / LocalOnly-12345!; Discord and Service Bus remain captured locally.");
 Console.WriteLine(liveToken == null ? "Start.gg transport: synthetic." : "Start.gg transport: LIVE read-only GraphQL; OAuth remains synthetic.");
 
 try
 {
+    if (!snapshot)
     using (var leagueClient = new HttpClient(new HttpClientHandler {
         ServerCertificateCustomValidationCallback = (_, presented, _, _) => presented?.Thumbprint == certificate.Thumbprint
     }) { BaseAddress = new Uri(Address(provider)) })
         await LeagueReadChecks.Run(leagueClient);
     if (serve)
     {
-        Console.WriteLine("Use the Local Postman environment. Stop with Ctrl+C; the launcher shuts down its database.");
+        Console.WriteLine(snapshot
+            ? "Use the Local Postman environment. Ctrl+C stops the hosts; the snapshot database persists. Use LocalDatabase.ps1 -Action Stop to stop it."
+            : "Use the Local Postman environment. Stop with Ctrl+C; the launcher shuts down its database.");
         await Task.WhenAll(provider.WaitForShutdownAsync(), dispatcher.WaitForShutdownAsync());
         return;
     }

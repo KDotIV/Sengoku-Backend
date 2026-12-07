@@ -4,24 +4,24 @@ QA delivery belongs to the Azure `sengoku-dispatcher` App Service. A locally sta
 
 ## Start an isolated local environment
 
-Prerequisites: the .NET 10 SDK specified in `global.json` (10.0.404 or a newer 10.0.4xx servicing patch), PowerShell 7.4 or newer, and either PostgreSQL 18 server tools or Docker. Run `dotnet --version` from the repository root to verify SDK selection. Restore the private fixtures first for a new checkout (below).
+Prerequisites: the .NET 10 SDK specified in `global.json` (10.0.404 or a newer 10.0.4xx servicing patch), PowerShell 7.4 or newer, and Docker. Run `dotnet --version` from the repository root to verify SDK selection. The default launcher restores the pinned private database artifact; see [artifact access and first download](local-database-artifacts.md). Azure CLI with private feed Reader access is needed for the first download.
 
 From the repository root:
 
 ```powershell
 pwsh ./scripts/Start-LocalEnvironment.ps1
-# Explicit alternatives:
-pwsh ./scripts/Start-LocalEnvironment.ps1 -DatabaseRuntime Docker
-pwsh ./scripts/Start-LocalEnvironment.ps1 -DatabaseRuntime Native -PostgresBin 'C:/Program Files/PostgreSQL/18/bin'
+# Disposable deterministic fixture alternatives:
+pwsh ./scripts/Start-LocalEnvironment.ps1 -Mode Fixtures -DatabaseRuntime Docker
+pwsh ./scripts/Start-LocalEnvironment.ps1 -Mode Fixtures -DatabaseRuntime Native -PostgresBin 'C:/Program Files/PostgreSQL/18/bin'
 ```
 
-Auto prefers installed PostgreSQL server tools; otherwise it uses a temporary `postgres:18` container. Each launch creates a new database with a random password and loopback-only random port. It does not use your installed PostgreSQL service or QA. Ctrl+C stops both API hosts and the database/container started by the launcher. Ignored files under `.local-e2e/run-*` remain for diagnosis; Docker data disappears with the container.
+Snapshot mode preserves a Docker volume between launches, with a random password and loopback-only port. Ctrl+C stops the API hosts; use `scripts/LocalDatabase.ps1 -Action Stop` to stop the database or `-Action Reset` to discard local changes and restore the artifact. It never connects to QA. Fixture mode creates and removes a disposable database instead. Explicit `Auto` prefers installed native tools; Docker is the default. Both modes keep private settings/logs under ignored `.local-e2e/`.
 
 | Local service | Address / credentials |
 | --- | --- |
 | Provider | `https://localhost:7028` |
 | Dispatcher | `http://127.0.0.1:7081` (requires a test-only internal key) |
-| Synthetic administrator | `admin@local.test` / `LocalOnly-12345!` |
+| Synthetic administrator | `admin@local.test` / `LocalOnly-12345!` in fixture mode and the pinned snapshot |
 | Captured digest payloads | `GET https://localhost:7028/_local/messages` |
 
 The launcher generates a temporary self-signed HTTPS certificate without changing your trust store. In Postman, disable certificate verification **for local requests only**; keep it enabled for QA. Session and antiforgery cookies remain Secure and HttpOnly. See [the Postman guide](../postman/README.md).
@@ -104,15 +104,15 @@ BracketRunner checks cover incomplete downloads, correct current paths after a l
 
 ## Private database fixtures
 
-Definitions, SQL migrations and schema snapshots are excluded from public source. Public clones can build and run non-database tests; integration tests require the owner's private fixture bundle. Application code still contains data-access queries/models. Ignoring files does not conceal those contracts or remove historical commits.
+Definitions, SQL migrations and schema snapshots are excluded from public source. Public clones can build and run non-database tests. The normal private distribution is now a [versioned Azure database artifact](local-database-artifacts.md); `Run-LocalTests.ps1` downloads/hydrates missing assets automatically and preserves divergent local SQL. Application code still contains data-access queries/models. Ignoring files does not conceal those contracts or remove historical commits.
 
-An authorized developer imports the privately shared ZIP:
+Legacy bootstrap/recovery remains available when an authorized developer already has a ZIP:
 
 ```powershell
 pwsh ./scripts/Import-PrivateDatabaseFixtures.ps1 -ZipPath 'C:/private/private-database-fixtures.zip'
 ```
 
-The owner regenerates the ZIP and compressed CI value from the ignored `database/` directory:
+The legacy exporter can regenerate a ZIP and compressed CI value from ignored `database/`:
 
 ```powershell
 pwsh ./scripts/Export-PrivateDatabaseFixtures.ps1
@@ -123,7 +123,7 @@ Use `pwsh` (PowerShell 7.4+), including when launching from a Windows PowerShell
 
 The export is a manifest of required fixtures, not a database data dump. `local-baseline.sql` is a schema-only QA snapshot; `local-seed.sql` contains synthetic data. `event-feed-calendar-current.sql` reconstructs the currently installed calendar contract for tests. It is **not** a production migration; do not apply it to QA as a recovery action.
 
-The trusted `master` integration job imports repository Actions secret `PRIVATE_DATABASE_FIXTURES_B64`, then uses a temporary PostgreSQL service. This secret was configured November 11, 2026. Update it from `.local-e2e/private-fixtures/private-database-fixtures.base64.txt` when fixtures change. Do not publish bundles as Actions artifacts. There is no pull-request trigger; fork/branch test jobs receive no private definitions. Trusted `master` workflow/test code can access the secret and needs corresponding review.
+The trusted `master` integration job uses the pinned artifact and the package Reader identity, then tests against a fresh PostgreSQL service. An unpinned bootstrap checkout retains the legacy `PRIVATE_DATABASE_FIXTURES_B64` import configured November 11, 2026. Normal dataset updates use artifact versions, not repeated ZIP/secret replacement. Do not publish bundles as Actions artifacts. Pull-request jobs run only public regression/synthetic scaffold checks; they receive no private definitions. Trusted `master` workflow/test code can access private assets and needs corresponding review.
 
 Public/non-database verification:
 

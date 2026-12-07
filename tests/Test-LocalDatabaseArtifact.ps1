@@ -38,6 +38,9 @@ $previousAz = Get-Item Function:global:az -ErrorAction SilentlyContinue
 $previousToken=$env:AZURE_DEVOPS_EXT_PAT
 $previousPatVariable=$env:AZURE_DEVOPS_EXT_ARTIFACTTOOL_PATVAR
 $previousGitHubActions=$env:GITHUB_ACTIONS
+$overrideNames=@('AZURE_DEVOPS_EXT_ARTIFACTTOOL_OVERRIDE_PATH','AZURE_DEVOPS_EXT_ARTIFACTTOOL_OVERRIDE_URL','AZURE_DEVOPS_EXT_ARTIFACTTOOL_OVERRIDE_VERSION')
+$previousOverrides=@{}
+foreach ($name in $overrideNames) { $previousOverrides[$name]=[Environment]::GetEnvironmentVariable($name) }
 try {
     $source = Join-Path $testRoot 'source'
     $sql = Join-Path $source 'database'
@@ -143,7 +146,16 @@ try {
         $global:localArtifactMock.Calls++
         $global:localArtifactMock.SeenToken=$env:AZURE_DEVOPS_EXT_PAT
         if ($env:AZURE_DEVOPS_EXT_PAT -cne 'synthetic-fresh-entra-token' -or $env:AZURE_DEVOPS_EXT_ARTIFACTTOOL_PATVAR) { throw 'Transfer did not use its fresh scoped token.' }
+        foreach ($name in @('AZURE_DEVOPS_EXT_ARTIFACTTOOL_OVERRIDE_PATH','AZURE_DEVOPS_EXT_ARTIFACTTOOL_OVERRIDE_URL','AZURE_DEVOPS_EXT_ARTIFACTTOOL_OVERRIDE_VERSION')) {
+            if (Test-Path -LiteralPath "Env:$name") { throw 'Normal transfer inherited a tool override, including a present empty value.' }
+        }
         $global:localArtifactMock.Invocations += ,$arguments
+        if ($global:localArtifactMock.Mode -eq 'native-environment') {
+            # A real child process distinguishes an absent environment key from an empty one.
+            $childResult=& (Join-Path $PSHOME 'pwsh') -NoProfile -Command '$names=@("AZURE_DEVOPS_EXT_ARTIFACTTOOL_OVERRIDE_PATH","AZURE_DEVOPS_EXT_ARTIFACTTOOL_OVERRIDE_URL","AZURE_DEVOPS_EXT_ARTIFACTTOOL_OVERRIDE_VERSION"); foreach($name in $names) { if([Environment]::GetEnvironmentVariables().Contains($name)) { exit 19 } }; [Console]::Write("absent"); exit 0'
+            if ($LASTEXITCODE -ne 0 -or $childResult -cne 'absent') { throw 'Native CLI child inherited a tool override.' }
+            $global:localArtifactMock.NativeEnvironmentVerified=$true
+        }
         if ($global:localArtifactMock.Mode -eq 'fail') { $global:LASTEXITCODE=1; return }
         if ($arguments[2] -eq 'download') {
             $target = $arguments[[Array]::IndexOf($arguments,'--path') + 1]
@@ -199,6 +211,24 @@ try {
     $global:localArtifactMock.Mode='good'
     $null = & $syncScript -LockPath $lockPath -CacheRoot $failedCache -SkipHydration
     Assert-That (Test-Path (Join-Path $failedCache 'sengoku-local-database/1.2.3/manifest.json')) 'A subsequent valid download must recover cleanly.'
+    $env:AZURE_DEVOPS_EXT_ARTIFACTTOOL_OVERRIDE_PATH='ambient-untrusted-tool'
+    Set-Item Env:AZURE_DEVOPS_EXT_ARTIFACTTOOL_OVERRIDE_URL -Value ''
+    Remove-Item Env:AZURE_DEVOPS_EXT_ARTIFACTTOOL_OVERRIDE_VERSION -ErrorAction SilentlyContinue
+    $expectedOverrides=@{}
+    foreach ($name in $overrideNames) { $expectedOverrides[$name]=[Environment]::GetEnvironmentVariable($name) }
+    $global:localArtifactMock.Mode='native-environment'
+    $null=& $syncScript -LockPath $lockPath -CacheRoot (Join-Path $testRoot 'native child path with spaces') -SkipHydration
+    Assert-That $global:localArtifactMock.NativeEnvironmentVerified 'The actual child process must observe every override key as absent.'
+    foreach ($name in $overrideNames) {
+        Assert-That ([Environment]::GetEnvironmentVariable($name) -ceq $expectedOverrides[$name]) 'Transfer must restore both empty values and absence exactly.'
+    }
+    $nativeCall=$global:localArtifactMock.Invocations[-1]
+    Assert-That ($nativeCall[0] -ceq 'artifacts' -and $nativeCall[1] -ceq 'universal' -and $nativeCall[2] -ceq 'download' -and $nativeCall[[Array]::IndexOf($nativeCall,'--path') + 1].Contains('native child path with spaces')) 'Native transfer must preserve operation and spaced path argument boundaries.'
+    $global:localArtifactMock.Mode='fail'
+    Assert-Rejected { Invoke-LocalArtifactTransfer Download '1.2.3' $validPackage.PackagePath } 'download failed'
+    foreach ($name in $overrideNames) {
+        Assert-That ([Environment]::GetEnvironmentVariable($name) -ceq $expectedOverrides[$name]) 'Failed transfer must restore both empty values and absence exactly.'
+    }
     $global:localArtifactMock.Mode='token-fail'
     $beforeCalls=$global:localArtifactMock.Calls
     Assert-Rejected { Invoke-LocalArtifactTransfer Download '1.2.3' $validPackage.PackagePath } 'fresh Azure DevOps Entra token'
@@ -234,6 +264,10 @@ try {
     $env:AZURE_DEVOPS_EXT_PAT=$previousToken
     $env:AZURE_DEVOPS_EXT_ARTIFACTTOOL_PATVAR=$previousPatVariable
     $env:GITHUB_ACTIONS=$previousGitHubActions
+    foreach ($name in $previousOverrides.Keys) {
+        if ($null -eq $previousOverrides[$name]) { Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue }
+        else { Set-Item -LiteralPath "Env:$name" -Value $previousOverrides[$name] }
+    }
     $resolvedRoot = [IO.Path]::GetFullPath($testRoot)
     $expectedParent = [IO.Path]::GetFullPath((Join-Path $repoRoot '.local-e2e'))
     if ([IO.Path]::GetDirectoryName($resolvedRoot) -cne $expectedParent -or

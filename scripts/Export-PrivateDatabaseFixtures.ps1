@@ -8,9 +8,15 @@ $files = @(
  'schema/event-feed-tables-before.sql','schema/event-feed-functions-before.sql',
  'migrations/001_bracket_processing.sql','migrations/002_bracket_matchup_keys.sql',
  'migrations/003_bracket_runner_snapshots.sql',
+ 'migrations/004_league_scoring.sql',
  'migrations/20261006_user_startgg_profile.sql','migrations/20261009_user_authentication.sql',
  'migrations/20261010_registration_bracket_e2e.sql','migrations/20261020_shared_event_feeds.sql'
 )
+# Optional one-time snapshot bootstrap. Normal subsequent releases reuse the private artifact.
+$policies = @('local/sanitize.sql','local/validate.sql')
+$presentPolicies = @($policies | Where-Object { Test-Path -LiteralPath (Join-Path $repo ('database/' + $_)) -PathType Leaf })
+if ($presentPolicies.Count -eq 1) { throw 'Snapshot bootstrap requires both the private sanitizer and validator SQL.' }
+if ($presentPolicies.Count -eq 2) { $files += $policies }
 $output = [IO.Path]::GetFullPath((Join-Path $repo $OutputDirectory))
 foreach ($relative in $files) {
     if (!(Test-Path -LiteralPath (Join-Path $repo ('database/' + $relative)) -PathType Leaf)) {

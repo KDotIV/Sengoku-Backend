@@ -18,7 +18,7 @@ function Invoke-SnapshotProcess {
     $start.FileName=$executable; $start.UseShellExecute=$false; $start.CreateNoWindow=$true
     $start.RedirectStandardOutput=$true; $start.RedirectStandardError=$true
     # Package CLI authentication must use the current OIDC login, not an ambient PAT.
-    foreach ($name in @('AZURE_DEVOPS_EXT_PAT','AZURE_DEVOPS_EXT_ARTIFACTTOOL_PATVAR')) { $null=$start.Environment.Remove($name) }
+    foreach ($name in @('AZURE_DEVOPS_EXT_PAT','AZURE_DEVOPS_EXT_ARTIFACTTOOL_PATVAR','AZURE_DEVOPS_EXT_ARTIFACTTOOL_OVERRIDE_PATH','AZURE_DEVOPS_EXT_ARTIFACTTOOL_OVERRIDE_URL','AZURE_DEVOPS_EXT_ARTIFACTTOOL_OVERRIDE_VERSION')) { $null=$start.Environment.Remove($name) }
     if ($IsWindows -and [IO.Path]::GetExtension($executable) -in @('.cmd','.bat')) {
         # Invoke Windows CLI shims through PowerShell argument splatting, never cmd string interpolation.
         $payload=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((@{exe=$executable;argv=$Arguments} | ConvertTo-Json -Compress)))
@@ -34,8 +34,13 @@ function Invoke-SnapshotProcess {
         $stdout=if ($stream) { $process.StandardOutput.BaseStream.CopyToAsync($stream) } else { $process.StandardOutput.ReadToEndAsync() }
         $stderr=$process.StandardError.ReadToEndAsync()
         if (!$process.WaitForExit($TimeoutSeconds * 1000)) { $process.Kill($true); $process.WaitForExit(); throw 'Snapshot release command timed out; private command output suppressed.' }
-        $result=$stdout.GetAwaiter().GetResult(); $null=$stderr.GetAwaiter().GetResult()
-        if ($process.ExitCode -ne 0) { throw 'Snapshot release command failed; private command output suppressed.' }
+        $result=$stdout.GetAwaiter().GetResult(); $privateError=$stderr.GetAwaiter().GetResult()
+        if ($process.ExitCode -ne 0) {
+            if ($Command -eq 'az' -and $Arguments.Count -ge 3 -and $Arguments[0] -ceq 'artifacts' -and $Arguments[1] -ceq 'universal') {
+                throw (New-ArtifactToolTransferException $Arguments[2] $privateError)
+            }
+            throw 'Snapshot release command failed; private command output suppressed.'
+        }
         if (!$OutputPath) { return $result }
     } finally { if ($process) { $process.Dispose() }; if ($stream) { $stream.Dispose() } }
 }
@@ -99,7 +104,8 @@ function Test-SnapshotVersionExists([string] $ReleaseVersion, [string] $Token) {
 function Receive-SnapshotVersion([string] $ReleaseVersion, [string] $Target, [string] $Revision, [string] $Token) {
     if (Test-Path -LiteralPath $Target) { throw 'Use a fresh snapshot download directory.' }
     New-Item -ItemType Directory -Path $Target -Force | Out-Null
-    $null=Invoke-SnapshotProcess az @('artifacts','universal','download','--organization','https://dev.azure.com/BattleLedger','--project','Sengoku','--scope','project','--feed','sengoku-private','--name','sengoku-local-database','--version',$ReleaseVersion,'--path',$Target,'--only-show-errors','--output','none') -Environment @{AZURE_DEVOPS_EXT_PAT=$Token}
+    $arguments=@('artifacts','universal','download','--organization','https://dev.azure.com/BattleLedger','--project','Sengoku','--scope','project','--feed','sengoku-private','--name','sengoku-local-database','--version',$ReleaseVersion,'--path',$Target,'--only-show-errors','--output','none')
+    Invoke-ArtifactToolFallback $arguments $Token { param($TransferArguments,$TransferEnvironment) $null=Invoke-SnapshotProcess az $TransferArguments -Environment $TransferEnvironment }
     $artifact=Test-LocalDatabaseArtifact $Target -ExpectedVersion $ReleaseVersion
     if ($artifact.Manifest.sourceRevision -cne $Revision -or $artifact.Manifest.datasetKind -cne 'sanitized-qa') { throw 'Existing immutable snapshot has a different source revision or dataset kind.' }
     Assert-SnapshotRequiredAssets (Join-Path $artifact.PackagePath 'database')
@@ -174,7 +180,8 @@ function Invoke-SnapshotRelease([string] $ReleasePhase, [string] $ReleaseVersion
         if ($artifact.Manifest.sourceRevision -cne $Revision -or $artifact.Manifest.datasetKind -cne 'sanitized-qa') { throw 'Only this deployed revision sanitized QA package can be published.' }
         Assert-SnapshotRequiredAssets (Join-Path $artifact.PackagePath 'database')
         $null=Assert-SnapshotRelease $ReleaseVersion $Revision
-        $null=Invoke-SnapshotProcess az @('artifacts','universal','publish','--organization','https://dev.azure.com/BattleLedger','--project','Sengoku','--scope','project','--feed','sengoku-private','--name','sengoku-local-database','--version',$ReleaseVersion,'--path',$artifact.PackagePath,'--description','Validated QA snapshot for isolated local development','--only-show-errors','--output','none') -Environment @{AZURE_DEVOPS_EXT_PAT=$token}
+        $arguments=@('artifacts','universal','publish','--organization','https://dev.azure.com/BattleLedger','--project','Sengoku','--scope','project','--feed','sengoku-private','--name','sengoku-local-database','--version',$ReleaseVersion,'--path',$artifact.PackagePath,'--description','Validated QA snapshot for isolated local development','--only-show-errors','--output','none')
+        Invoke-ArtifactToolFallback $arguments $token { param($TransferArguments,$TransferEnvironment) $null=Invoke-SnapshotProcess az $TransferArguments -Environment $TransferEnvironment }
         $downloaded=Receive-SnapshotVersion $ReleaseVersion (Join-Path $work ('verified-'+[Guid]::NewGuid().ToString('N'))) $Revision $token
         if ($downloaded.ManifestSha256 -cne $artifact.ManifestSha256) { throw 'Published snapshot download does not match the validated package.' }
         Write-SnapshotReleaseEvidence $downloaded (Join-Path $snapshotRepo 'artifacts/database-evidence') $false

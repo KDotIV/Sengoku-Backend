@@ -1,13 +1,23 @@
 param(
-    [ValidateSet('Auto','Native','Docker')][string] $DatabaseRuntime = 'Auto',
+    [ValidateSet('Auto','Native','Docker')][string] $DatabaseRuntime = 'Docker',
     [string] $PostgresBin,
     [string] $DatabaseSettings,
     [string] $LiveStartggSettings,
+    [string] $ArtifactPath,
+    [string] $LockPath,
     [ValidateSet('Debug','Release')][string] $Configuration = 'Debug',
     [switch] $Serve,
+    [switch] $Snapshot,
     [switch] $NoBuild
 )
 $ErrorActionPreference = 'Stop'
+if ($Snapshot -and (!$Serve -or !$DatabaseSettings)) { throw 'Snapshot mode requires -Serve and settings from LocalDatabase.ps1. Regression tests require a fresh database.' }
+if ($DatabaseSettings) {
+    $DatabaseSettings = (Resolve-Path -LiteralPath $DatabaseSettings).Path
+    $suppliedSettings = Get-Content -LiteralPath $DatabaseSettings -Raw | ConvertFrom-Json
+    if ($suppliedSettings.LocalDatabaseSnapshot -and !$Snapshot) { throw 'Persistent snapshot settings cannot be used for deterministic tests. Use Start-LocalEnvironment.ps1 or a fresh test database.' }
+    if ($Snapshot -and !$suppliedSettings.LocalDatabaseSnapshot) { throw 'Snapshot provenance is missing. Start the database with LocalDatabase.ps1.' }
+}
 if ($LiveStartggSettings) {
     if (!$Serve) { throw 'Live Start.gg is an explicit serve-only mode; regression/integration suites remain isolated.' }
     $LiveStartggSettings = (Resolve-Path -LiteralPath $LiveStartggSettings).Path
@@ -32,8 +42,23 @@ function Invoke-PgControl([string[]] $ControlArguments, [string] $LogPrefix) {
     } finally { $process.Dispose() }
 }
 try {
-    foreach ($file in @('database/schema/local-baseline.sql','database/schema/local-seed.sql','database/schema/event-feed-calendar-current.sql')) {
-        if (!(Test-Path -LiteralPath $file)) { throw 'Private database fixtures are missing. Import the private fixture bundle described in docs/local-testing.md.' }
+    if (!$Snapshot) {
+        $required = @('database/schema/local-baseline.sql','database/schema/local-seed.sql','database/schema/event-feed-calendar-current.sql',
+            'database/schema/event-feed-tables-before.sql','database/schema/event-feed-functions-before.sql',
+            'database/migrations/001_bracket_processing.sql','database/migrations/002_bracket_matchup_keys.sql',
+            'database/migrations/003_bracket_runner_snapshots.sql','database/migrations/004_league_scoring.sql',
+            'database/migrations/20261006_user_startgg_profile.sql','database/migrations/20261009_user_authentication.sql',
+            'database/migrations/20261010_registration_bracket_e2e.sql','database/migrations/20261020_shared_event_feeds.sql')
+        if ($ArtifactPath -or $LockPath -or @($required | Where-Object { !(Test-Path -LiteralPath $_) }).Count) {
+            $artifactArguments = @{}
+            if ($ArtifactPath) { $artifactArguments.ArtifactPath = $ArtifactPath }
+            if ($LockPath) { $artifactArguments.LockPath = $LockPath }
+            $artifact = & "$repo/scripts/Sync-LocalDatabaseArtifact.ps1" @artifactArguments
+            Write-Host "Private SQL assets available from database artifact $($artifact.Manifest.packageVersion)."
+        }
+        foreach ($file in $required) {
+            if (!(Test-Path -LiteralPath $file)) { throw 'Required private SQL assets are missing from the database artifact. See docs/local-testing.md.' }
+        }
     }
     $run = Join-Path $repo ('.local-e2e/run-' + [Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $run -Force | Out-Null
@@ -52,13 +77,13 @@ try {
             if (!(Get-Command docker -ErrorAction SilentlyContinue)) { throw 'Install PostgreSQL 18 or Docker, or supply -PostgresBin.' }
             $container = 'sengoku-local-' + [Guid]::NewGuid().ToString('N')
             $env:POSTGRES_PASSWORD = $password
-            docker run --rm --detach --name $container --publish '127.0.0.1::5432' -e POSTGRES_DB=sengoku_local -e POSTGRES_USER=sengoku_local -e POSTGRES_PASSWORD postgres:18 | Out-Null
+            docker run --rm --detach --name $container --publish '127.0.0.1::5432' -e POSTGRES_DB=sengoku_local -e POSTGRES_USER=sengoku_local -e POSTGRES_PASSWORD postgres@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328 | Out-Null
             if ($LASTEXITCODE -ne 0) { throw 'Unable to start the disposable PostgreSQL container.' }
             $mapping = docker port $container 5432/tcp
             $port = [int]($mapping.Split(':')[-1])
             $ready = $false
             for ($i=0; $i -lt 30; $i++) {
-                docker exec $container pg_isready -U sengoku_local -d sengoku_local 2>&1 | Out-Null
+                docker exec $container pg_isready -h 127.0.0.1 -U sengoku_local -d sengoku_local 2>&1 | Out-Null
                 if ($LASTEXITCODE -eq 0) { $ready=$true; break }
                 Start-Sleep -Seconds 1
             }
@@ -83,7 +108,10 @@ try {
         @{ConnectionStrings=@{AlexandriaConnectionString="Host=127.0.0.1;Port=$port;Database=sengoku_local;Username=sengoku_local;Password=$password"}} | ConvertTo-Json | Set-Content -LiteralPath $DatabaseSettings
     }
     $DatabaseSettings = (Resolve-Path -LiteralPath $DatabaseSettings).Path
-    $connection = (Get-Content -LiteralPath $DatabaseSettings -Raw | ConvertFrom-Json).ConnectionStrings.AlexandriaConnectionString
+    $settings = Get-Content -LiteralPath $DatabaseSettings -Raw | ConvertFrom-Json
+    if ($settings.LocalDatabaseSnapshot -and !$Snapshot) { throw 'Persistent snapshot settings cannot be used for deterministic tests. Use Start-LocalEnvironment.ps1 or a fresh test database.' }
+    if ($Snapshot -and !$settings.LocalDatabaseSnapshot) { throw 'Snapshot provenance is missing. Start the database with LocalDatabase.ps1.' }
+    $connection = $settings.ConnectionStrings.AlexandriaConnectionString
     # Validate BEFORE invoking any harness that creates/drops isolated schemas.
     $parts = @{}
     foreach ($part in $connection.Split(';')) { if ($part.Contains('=')) { $k,$v=$part.Split('=',2); $parts[$k.Trim()]=$v.Trim() } }
@@ -93,11 +121,16 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
     }
     if (!$Serve) {
+        # Check the database marker before any regression harness can create schemas.
+        # This still rejects a snapshot if its JSON provenance was accidentally removed.
+        & dotnet run --project tests/LocalEnvironment/LocalEnvironment.csproj --configuration $Configuration --no-build --no-launch-profile -- $DatabaseSettings --validate-database
+        if ($LASTEXITCODE -ne 0) { throw 'Database provenance validation failed; no regression harness was started.' }
         & ./tests/Run-RegressionTests.ps1 -DatabaseSettings $DatabaseSettings -Configuration $Configuration
         if ($LASTEXITCODE -ne 0) { throw 'Regression checks failed.' }
     }
     $arguments = @('run','--project','tests/LocalEnvironment/LocalEnvironment.csproj','--configuration',$Configuration,'--no-build','--no-launch-profile','--',$DatabaseSettings)
     if ($Serve) { $arguments += '--serve' }
+    if ($Snapshot) { $arguments += '--snapshot' }
     if ($LiveStartggSettings) { $arguments += @('--live-startgg-settings', $LiveStartggSettings) }
     & dotnet @arguments
     if ($LASTEXITCODE -ne 0) { throw 'Local workflow checks failed.' }

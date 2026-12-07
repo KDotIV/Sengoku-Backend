@@ -8,6 +8,14 @@ Complete authorized work through verification. Ask early about product ambiguity
 compatibility decisions; continue independent work while waiting. Do not add repeated
 approval gates for routine edits or tests. Report incomplete checks honestly.
 
+When a roadblock needs the user's help (missing access, private inputs, an unavailable
+environment, or a decision about how to proceed), ask a concrete question promptly.
+Explain what is blocked and exactly what is needed from them; do not merely report the
+limitation at the end or silently defer that work. Continue independent authorized work
+while waiting. Distinguish requests for missing information/access from approval gates:
+routine authorized edits and checks do not need repeated permission. Never request
+passwords, tokens or keys in chat; use local sign-in or the existing secret-management path.
+
 ## Current context and cross-repository work
 
 - Start with [docs/current-context.md](docs/current-context.md) for reviewed revisions,
@@ -88,8 +96,14 @@ approval gates for routine edits or tests. Report incomplete checks honestly.
   commands, readers, streams and HTTP responses on success, failure and cancellation.
   Keep transactions short; never hold a connection/transaction over upstream HTTP.
 - Put long SQL workflows in PostgreSQL functions. Database definitions/fixtures remain
-  private under the existing import/export process; never commit bundles or secrets.
+  private in the versioned database artifact/import process; never commit bundles or secrets.
   State which migration is required and whether it was actually applied.
+- Local development uses the persistent Docker snapshot in `scripts/LocalDatabase.ps1`;
+  automated integrations use fresh databases and the artifact's private SQL assets. Never
+  seed deterministic fixtures over a snapshot or point local tools at QA/production. Follow
+  `docs/local-database-artifacts.md` for the trusted producer and initial artifact setup.
+  A hash proves artifact integrity, not sanitization; do not mark a QA dataset safe without
+  reviewed private policies and actual restore/validation evidence.
 - Enforce uniqueness and ownership in the database where applicable. Check-then-write is
   not atomic. Never overwrite an unrelated row on an allocated-ID collision.
 - Shared caches/background jobs must work across replicas: use database leases/unique
@@ -117,7 +131,7 @@ approval gates for routine edits or tests. Report incomplete checks honestly.
   backend behavior changes. Use PowerShell 7.4+ and the SDK pinned in `global.json`:
 
   ```powershell
-  ./tests/Run-LocalTests.ps1 -DatabaseRuntime Native -PostgresBin 'C:/Program Files/PostgreSQL/18/bin' -Configuration Release
+  ./tests/Run-LocalTests.ps1 -DatabaseRuntime Docker -Configuration Release
   ```
 
   See `docs/local-testing.md` for other runtimes. Without private fixtures, build the solution

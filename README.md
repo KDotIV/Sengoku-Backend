@@ -46,9 +46,10 @@ The isolated launcher supplies synthetic configuration without inheriting develo
 
 ## Database Setup
 
-Database definitions and synthetic fixtures are distributed privately, not in public Git.
-Follow [local testing and fixture import](docs/local-testing.md) to start disposable,
-loopback-only PostgreSQL with the Provider and Dispatcher. Do not point local harnesses
+Database snapshots and SQL assets are versioned privately in Azure Artifacts, not public Git.
+Follow [local database setup](docs/local-database-artifacts.md) to start persistent,
+loopback-only Docker PostgreSQL with the Provider and Dispatcher. The repository pins a
+verified sanitized QA dataset; automated tests use fresh databases. Do not point local harnesses
 at QA or production, or commit imported SQL, configuration or credentials.
 
 The current BracketRunner requires the private snapshot migration in addition to legacy
@@ -68,8 +69,8 @@ do not add tokens to tracked files or browser requests.
 
 ## Running the API
 
-For the integrated local workflow, import the private fixtures as described in
-[local testing](docs/local-testing.md), then start the isolated hosts/database:
+After the [private artifact setup](docs/local-database-artifacts.md), start the isolated
+hosts/database; the launcher downloads and caches the pinned dataset automatically:
 
 ```powershell
 pwsh ./scripts/Start-LocalEnvironment.ps1
@@ -78,7 +79,8 @@ pwsh ./scripts/Start-LocalEnvironment.ps1
 Provider is available at `https://localhost:7028`; Dispatcher uses the test-only internal
 boundary at `http://127.0.0.1:7081`. The default environment uses synthetic external
 transports. See the local guide for HTTPS/browser proxy setup and the separately opt-in
-live Start.gg mode. Ctrl+C stops the resources owned by the launcher.
+live Start.gg mode. Ctrl+C stops the hosts; `scripts/LocalDatabase.ps1 -Action Stop` stops
+the database while preserving its volume.
 
 ## Packages
 
