@@ -3,7 +3,7 @@
 ## December 12, 2026 status
 
 [PR #18](https://github.com/KDotIV/Sengoku-Backend/pull/18) merged on December 7.
-Both QA hosts report `bee458a`. The hosted [Provider](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47916460952)
+Both QA hosts initially reported `bee458a`. The hosted [Provider](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47916460952)
 and [Dispatcher](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47916461042)
 jobs for that commit failed during private integration before deployment. The failing
 location case reused one child ID across two parents. Skipping that duplicate allowed
@@ -17,12 +17,85 @@ no longer matches. The 6,516 strict placeholders and 3,157 associated candidate 
 remain. Reconcile the differences, recheck dependencies and rehearse against the current
 schema before cleanup. No data was deleted during this review.
 
-The follow-up on `codex/admin-history-catalog-audit` uses the common 005 writer
+[PR #19](https://github.com/KDotIV/Sengoku-Backend/pull/19) deployed as `5414e39` and uses the common 005 writer
 available in both environments. A proven online-only refresh with no venue sets the
 parent's address reference to null. The previous address row remains intact. The
 QA-only writer had left the previous link in place. No new migration is required for
 the common path. The original evidence and remaining priorities are in
 [the catalog audit](catalog-integrity-audit.md) and [Service Bus audit](service-bus-ingestion-audit.md).
+
+## TNS online intake and Junes handoff
+
+On December 12, the [TNS weekly schedule](https://tns.gg/events/) and Start.gg's
+published tournaments identified eight upcoming editions. Short links rotate.
+Use the dated parent ID and game ID to verify the current edition. The UMvC3
+short link still pointed to the December 4 qualifier. The targeted intake covered
+only upcoming tournaments, including the December 19 special.
+
+| Eastern date and time | Tournament | Start.gg parent | Game | Main and redemption brackets |
+| --- | --- | ---: | ---: | --- |
+| Dec 12, 8 PM | Marvel Tōkon #16 | 982116 | 107706 | 1771131, 1771132 |
+| Dec 13, 7 PM | Avatar Legends #8 | 981818 | 114292 | 1770507, 1770508 |
+| Dec 14, 8 PM | Guilty Gear Strive #235 | 982595 | 33945 | 1772102, 1772103 |
+| Dec 15, 8 PM | BlazBlue Central Fiction #14 | 982596 | 37 | 1772104, 1772105 |
+| Dec 15, 8 PM | Tekken 8 #146 | 982597 | 49783 | 1772106, 1772107 |
+| Dec 16, 8 PM | Street Fighter 6 #177 | 982908 | 43868 | 1772769, 1772770 |
+| Dec 17, 8 PM | 2XKO #59 | 983344 | 64423 | 1773624, 1773625 |
+| Dec 19, 8 PM | Marvel Tōkon, The Age of Doom | 982728 | 107706 | 1772378, 1772379 |
+
+All eight parents were absent in QA before targeted Admin intake. Read-back confirmed
+the parent, online-only flags, null address, UTC start/end, both child identities,
+child starts, nonempty slugs and linked games in Backend.
+
+At 17:37:37 UTC the Junes QA catalog showed all six eligible editions across five
+enabled channels, including both Tōkon dates. Each appeared once with the correct
+start and confirmed monitoring end. BlazBlue (37) and 2XKO (64423) have no enabled
+Junes channels. Their brackets are in Backend. Junes owns channel configuration.
+Catalog sync runs independently of broadcast polling, which remained disabled.
+These checks establish catalog visibility only.
+
+To repeat the check, page through `GET /api/tv/channels/{gameId}/editions` with a
+bounded UTC window. Compare `startggTournamentId`, `startsAt`, `monitoringEndsAt`
+and `hasConfirmedEnd` with the Start.gg parent for each edition.
+
+The deployed scheduler at `5414e39` searches 20 games. The follow-up adds four
+verified game IDs (37, 64423, 107706 and 114292) to the online search. Two complete
+15-page read-only scans found all eight upcoming parents and 16 brackets. The
+search remains independent of state and organizer. QA's `public.games` still lacks
+64423, 107706 and 114292. Junes reads positive game IDs directly from
+`tournament_links` and `event_feed_editions`. Backend features that join the game
+lookup may need separate catalog additions. The local scheduler regression includes
+all eight weekly games, including UMvC3 (18), plus a second Tōkon edition. It checks
+that each edition retains both its main and redemption brackets.
+
+The 2XKO request returned HTTP 500 after the parent and child transactions committed.
+Provider telemetry showed an HTTP 503 while publishing player work during deployment.
+The catalog was verified independently. Player processing for that edition remains
+unconfirmed. Do not replay the tournament to diagnose an ambiguous downstream send.
+The [QA handoff guide](qa-session-handoff.md) describes session and CSRF handling.
+
+The Provider Application Insights query below joins all operation parts. Stages 8
+and 11 committed before the HTTP 503 at stage 13 and the failed publish at stage 14.
+
+```kusto
+customEvents
+| where timestamp between (datetime(2026-12-12T17:30:45Z)..datetime(2026-12-12T17:31:20Z))
+| where name == 'Sengoku.Operation'
+| where tostring(customDimensions.OperationId) in (
+    customEvents
+    | where timestamp between (datetime(2026-12-12T17:30:45Z)..datetime(2026-12-12T17:31:20Z))
+    | where name == 'Sengoku.Operation'
+    | where tostring(customDimensions.Title) == 'Event.LinkTournamentByEventIdCommand'
+    | where tostring(customDimensions.Status) == 'Failed'
+    | distinct Op=tostring(customDimensions.OperationId))
+| mv-expand Stage=parse_json(tostring(customDimensions.Stages))
+| project Step=tolong(Stage.Sequence), Operation=tostring(Stage.Title), Status=tostring(Stage.Status),
+    ErrorType=tostring(Stage.Data.ErrorType), HttpStatus=tostring(Stage.Data.HttpStatusCode),
+    Dependency=tostring(Stage.Data.Dependency), Items=toint(Stage.Data.ItemCount),
+    Bracket=toint(Stage.Data.TournamentLink)
+| where Operation == 'Database.Committed' or Status == 'Failed'
+| order by Step asc
+```
 
 ## Scope and accepted rules
 

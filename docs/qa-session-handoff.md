@@ -70,6 +70,9 @@ Invoke-QaSessionCheck -ScriptBlock {
 The session argument is an opaque handle, not a cookie or client object. The module verifies
 the Admin identity with QA before running the block. Requests stay on the fixed QA origin,
 use normal TLS validation, disable redirects, and have bounded time and response size.
+The helper requests `application/json` so Provider returns string results such as
+the tournament intake count as JSON. Check the expected count and stored records.
+An HTTP error can follow a successful catalog commit if downstream publication fails.
 Unsafe methods require `-AllowWrite` and obtain fresh CSRF before a single send. This flag
 is an accidental-write guard; it does not authorize a QA mutation. Use the concrete route,
 complete body and fresh version approved for the task. On a conflict or uncertain response,

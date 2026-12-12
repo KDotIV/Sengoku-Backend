@@ -100,17 +100,26 @@ Local consumers never connect to QA.
 
 ### December 12 intake and Discord follow-up
 
-Both QA hosts report `bee458a`. The hosted [Provider](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47916460952/job/146967581627)
+Before PR #19, both QA hosts reported `bee458a`. The hosted [Provider](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47916460952/job/146967581627)
 and [Dispatcher](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47916461042/job/146967582372)
 runs failed the same duplicate-child integration test and skipped deployment. QA has
 a variant of private migration 005. Its fingerprint differs from the rehearsed cleanup.
 Keep historical cleanup separate until the schema differences and dependencies are reconciled.
 
-The [catalog follow-up](catalog-integrity-repair.md) on the feature branch restores
+[PR #19](https://github.com/KDotIV/Sengoku-Backend/pull/19) merged as `5414e39`.
+Both [Provider](https://github.com/KDotIV/Sengoku-Backend/actions/runs/49003705023)
+and [Dispatcher](https://github.com/KDotIV/Sengoku-Backend/actions/runs/49003705143)
+deployed successfully and reported ready at that revision. The [catalog follow-up](catalog-integrity-repair.md) restores
 duplicate-child rejection, connects scheduled online topic 105 to the worker and
 checks pagination before writing. A proven online-only tournament can omit its
 venue. Local, hybrid and unknown attendance still require a venue or street address.
 The new writer uses the existing shared catalog function on QA and in the pinned package.
+
+The [TNS handoff](catalog-integrity-repair.md#tns-online-intake-and-junes-handoff)
+records eight upcoming QA tournaments, 16 verified brackets and exact game IDs.
+Junes QA returned all six eligible editions with matching times. BlazBlue and 2XKO
+have no enabled channels. The scheduled search in `5414e39` still needs the four-game
+follow-up for recurring coverage. Keep broadcast polling disabled.
 
 The [Discord delivery follow-up](event-feeds.md#delivery) matches all current candidate
 IDs before limiting parent editions. A never-attempted OnInsert message refreshes

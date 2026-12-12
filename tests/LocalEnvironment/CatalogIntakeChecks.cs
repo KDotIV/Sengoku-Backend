@@ -396,6 +396,10 @@ static class CatalogIntakeChecks
         check((int)command.Topic == 105 && command.GameIDs.SequenceEqual(EventRequestConstants.GameIDs)
             && command.StartDate > 0 && command.EndDate > command.StartDate && command.PerPage > 1,
             "scheduler dispatches one online intake with the configured games and a date window");
+        // TNS rotates tournament IDs and short links. The stable discovery keys are the game IDs.
+        int[] tnsGames = [33945, 49783, 37, 43868, 64423, 18, 107706, 114292];
+        check(tnsGames.All(game => command.GameIDs.Count(id => id == game) == 1),
+            "the scheduled message includes each weekly TNS game exactly once");
 
         const int first = FirstId + 200;
         var online = Node(first, first + 1, null, null, online: true, offline: false);
@@ -458,6 +462,34 @@ static class CatalogIntakeChecks
             check(queue.Children.Order().SequenceEqual([first + 1, first + 2, first + 11]),
                 "only children of accepted online parents are queued once each");
         }
+
+        // Junes reads edition identities and distinct linked game IDs without a venue or games-table join.
+        const int start = first + 500;
+        // A second Tōkon edition must keep its own parent and brackets in the same search window.
+        int[] editionGames = [.. tnsGames, 107706];
+        var week = editionGames.Select((game, i) =>
+        {
+            var parent = start + 3 * i;
+            var node = Node(parent, parent + 1, null, null, online: true, offline: false);
+            node["addrState"] = node["countryCode"] = null;
+            node["events"] = new[] { Child(parent, parent + 1, "main", game), Child(parent, parent + 2, "redemption", game) };
+            return node;
+        }).ToArray();
+        var weeklyQueue = new RecordingBus();
+        using var weeklyWorker = new WorkflowFixture(connection, weeklyQueue) { Nodes = week, ExpectedOnline = command };
+        var intake = await weeklyWorker.ProcessMessage(message);
+        var weeklyParents = Enumerable.Range(0, week.Length).Select(i => start + 3 * i).ToArray();
+        check(intake.Failure is null && intake.Receiver.Completed.SequenceEqual([intake.Message])
+            && weeklyQueue.Children.Order().SequenceEqual(weeklyParents.SelectMany(id => new[] { id + 1, id + 2 })),
+            "the TNS lineup publishes each main and redemption bracket once");
+        var editions = await db.QueryAsync<(int Parent, int Game, int Brackets)>("""
+            SELECT e.link_id, l.game_id, count(*)::int
+            FROM event_feed_editions e JOIN tournament_links l ON l.event_link=e.link_id
+            WHERE e.link_id=ANY(@weeklyParents) AND e.online AND e.ends>e.starts AND l.game_id>0
+            GROUP BY e.link_id,l.game_id ORDER BY e.link_id
+            """, new { weeklyParents });
+        check(editions.SequenceEqual(editionGames.Select((game, i) => (weeklyParents[i], game, 2))),
+            "the catalog keeps both brackets for each online edition even when two editions share a game");
     }
 
     private static EventData Parent(int id, string region, bool online) => new()
