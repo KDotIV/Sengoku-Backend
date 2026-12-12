@@ -62,4 +62,3 @@ private-database-fixtures*
 /postman/Core.postman_collection.json
 /scripts/Export-PrivateDatabaseFixtures.ps1
 /scripts/Publish-LocalDatabaseSnapshot.ps1
-/scripts/QaSession.psm1
