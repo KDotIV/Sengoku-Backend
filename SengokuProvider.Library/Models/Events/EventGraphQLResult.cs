@@ -28,7 +28,7 @@ namespace SengokuProvider.Library.Models.Events
         public string? CountryCode { get; set; }
 
         [JsonProperty("addrState")]
-        public string AddrState { get; set; } = string.Empty;
+        public string? AddrState { get; set; }
 
         [JsonProperty("lat")]
         public double? Lat { get; set; } = null;
@@ -43,21 +43,21 @@ namespace SengokuProvider.Library.Models.Events
         public long StartAt { get; set; }
 
         [JsonProperty("endAt")]
-        public long EndAt { get; set; }
+        public long? EndAt { get; set; }
         [JsonProperty("slug")]
         public required string Slug { get; set; }
         [JsonProperty("events")]
         public List<TournamentDetails>? Tournaments { get; set; }
         [JsonProperty("registrationClosesAt")]
-        public long RegistrationClosesAt { get; set; }
+        public long? RegistrationClosesAt { get; set; }
         [JsonProperty("isRegistrationOpen")]
-        public bool IsRegistrationOpen { get; set; }
+        public bool? IsRegistrationOpen { get; set; }
         [JsonProperty("isOnline")]
         public bool? IsOnline { get; set; }
         [JsonProperty("hasOfflineEvents")]
         public bool? HasOfflineEvents { get; set; }
         [JsonProperty("city")]
-        public string City { get; set; } = string.Empty;
+        public string? City { get; set; }
     }
     public class TournamentDetails
     {

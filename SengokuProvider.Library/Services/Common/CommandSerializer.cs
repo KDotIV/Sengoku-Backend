@@ -91,6 +91,7 @@ namespace SengokuProvider.Library.Services.Common
                     CommandRegistry.IntakePlayersByTournament => commandToken.ToObject<IntakePlayersByTournamentCommand>(localSerializer),
                     CommandRegistry.UpdateEvent => throw new NotImplementedException(),
                     CommandRegistry.IntakeEventsByLocation => commandToken.ToObject<IntakeEventsByLocationCommand>(localSerializer),
+                    CommandRegistry.IntakeOnlineEvents => commandToken.ToObject<IntakeOnlineEventsCommand>(localSerializer),
                     CommandRegistry.IntakeEventsByGames => throw new NotImplementedException(),
                     CommandRegistry.UpdatePlayer => throw new NotImplementedException(),
                     CommandRegistry.UpdateLegend => throw new NotImplementedException(),

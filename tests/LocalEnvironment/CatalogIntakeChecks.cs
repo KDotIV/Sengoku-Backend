@@ -14,6 +14,7 @@ using Sengoku.Observability;
 using SengokuDispatcher.Library.Factories;
 using SengokuDispatcher.Library.Handlers;
 using SengokuDispatcher.Library.Services.Common.Interfaces;
+using SengokuDispatcher.Library.Services.Scheduling;
 using SengokuDispatcher.Library.Workflows.Events;
 using SengokuProvider.Library.Models.Common;
 using SengokuProvider.Library.Models.Events;
@@ -160,6 +161,8 @@ static class CatalogIntakeChecks
             Check(await Snapshot(db) == before && queue.Children.Count == 0, "valid empty scan has no catalog or downstream effects");
         }
 
+        await CheckScheduledOnlineIntake(connection, db, Check);
+
         // A real child may legitimately share an integer with an unrelated parent.
         fixture.Nodes = [Node(FirstId + 10, FirstId + 20, venue, region.Name)];
         await fixture.ImportParent(FirstId + 10);
@@ -216,12 +219,13 @@ static class CatalogIntakeChecks
             "hybrid and unknown attendance remain valid when a real venue is supplied");
         foreach (var sentinel in new[] { "online", "default", "unknown", "n/a" })
         {
-            var before = await Snapshot(db);
             var sends = bus.Children.Count;
             fixture.Nodes = [Node(FirstId + 48, FirstId + 49, sentinel, region.Name, online: true, offline: false)];
-            await Reject(() => fixture.ImportParent(FirstId + 48));
-            Check(await Snapshot(db) == before && bus.Children.Count == sends,
-                "online-only attendance does not turn an explicit sentinel into an address");
+            Check(await fixture.ImportParent(FirstId + 48) == 1 && bus.Children.Skip(sends).SequenceEqual([FirstId + 49]),
+                "online-only intake accepts venue markers and queues only the real child");
+            Check(await db.ExecuteScalarAsync<bool>("SELECT address_id IS NULL AND online_tournament FROM events WHERE link_id=@id",
+                new { id = FirstId + 48 }) && await db.ExecuteScalarAsync<int>("SELECT count(*) FROM addresses") == addressCount,
+                "online-only venue markers never create an address");
         }
 
         // Reject an invalid refresh before it overwrites any last-good metadata or publishes work.
@@ -277,6 +281,13 @@ static class CatalogIntakeChecks
             await Reject(() => writer.InsertNewTournamentData(0, [child, child]));
             Check(await Snapshot(db) == before && bus.Children.Count == sends,
                 "direct child persistence rejects duplicate identities before database effects");
+            var conflict = new TournamentData
+            {
+                Id = FirstId + 1, EventId = FirstId + 40, GameId = 33945,
+                UrlSlug = "tournament/synthetic-conflict/event/duplicate", LastUpdated = DateTime.UtcNow
+            };
+            await Reject(() => writer.InsertNewTournamentData(0, [child, conflict]));
+            Check(await Snapshot(db) == before, "a later batch cannot reparent a stored child or commit its earlier siblings");
         }
 
         // Coordinates are optional, but supplied coordinates must be valid.
@@ -300,10 +311,13 @@ static class CatalogIntakeChecks
             "legacy parent writer no longer creates child placeholders");
         Check(await db.ExecuteScalarAsync<int>("SELECT address_id FROM events WHERE link_id=@id", new { id = legacy.LinkID }) == sharedId,
             "legacy parent writer retains the supplied existing venue");
+        await writer.InsertNewEventsData([Parent(FirstId + 81, region.Id, online: true)]);
+        Check(await db.ExecuteScalarAsync<bool>("SELECT online_tournament AND address_id IS NULL FROM events WHERE link_id=@id",
+            new { id = FirstId + 81 }), "legacy parent writer accepts an online-only parent without a venue");
         var beforeLegacyRejection = await Snapshot(db);
-        await Reject(() => writer.InsertNewEventsData([Parent(FirstId + 81, region.Id, online: true)]));
+        await Reject(() => writer.InsertNewEventsData([Parent(FirstId + 82, region.Id, online: false)]));
         Check(await Snapshot(db) == beforeLegacyRejection,
-            "legacy parent writer rejects absent address and requires the explicit online catalog path");
+            "legacy parent writer rejects an offline parent without a venue");
         foreach (var invalid in new[] { "", "  ", "online", "default", "unknown", "n/a" })
         {
             var before = await Snapshot(db);
@@ -370,6 +384,82 @@ static class CatalogIntakeChecks
         Console.WriteLine($"PASS catalog identity, venue validation, last-good preservation and concurrent address reuse ({assertions} assertions)");
     }
 
+    private static async Task CheckScheduledOnlineIntake(string connection, NpgsqlConnection db, Action<bool, string> check)
+    {
+        // Replay the scheduler's actual JSON through the worker, including the ICommand converter.
+        var scheduleBus = new RecordingBus();
+        using var scheduler = new WorkflowFixture(connection, scheduleBus);
+        await scheduler.DispatchScheduled();
+        var message = scheduleBus.OnlineMessages.Single();
+        using var envelope = JsonDocument.Parse(message);
+        var command = envelope.RootElement.GetProperty("Command").Deserialize<IntakeOnlineEventsCommand>()!;
+        check((int)command.Topic == 105 && command.GameIDs.SequenceEqual(EventRequestConstants.GameIDs)
+            && command.StartDate > 0 && command.EndDate > command.StartDate && command.PerPage > 1,
+            "scheduler dispatches one online intake with the configured games and a date window");
+
+        const int first = FirstId + 200;
+        var online = Node(first, first + 1, null, null, online: true, offline: false);
+        online["addrState"] = online["countryCode"] = null;
+        online["endAt"] = online["registrationClosesAt"] = online["isRegistrationOpen"] = null;
+        online["events"] = new[] { Child(first, first + 1), Child(first, first + 2, "tekken", 49783) };
+        // hasOnlineEvents can also match hybrids. Their parents and children belong to local intake.
+        var hybrids = Enumerable.Range(1, command.PerPage - 1).Select(i =>
+            Node(first + 100 + 2 * i, first + 101 + 2 * i, "7 Hybrid Road", "Savannah", online: true, offline: true));
+        var firstPage = new GraphQlPage([online, .. hybrids]);
+        var lastPage = new GraphQlPage([Node(first + 10, first + 11, "Online", null, online: true, offline: false)]);
+        foreach (var (scenario, page) in new[]
+        {
+            ("partial data", lastPage with { Errors = true }),
+            ("missing data", lastPage with { MissingData = true }),
+            ("missing page metadata", lastPage with { MissingPageInfo = true }),
+            ("wrong page number", lastPage with { ReportedPage = 1 }),
+            ("child claimed by two parents", new GraphQlPage([Node(first + 10, first + 1, null, null, true, false)]))
+        })
+        {
+            var before = await Snapshot(db);
+            var queue = new RecordingBus();
+            using var worker = new WorkflowFixture(connection, queue) { Pages = [firstPage, page], ExpectedOnline = command };
+            var result = await worker.ProcessMessage(message);
+            check(worker.RequestedPages.SequenceEqual([1, 2]), $"online {scenario} reaches the second page exactly once");
+            check(result.Failure is InvalidOperationException or ArgumentException && result.Receiver.Completed.Count == 0
+                && result.Receiver.DeadLetters.Count == 1 && ReferenceEquals(result.Receiver.DeadLetters[0].Message, result.Message)
+                && result.Receiver.DeadLetters[0].Reason == result.Failure.Message, $"online {scenario} preserves failed work");
+            check(await Snapshot(db) == before && queue.Children.Count == 0, $"online {scenario} has no catalog or downstream effects");
+        }
+        {
+            var before = await Snapshot(db);
+            var queue = new RecordingBus();
+            using var worker = new WorkflowFixture(connection, queue) { Pages = [new([])], ExpectedOnline = command };
+            var result = await worker.ProcessMessage(message);
+            check(result.Failure is null && result.Receiver.Completed.SequenceEqual([result.Message]) && result.Receiver.DeadLetters.Count == 0
+                && worker.RequestedPages.SequenceEqual([1]), "valid empty online scan completes exactly once");
+            check(await Snapshot(db) == before && queue.Children.Count == 0, "empty online scan has no catalog or downstream effects");
+        }
+        {
+            var addresses = await db.ExecuteScalarAsync<int>("SELECT count(*) FROM addresses");
+            var queue = new RecordingBus();
+            using var worker = new WorkflowFixture(connection, queue) { Pages = [firstPage, lastPage], ExpectedOnline = command };
+            var result = await worker.ProcessMessage(message);
+            check(result.Failure is null && result.Receiver.Completed.SequenceEqual([result.Message]) && result.Receiver.DeadLetters.Count == 0
+                && worker.RequestedPages.SequenceEqual([1, 2]), "online worker reads two distinct pages and completes exactly once");
+            var parents = await db.QueryAsync<(int Id, bool Online, int? Address)>(
+                "SELECT link_id, online_tournament, address_id FROM events WHERE link_id>=@first ORDER BY link_id", new { first });
+            check(parents.SequenceEqual([(first, true, null), (first + 10, true, null)])
+                && await db.ExecuteScalarAsync<int>("SELECT count(*) FROM addresses") == addresses,
+                "only online-only parents persist, with neither null nor marker venues creating addresses");
+            check(await db.ExecuteScalarAsync<bool>("""
+                SELECT end_time IS NULL AND closing_registration_date IS NULL AND registration_open IS NULL
+                FROM events WHERE link_id=@first
+                """, new { first }), "absent online metadata stays unknown");
+            var children = await db.QueryAsync<(int Parent, int Child)>(
+                "SELECT event_link, id FROM tournament_links WHERE event_link>=@first OR id>=@first ORDER BY id", new { first });
+            check(children.SequenceEqual([(first, first + 1), (first, first + 2), (first + 10, first + 11)]),
+                "each accepted online child retains its own parent across pages");
+            check(queue.Children.Order().SequenceEqual([first + 1, first + 2, first + 11]),
+                "only children of accepted online parents are queued once each");
+        }
+    }
+
     private static EventData Parent(int id, string region, bool online) => new()
     {
         LinkID = id, EventName = "Synthetic catalog " + id, EventDescription = "Catalog regression",
@@ -379,15 +469,20 @@ static class CatalogIntakeChecks
         UrlSlug = "tournament/catalog-regression-" + id, LastUpdate = Start
     };
 
-    private static Dictionary<string, object?> Node(int parent, int child, string? venue, string city, bool? online = false, bool? offline = true) => new()
+    private static Dictionary<string, object?> Node(int parent, int child, string? venue, string? city, bool? online = false, bool? offline = true) => new()
     {
         ["id"] = parent, ["name"] = "Synthetic catalog " + parent, ["countryCode"] = "US", ["addrState"] = "GA",
         ["city"] = city, ["lat"] = null, ["lng"] = null, ["venueAddress"] = venue,
         ["startAt"] = new DateTimeOffset(Start).ToUnixTimeSeconds(), ["endAt"] = new DateTimeOffset(Start.AddHours(4)).ToUnixTimeSeconds(),
         ["registrationClosesAt"] = new DateTimeOffset(Start.AddHours(-1)).ToUnixTimeSeconds(), ["isRegistrationOpen"] = false,
-        ["isOnline"] = online, ["hasOfflineEvents"] = offline, ["slug"] = "tournament/catalog-regression-" + parent,
-        ["events"] = new[] { new { id = child, slug = "tournament/catalog-regression-" + parent + "/event/strive",
-            startAt = new DateTimeOffset(Start.AddHours(1)).ToUnixTimeSeconds(), numEntrants = 16, videogame = new { id = 33945 } } }
+        ["isOnline"] = online, ["hasOnlineEvents"] = online, ["hasOfflineEvents"] = offline, ["slug"] = "tournament/catalog-regression-" + parent,
+        ["events"] = new[] { Child(parent, child) }
+    };
+
+    private static object Child(int parent, int child, string slug = "strive", int game = 33945) => new
+    {
+        id = child, slug = $"tournament/catalog-regression-{parent}/event/{slug}",
+        startAt = new DateTimeOffset(Start.AddHours(1)).ToUnixTimeSeconds(), numEntrants = 16, videogame = new { id = game }
     };
 
     private static Task<string> Snapshot(NpgsqlConnection db) => db.ExecuteScalarAsync<string>("""
@@ -401,7 +496,7 @@ static class CatalogIntakeChecks
     {
         try { await action(); }
         catch (ArgumentException) { return; }
-        throw new Exception("Catalog intake accepted invalid address metadata.");
+        throw new Exception("Expected catalog validation to reject invalid input.");
     }
 
     private static async Task RejectDatabase(Func<Task> action)
@@ -421,16 +516,24 @@ static class CatalogIntakeChecks
     private sealed class RecordingBus : IAzureBusApiService
     {
         public List<int> Children { get; } = [];
+        public List<string> OnlineMessages { get; } = [];
         public Task<bool> SendBatchAsync(string? queueName, string messages)
         {
-            if (queueName != "catalog-regression-player") throw new Exception("Unexpected catalog queue.");
             using var message = JsonDocument.Parse(messages);
-            Children.Add(message.RootElement.GetProperty("Command").GetProperty("TournamentLink").GetInt32());
+            var command = message.RootElement.GetProperty("Command");
+            if (queueName == "catalog-regression-player") Children.Add(command.GetProperty("TournamentLink").GetInt32());
+            else if (queueName == "catalog-regression-event")
+            {
+                if (command.GetProperty("Topic").GetInt32() == (int)CommandRegistry.IntakeOnlineEvents)
+                    OnlineMessages.Add(messages);
+            }
+            else throw new Exception("Unexpected catalog queue.");
             return Task.FromResult(true);
         }
     }
 
-    private sealed record GraphQlPage(Dictionary<string, object?>[] Nodes, bool Errors = false, bool MissingData = false, bool MissingPageInfo = false, HttpStatusCode Status = HttpStatusCode.OK);
+    private sealed record GraphQlPage(Dictionary<string, object?>[] Nodes, bool Errors = false, bool MissingData = false,
+        bool MissingPageInfo = false, HttpStatusCode Status = HttpStatusCode.OK, int? ReportedPage = null);
     private sealed record WorkerResult(ServiceBusReceivedMessage Message, SettlementReceiver Receiver, Exception? Failure);
 
     private sealed class SettlementReceiver : ServiceBusReceiver
@@ -459,6 +562,7 @@ static class CatalogIntakeChecks
         private readonly EventQueryService _query;
         public Dictionary<string, object?>[] Nodes { get; set; } = [];
         public GraphQlPage[]? Pages { get; set; }
+        public IntakeOnlineEventsCommand? ExpectedOnline { get; init; }
         public bool GraphQlErrors { get; set; }
         public int QueryCount { get; private set; }
         public List<int> RequestedPages { get; } = [];
@@ -468,6 +572,7 @@ static class CatalogIntakeChecks
             var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["GraphQLSettings:EventBearer"] = "synthetic-catalog-token",
+                ["ServiceBusSettings:EventReceivedQueue"] = "catalog-regression-event",
                 ["ServiceBusSettings:PlayerReceivedQueue"] = "catalog-regression-player"
             }).Build();
             _http = new HttpClient(new Transport(this));
@@ -483,21 +588,25 @@ static class CatalogIntakeChecks
 
         public Task<int> ImportParent(int id) => _operations.IntakeTournamentIdData(new LinkTournamentByEventIdCommand { EventLinkId = id, Topic = default });
         public Task<AddressData> ReadAddress(int id) => _query.GetAddressById(id);
-        public async Task<WorkerResult> ProcessLocationMessage()
+        public Task DispatchScheduled() => new ScheduledIntakeService(_operations, _query, null!, null!, null!)
+            .RunEventIntakeScheduler(CancellationToken.None);
+        public Task<WorkerResult> ProcessLocationMessage()
         {
-            using var services = new ServiceCollection().AddSingleton<IEventOperations>(_operations).BuildServiceProvider();
-            await using var client = new MemoryBus();
-            await using var receiver = new SettlementReceiver();
-
-            using var worker = new EventReceivedWorker(NullLogger<EventReceivedWorker>.Instance, new ConfigurationBuilder().Build(),
-                client, new EventHandlerFactory(services), new OperationLogger(new NoOpOperationSink(), new OperationDataPolicy()));
             var command = new IntakeEventsByLocationCommand
             {
                 PerPage = 1, StateCode = "GA", StartDate = (int)new DateTimeOffset(Start.AddDays(-1)).ToUnixTimeSeconds(),
                 EndDate = (int)new DateTimeOffset(Start.AddDays(1)).ToUnixTimeSeconds(), Topic = CommandRegistry.IntakeEventsByLocation
             };
-            var message = ServiceBusModelFactory.ServiceBusReceivedMessage(
-                body: new BinaryData(JsonSerializer.Serialize(new { MessagePriority = 0, Command = command })), messageId: "catalog-location-regression");
+            return ProcessMessage(JsonSerializer.Serialize(new { MessagePriority = 0, Command = command }));
+        }
+        public async Task<WorkerResult> ProcessMessage(string body)
+        {
+            using var services = new ServiceCollection().AddSingleton<IEventOperations>(_operations).BuildServiceProvider();
+            await using var client = new MemoryBus();
+            await using var receiver = new SettlementReceiver();
+            using var worker = new EventReceivedWorker(NullLogger<EventReceivedWorker>.Instance, new ConfigurationBuilder().Build(),
+                client, new EventHandlerFactory(services), new OperationLogger(new NoOpOperationSink(), new OperationDataPolicy()));
+            var message = ServiceBusModelFactory.ServiceBusReceivedMessage(body: new BinaryData(body), messageId: "catalog-regression");
             // Reflection enters the production callback without starting a listener.
             // SDK args/settlement, command parsing, factory and workflow remain real.
             var handler = typeof(EventReceivedWorker).GetMethod("MessageHandler", BindingFlags.Instance | BindingFlags.NonPublic)
@@ -528,19 +637,32 @@ static class CatalogIntakeChecks
                 if (!query.Contains("tournaments(", StringComparison.Ordinal) || !query.Contains("hasOfflineEvents", StringComparison.Ordinal))
                     throw new Exception("Catalog query must request the attendance evidence used for venue validation.");
                 fixture.QueryCount++;
-                var pageNumber = body.RootElement.GetProperty("variables").TryGetProperty("pagenum", out var pageValue) ? pageValue.GetInt32() : 1;
+                var variables = body.RootElement.GetProperty("variables");
+                if (fixture.ExpectedOnline is { } expected)
+                {
+                    var compact = string.Concat(query.Where(c => !char.IsWhiteSpace(c)));
+                    if (!compact.Contains("page:$pagenum") || !compact.Contains("hasOnlineEvents:true")
+                        || !compact.Contains("videogameIds:$videogameIds") || compact.Contains("addrState:")
+                        || !compact.Contains("afterDate:$yearStart") || !compact.Contains("beforeDate:$yearEnd")
+                        || variables.GetProperty("yearStart").GetInt32() != expected.StartDate
+                        || variables.GetProperty("yearEnd").GetInt32() != expected.EndDate
+                        || variables.GetProperty("perPage").GetInt32() != expected.PerPage
+                        || !variables.GetProperty("videogameIds").EnumerateArray().Select(id => id.GetInt32()).SequenceEqual(expected.GameIDs))
+                        throw new Exception("Online intake must page by game and date without a state filter.");
+                }
+                var pageNumber = variables.TryGetProperty("pagenum", out var pageValue) ? pageValue.GetInt32() : 1;
                 fixture.RequestedPages.Add(pageNumber);
                 if (fixture.Pages is { } pages && (pageNumber < 1 || pageNumber > pages.Length))
-                    throw new Exception("Unexpected location page request.");
+                    throw new Exception("Unexpected catalog page request.");
                 var page = fixture.Pages?[pageNumber - 1];
                 if (page is { Status: not HttpStatusCode.OK })
                     return new HttpResponseMessage(page.Status) { Content = new StringContent("Synthetic location rate limit", Encoding.UTF8, "text/plain") };
                 var nodes = page?.Nodes ?? fixture.Nodes;
                 var total = fixture.Pages?.Sum(item => item.Nodes.Length) ?? nodes.Length;
-                var perPage = body.RootElement.GetProperty("variables").TryGetProperty("perPage", out var sizeValue) ? sizeValue.GetInt32() : 10;
+                var perPage = variables.TryGetProperty("perPage", out var sizeValue) ? sizeValue.GetInt32() : 10;
                 var response = new { data = page?.MissingData == true ? null : new { tournaments = new { nodes,
                     pageInfo = page?.MissingPageInfo == true ? null : new { total,
-                        totalPages = total == 0 ? 0 : fixture.Pages?.Length ?? 1, page = pageNumber, perPage } } },
+                        totalPages = total == 0 ? 0 : fixture.Pages?.Length ?? 1, page = page?.ReportedPage ?? pageNumber, perPage } } },
                     errors = (page?.Errors ?? fixture.GraphQlErrors) ? new[] { new { message = "Synthetic partial catalog response" } } : null };
                 return new HttpResponseMessage(HttpStatusCode.OK)
                 {

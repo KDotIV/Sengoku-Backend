@@ -310,7 +310,7 @@ static class ProviderBoundaryChecks
         Check(transport.Calls == 2, "authorized sends occur exactly once");
         await Status(HttpMethod.Get, "/api/exclusights/GetDiscordGuilds", HttpStatusCode.OK, "Admin");
 
-        foreach (var path in new[] { "/api/events/IntakeEventsByLocation", "/api/events/IntakeNewRegion",
+        foreach (var path in new[] { "/api/events/IntakeEventsByLocation", "/api/events/IntakeOnlineEvents", "/api/events/IntakeNewRegion",
             "/api/events/IntakeTournamentsByGameIds", "/api/events/LinkTournamentByEventIdCommand",
             "/api/players/IntakePlayersByTournament", "/api/players/OnboardPreviousTournamentDataByPlayer" })
         {
