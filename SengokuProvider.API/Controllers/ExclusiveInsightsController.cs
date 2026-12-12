@@ -1,6 +1,7 @@
+using System.Text.Json;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using SengokuDispatcher.Library.Services.Remote;
-using Microsoft.AspNetCore.Authorization;
 
 namespace SengokuProvider.API.Controllers;
 
@@ -26,6 +27,7 @@ public sealed class ExclusiveInsightsController(DispatcherClient dispatcher) : C
         try
         {
             using var response = await dispatcher.Send(method, "internal/exclusights/" + action + Request.QueryString, null, ct);
+            if (!response.IsSuccessStatusCode) return await ForwardError(response, ct);
             return new ContentResult
             {
                 StatusCode = (int)response.StatusCode,
@@ -37,5 +39,24 @@ public sealed class ExclusiveInsightsController(DispatcherClient dispatcher) : C
         {
             return Problem("Dispatcher communication is unavailable.", statusCode: 503);
         }
+    }
+
+    private async Task<IActionResult> ForwardError(HttpResponseMessage response, CancellationToken ct)
+    {
+        // Preserve the JSON contract without serving gateway error pages under Provider's origin.
+        var status = (int)response.StatusCode;
+        var mediaType = response.Content.Headers.ContentType?.MediaType;
+        if (string.Equals(mediaType, "application/json", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(mediaType, "application/problem+json", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                var error = await response.Content.ReadFromJsonAsync<JsonElement>(ct);
+                return new JsonResult(error) { StatusCode = status, ContentType = mediaType };
+            }
+            catch (JsonException) { }
+            catch (InvalidOperationException ex) when (ex.InnerException is ArgumentException) { } // invalid charset
+        }
+        return Problem("Dispatcher communication is unavailable.", statusCode: status);
     }
 }

@@ -52,6 +52,7 @@ Check((await discord.Send(webhook, digest, default)).Status == "InvalidDestinati
 Console.WriteLine("PASS filter validation, Southeast preset, safe webhook URLs, Discord formatting, acknowledgements and rate limits");
 await WebhookConnectionChecks.Run();
 await DispatcherChecks.Run();
+await IntakeWorkerChecks.Run();
 await ProviderBoundaryChecks.Run();
 if (args.Length < 1) { Console.WriteLine("SKIP PostgreSQL checks: pass appsettings path to use a disposable test schema."); return; }
 await ScheduleAndConnectionChecks.Run(args[0]);

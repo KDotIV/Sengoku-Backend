@@ -1,6 +1,11 @@
 # Legacy league API authorization
 
-Updated November 27, 2026. These rules apply to Provider's `/api/leagues` routes. They do not replace Dispatcher service-to-service authentication or add organization membership roles.
+Updated December 12, 2026. These rules apply to Provider's `/api/leagues` routes. They do not replace Dispatcher service-to-service authentication or add organization membership roles.
+
+The Admin `SendLeaderboardUpdateMessage` action preserves Dispatcher gateway and
+rate-limit status codes and keeps the existing `{ "response": "..." }` error shape.
+A transport failure with no HTTP response returns 503. The action makes one attempt.
+Check the destination before repeating an ambiguous send.
 
 All legacy routes require a cookie session by default. All unsafe HTTP methods require `X-CSRF-TOKEN`, validated by the controller's `AutoValidateAntiforgeryToken` filter. Public browsing is explicitly allowlisted. JSON payloads and query parameters do not establish ownership.
 

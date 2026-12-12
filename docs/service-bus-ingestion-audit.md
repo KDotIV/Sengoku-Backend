@@ -1,5 +1,97 @@
 # Service Bus intake reliability and concurrency audit
 
+## December 12 P1 intake safeguards
+
+Implemented locally after the [QA concurrency review](#december-12-concurrency-decision).
+Deployment requires the existing private migration 006 and matching Provider and
+Dispatcher builds. No new migration is required. Keep polling disabled and intake
+concurrency at one. The QA numbers below predate these changes.
+
+### Message handling
+
+[MessageOperation](../SengokuDispatcher.Library/Handlers/MessageOperation.cs) creates
+and disposes a dependency scope for each valid Event, Player or Legend message.
+The processor owns lock renewal for up to 30 minutes. The callback also observes
+cancellation, lock loss and that deadline. Prefetch is zero. Auto-completion stays
+off. Comms delivery has a separate processor and remains unchanged.
+
+| Outcome | Worker action |
+| --- | --- |
+| Verified success, including a valid empty search | Complete once. A catalog player job requires durable completion first. |
+| Invalid command, unsupported operation, rejected input or reported partial failure | Dead-letter with a fixed reason. Keep payloads and exception details out of the reason. |
+| Retryable download, database or transport failure on a legacy command | Abandon once for broker redelivery within that queue's delivery limit. |
+| Catalog player handler fails after claiming its receipt | Block the receipt and dead-letter for review. The receipt protects against replay of possible effects. |
+| Cancellation or lost ownership | Stop processing. Never acknowledge unfinished work. |
+| Broker acknowledgement fails | Record `Message.SettlementUnknown`. Leave the outcome unresolved. Do not request a second settlement. |
+
+After an ambiguous acknowledgement, reconcile durable state before any manual replay.
+The [pinned SDK receiver](https://github.com/Azure/azure-sdk-for-net/blob/Azure.Messaging.ServiceBus_7.20.1/sdk/servicebus/Azure.Messaging.ServiceBus/src/Processor/ReceiverManager.cs#L205-L245)
+can abandon an unsettled delivery when the callback throws. The handler records an
+unconfirmed acknowledgement as a failed operation and returns to the processor.
+Legacy commands still require idempotent handlers on subsequent deliveries.
+
+### Start.gg request budget
+
+[RequestThrottler](../SengokuProvider.Library/Services/Common/RequestThrottler.cs)
+counts service-credential requests, including retries, in a rolling 60-second
+window per running host. `GraphQLSettings__RequestsPerMinute` accepts 1 through
+80 and defaults to 80, matching the [published limit](https://developer.start.gg/docs/rate-limits/).
+Each session selects the bearer on the outgoing request. A 429 delays other
+sessions in the same host. An excessive Retry-After fails the waiting call
+without sending early. User OAuth verification is independent.
+
+For a shared quota, divide the budget between Provider, Dispatcher and any extra
+replicas before increasing traffic. For example, two instances at 40 each share
+an 80-request allowance. There is no distributed counter. Recheck this allocation
+when scaling. No live values were changed.
+
+The parent lookup rejects exhausted throttling and mismatched IDs. Game searches
+and player history now pass the requested [tournament](https://smashgg-schema.netlify.app/reference/tournamentquery.doc.html)
+and [user event](https://smashgg-schema.netlify.app/reference/usereventspaginationquery.doc)
+page numbers. The importer validates page counts and identities before writing.
+Public schema introspection returned HTTP 400. The local verification used the
+published schema and synthetic responses.
+
+### Player ownership and team review
+
+[PlayerOperations](../SengokuDispatcher.Library/Workflows/Players/PlayerOperations.cs)
+takes a database timestamp before the download and releases the connection.
+[PlayerIntakeService](../SengokuDispatcher.Library/Services/Players/PlayerIntakeService.cs)
+resolves canonical player IDs and writes the bracket's players and available
+standings in one short transaction. It locks tournament and player records in
+order, retries conflicting ID allocations within a bound and checks entrant
+ownership. Older captures cannot overwrite newer rows. Missing historical
+tournaments request repair after rollback and leave the original job failed.
+
+One entrant can own only one player standing. When a team appears, hold the
+capture before saving any player or standing, including preceding singles.
+For migration 006 jobs, look for `blocked_at IS NOT NULL`, `completed_at IS NULL`
+and `last_error = 'TeamEntrantUnsupported'`. Legacy messages carry the same
+dead-letter reason. The existing catalog and last good standings remain intact.
+Do not resume these jobs while the bracket still requires multiple owners.
+The scheduled standings refresh runs without a receipt. It records each held
+bracket as `PlayerIntake.Held` with its `TournamentLink` and `ReasonCode`,
+continues other brackets and reports the incomplete run as a failure.
+
+### Release checks
+
+Both hosts use the updated Dispatcher registrations. Custom consumers that
+implement `IPlayerIntakeService` must add the capture clock, atomic save and
+cancellable standings methods when upgrading. Consumers that construct intake
+workers directly must provide a scope factory. Existing package pins are unchanged.
+
+The [callback tests](../tests/EventFeeds.Tests/IntakeWorkerChecks.cs) overlap
+synthetic callbacks and exercise lock loss, cancellation and ambiguous settlement.
+The [writer tests](../tests/LocalEnvironment/PlayerWriteChecks.cs) cover concurrent
+insertions, ID collisions, opposing batch order, stale data and transaction rollback.
+PostgreSQL 16.15 passed four runs of the 22 writer assertions. The full Docker
+suite uses PostgreSQL 18, stubbed Start.gg and a local broker.
+
+After a coordinated QA deployment, compare final outcomes, receipt state, actual
+standings, 429s, lock loss and queue depth against a comparable workload. Reconcile
+historical dead letters separately. The worker changes do not replay those messages
+or authorize a concurrency increase.
+
 ## December 12 follow-up on catalog player jobs
 
 The incident and remaining priorities below describe the earlier implementation.
@@ -128,6 +220,121 @@ establish whether a pre-006 message was delivered. Only after review and QA auth
 pass the approved subset and a fourth argument of `true` to enqueue missing work.
 Read the results again and follow each returned job ID through receipt completion.
 No blanket backfill or tournament re-import is required.
+
+## December 12 concurrency decision
+
+**Keep intake at one callback per queue.** At the reviewed QA revision `8f20f83`,
+migration 006 protected repeat deliveries of a catalog receipt. Two different
+brackets could still update the same player. Each worker reused one dependency
+scope with mutable player workflow state and a GraphQL client that changed its
+authorization header during a pause. See the [local P1 changes](#december-12-p1-intake-safeguards)
+for the fixes awaiting deployment.
+
+### QA evidence
+
+Read-only checks on December 12 used the `alexandria-worker-qa` management plane and
+`sengoku-dispatcher` Application Insights. Queue depth is a point-in-time count around
+16:02 Eastern. The totals cover December 11 21:00 UTC through December 12 21:00 UTC,
+excluding the end time. That window spans deployments. The last hour had no observed
+Event or Player completions. These observations cannot establish throughput under load.
+
+| Queue | Active | Dead letters | Incoming | Outgoing | Completed | Abandoned |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Event | 0 | 308 | 425 | 435 | 285 | 6 |
+| Player | 0 | 1 | 7,186 | 7,193 | 7,185 | 1 |
+| Legend | 0 | 0 | — | 0 | — | — |
+| Comms | 0 | 4 | 13,090 | 13,090 | 13,090 | — |
+
+Azure Monitor used hourly totals of `IncomingMessages`, `OutgoingMessages`,
+`CompleteMessage` and `AbandonMessage` by `EntityName`. A dash means no series.
+Dead letters may predate the window. No message was peeked, received or replayed.
+
+| Final operation | Succeeded | CompletedWithFailures | Failed | Cancelled | Success p95 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Event | 284 | 1 | 144 | 1 | 4.87 s |
+| Player | 7,091 | 94 | 1 | 1 | 1.55 s |
+
+All 94 Player operations with failed stages included HTTP 429. The dependency label
+was `Http`, so the aggregate cannot identify the remote service or prove lost rows.
+Ten failed Event operations and one Event completion with failures also included
+429. Of the 144 Event failures, 116 recorded `Npgsql.PostgresException` during
+`EventIntakeService.InsertEventCatalogData`, last seen at 18:53:59 UTC, before
+the `8f20f83` deployment. A single Player failure recorded the same exception type
+in `PlayerIntakeService.InsertNewPlayerData`. Neither SQLSTATE nor the specific
+constraint is established here. These groups can overlap. No final Legend records
+matched. Review receipts and persisted standings before considering replay.
+
+### Findings before the local P1 changes
+
+1. Fix the [parent lookup](../SengokuDispatcher.Library/Workflows/Events/EventOperations.cs)
+   that exhausts three 429 responses and returns null. The caller converts that to
+   zero and [EventReceivedWorker](../SengokuDispatcher.Library/Handlers/EventReceivedWorker.cs)
+   can complete the message. Preserve legitimate empty searches. Separate handler
+   failures, cancellation and ambiguous acknowledgements on the legacy paths.
+2. Give each callback a fresh scope and isolate request authentication. Coordinate
+   the upstream request budget across scopes. A separate sleep per callback will
+   not bound aggregate traffic. Protect overlapping player batches and stale
+   standings writes in the database, including legacy commands without receipts.
+3. Exercise real concurrent callbacks, lost locks and late redelivery. The
+   [in-memory broker](../tests/LocalEnvironment/MemoryBus.cs) serializes callbacks.
+   After passing those checks, trial **Player only** from one to two with prefetch
+   zero and compare backlog age, 429s, failed stages, dead letters, lock loss and
+   database contention. Stop on regressions. Leave Event, Legend and Comms unchanged.
+
+### December 12 KQL
+
+The last-hour check is included in this 24-hour query. Each operation contributes
+its latest final record.
+
+```kusto
+customEvents
+| where timestamp >= datetime(2026-12-11T21:00:00Z) and timestamp < datetime(2026-12-12T21:00:00Z)
+| where name == 'Sengoku.Operation' and tobool(customDimensions.IsFinal)
+| extend Id=tostring(customDimensions.OperationId), Title=tostring(customDimensions.Title),
+    Status=tostring(customDimensions.Status), Ms=todouble(customDimensions.DurationMs)
+| where isnotempty(Id) and Title in ('EventReceived.Process','PlayerReceived.Process','LegendReceived.Process')
+| summarize arg_max(timestamp, *) by Id
+| summarize Observed=count(), Last=max(timestamp), LastHour=countif(timestamp >= datetime(2026-12-12T20:00:00Z)), P95ms=percentile(Ms,95), MaxMs=max(Ms) by Title,Status
+| order by Title asc, Status asc
+```
+
+Join all parts for affected operations. Count each operation once per dependency
+and status code, even if retries produce several stages.
+
+```kusto
+let intake = customEvents
+| where timestamp >= datetime(2026-12-11T21:00:00Z) and timestamp < datetime(2026-12-12T21:00:00Z)
+| where name == 'Sengoku.Operation'
+| extend Id=tostring(customDimensions.OperationId), Title=tostring(customDimensions.Title)
+| where isnotempty(Id) and Title in ('EventReceived.Process','PlayerReceived.Process','LegendReceived.Process');
+let issues = intake
+| where tobool(customDimensions.IsFinal)
+| summarize arg_max(timestamp, *) by Id
+| extend Status=tostring(customDimensions.Status)
+| where Status != 'Succeeded'
+| project Id,Status;
+intake
+| join kind=inner issues on Id
+| mv-expand stage=parse_json(tostring(customDimensions.Stages))
+| where tostring(stage.Status) in ('Failed','Cancelled','Incomplete')
+| where tostring(stage.Title) == 'Dependency.Http' or tostring(stage.Data.ErrorType) == 'Npgsql.PostgresException'
+| extend Kind=iff(tostring(stage.Title) == 'Dependency.Http','HTTP','PostgreSQL'),
+    Code=toint(stage.Data.HttpStatusCode), Dependency=tostring(stage.Data.Dependency)
+| summarize Last=max(timestamp) by Title,Status,Kind,Code,Dependency,Id
+| summarize Operations=count(), Latest=max(Last) by Title,Status,Kind,Code,Dependency
+| order by Operations desc
+```
+
+For the failing method breakdown, replace the lines after the stage status filter
+in the preceding query with the following.
+
+```kusto
+| extend Stage=tostring(stage.Title), Error=tostring(stage.Data.ErrorType)
+| summarize by Title,Status,Stage,Error,Id
+| summarize Operations=count() by Title,Status,Stage,Error
+| order by Operations desc
+| take 20
+```
 
 ## December 6 audit
 

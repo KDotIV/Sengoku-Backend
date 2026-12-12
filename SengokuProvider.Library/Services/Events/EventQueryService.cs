@@ -1,5 +1,4 @@
 using GraphQL.Client.Http;
-using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using Npgsql;
 using NpgsqlTypes;
@@ -476,47 +475,7 @@ namespace SengokuProvider.Library.Services.Events
                     tournamentId = eventId,
                 }
             };
-            bool success = false;
-            int retryCount = 0;
-            const int maxRetries = 3;
-            const int delay = 1000;
-
-            while (!success && retryCount < maxRetries)
-            {
-                await _requestThrottler.WaitIfPaused();
-                try
-                {
-                    var response = await _client.SendQueryAsync<JObject>(request);
-                    if (response.Data == null) throw new Exception("Failed to retrieve tournament data.");
-
-                    var tempJson = JsonConvert.SerializeObject(response.Data, Formatting.Indented);
-                    var eventData = JsonConvert.DeserializeObject<EventGraphQLResult>(tempJson);
-
-                    success = true;
-                    return eventData;
-                }
-                catch (GraphQLHttpRequestException ex) when (ex.StatusCode == HttpStatusCode.TooManyRequests)
-                {
-                    OperationLog.Event("Dependency.Retry", ("Retryable", true));
-                    var errorContent = ex.Content;
-                    Console.WriteLine($"Rate limit exceeded: {errorContent}");
-                    retryCount++;
-                    if (retryCount >= maxRetries)
-                    {
-                        Console.WriteLine("Max retries reached. Pausing further requests.");
-                        await _requestThrottler.PauseRequests(_client);
-                    }
-                    Console.WriteLine($"Too many requests. Retrying in {delay}ms... Attempt {retryCount}/{maxRetries}");
-                    await Task.Delay(delay);
-                }
-                catch (Exception ex)
-                {
-                    OperationLog.Failure(ex);
-                    Console.WriteLine(ex.Message + ": " + ex.StackTrace);
-                    throw;
-                }
-            }
-            return null;
+            return await DownloadEvent<EventGraphQLResult>(request);
         }
         public async Task<List<TournamentData>> GetTournamentLinksByUrl(string eventLinkSlug, int[]? gameIds = default)
         {
@@ -543,47 +502,30 @@ namespace SengokuProvider.Library.Services.Events
                     tourneySlug = eventLinkSlug,
                 }
             };
-            bool success = false;
-            int retryCount = 0;
-            const int maxRetries = 3;
-            const int delay = 1000;
+            return await DownloadEvent<TournamentsBySlugGraphQLResult>(request);
+        }
 
-            while (!success && retryCount < maxRetries)
+        private async Task<T> DownloadEvent<T>(GraphQLHttpRequest request) where T : class
+        {
+            var session = _requestThrottler.CreateSession(_client);
+            for (var attempt = 1; ; attempt++)
             {
-                await _requestThrottler.WaitIfPaused();
                 try
                 {
-                    var response = await _client.SendQueryAsync<JObject>(request);
-                    if (response.Data == null) throw new Exception("Failed to retrieve tournament data.");
-
-                    var tempJson = JsonConvert.SerializeObject(response.Data, Formatting.Indented);
-                    var eventData = JsonConvert.DeserializeObject<TournamentsBySlugGraphQLResult>(tempJson);
-
-                    success = true;
-                    return eventData;
+                    var response = await session.SendQueryAsync<JObject>(request);
+                    if (response.Errors is { Length: > 0 } || response.Data == null)
+                        throw new InvalidOperationException("Start.gg returned an incomplete tournament response.");
+                    return response.Data.ToObject<T>()
+                        ?? throw new InvalidOperationException("Start.gg returned invalid tournament data.");
                 }
-                catch (GraphQLHttpRequestException ex) when (ex.StatusCode == HttpStatusCode.TooManyRequests)
+                catch (GraphQLHttpRequestException ex) when (attempt < 3 && ex.StatusCode == HttpStatusCode.TooManyRequests)
                 {
-                    OperationLog.Event("Dependency.Retry", ("Retryable", true));
-                    var errorContent = ex.Content;
-                    Console.WriteLine($"Rate limit exceeded: {errorContent}");
-                    retryCount++;
-                    if (retryCount >= maxRetries)
-                    {
-                        Console.WriteLine("Max retries reached. Pausing further requests.");
-                        await _requestThrottler.PauseRequests(_client);
-                    }
-                    Console.WriteLine($"Too many requests. Retrying in {delay}ms... Attempt {retryCount}/{maxRetries}");
-                    await Task.Delay(delay);
-                }
-                catch (Exception ex)
-                {
-                    OperationLog.Failure(ex);
-                    Console.WriteLine(ex.Message + ": " + ex.StackTrace);
-                    throw;
+                    // All sessions honor the shared Retry-After before the next send.
+                    if (ex.ResponseHeaders?.RetryAfter?.Delta > TimeSpan.FromMinutes(1) ||
+                        ex.ResponseHeaders?.RetryAfter?.Date > DateTimeOffset.UtcNow.AddMinutes(1)) throw;
+                    OperationLog.Event("Dependency.Retry", ("Retryable", true), ("Attempt", attempt));
                 }
             }
-            return null;
         }
         public async Task<List<AddressEventResult>> GetLocalEventsByLeagueRegions(int[] leagueIds, string[] regions, int page)
         {

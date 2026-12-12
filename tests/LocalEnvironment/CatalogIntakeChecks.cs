@@ -98,8 +98,8 @@ static class CatalogIntakeChecks
             Check(await Snapshot(db) == before && bus.Children.Count == sends, "partial GraphQL data causes no catalog or queue effects");
         }
 
-        // Enter the real worker callback: an incomplete later page must reach its
-        // existing dead-letter path, never Complete or persist the earlier page.
+        // Enter the real worker callback. A failed later page must preserve the
+        // original message for retry or review and never persist earlier pages.
         foreach (var incomplete in new[] { "errors", "missingData", "missingPageInfo", "missingChildren" })
         {
             var before = await Snapshot(db);
@@ -123,9 +123,8 @@ static class CatalogIntakeChecks
 
             Check(result.Failure is InvalidOperationException { InnerException: null } && result.Failure.Message == expectedMessage,
                 "incomplete later location page propagates its original exception type/message through the worker");
-            Check(result.Receiver.Completed.Count == 0 && result.Receiver.DeadLetters.Count == 1 &&
-                ReferenceEquals(result.Receiver.DeadLetters[0].Message, result.Message) && result.Receiver.DeadLetters[0].Reason == expectedMessage,
-                "incomplete location capture never completes and preserves the original work in the existing dead-letter path");
+            Check(result.Preserved(retryable: incomplete != "errors"),
+                "incomplete location downloads are abandoned and explicit GraphQL errors dead-lettered safely");
             int[] attempts = incomplete == "errors" ? [1, 2] : [1, 2, 2, 2];
             Check(location.QueryCount == attempts.Length && location.RequestedPages.SequenceEqual(attempts),
                 "incomplete downloads retry only the failed page, explicit GraphQL errors propagate immediately");
@@ -145,13 +144,30 @@ static class CatalogIntakeChecks
             var result = await location.ProcessLocationMessage();
             Check(result.Failure is GraphQLHttpRequestException { StatusCode: HttpStatusCode.TooManyRequests },
                 "exhausted later-page throttling preserves the original HTTP429 failure");
-            Check(result.Receiver.Completed.Count == 0 && result.Receiver.DeadLetters.Count == 1 &&
-                ReferenceEquals(result.Receiver.DeadLetters[0].Message, result.Message) && result.Receiver.DeadLetters[0].Reason == result.Failure?.Message,
-                "exhausted location throttling dead-letters the original work and never completes");
+            Check(result.Preserved(retryable: true), "exhausted location throttling abandons the original work once");
             Check(location.QueryCount == 4 && location.RequestedPages.SequenceEqual([1, 2, 2, 2]),
                 "location retries are bounded to three attempts at the failed page and never advance beyond it");
             Check(await Snapshot(db) == before && queue.Children.Count == 0,
                 "exhausted later-page throttling writes no catalog data and sends no player work");
+        }
+
+        {
+            var before = await Snapshot(db);
+            var queue = new RecordingBus();
+            using var parent = new WorkflowFixture(connection, queue)
+            {
+                Pages = [new([], Status: HttpStatusCode.TooManyRequests, RetryAfter: 1)]
+            };
+            var result = await parent.ProcessMessage(JsonSerializer.Serialize(new
+            {
+                MessagePriority = 0,
+                Command = new LinkTournamentByEventIdCommand { EventLinkId = FirstId + 4, Topic = CommandRegistry.LinkTournamentByEvent }
+            }));
+            Check(result.Failure is GraphQLHttpRequestException { StatusCode: HttpStatusCode.TooManyRequests } &&
+                result.Preserved(retryable: true) && parent.QueryCount == 3,
+                "exhausted parent-link throttling cannot masquerade as a valid empty result");
+            Check(await Snapshot(db) == before && queue.Children.Count == 0,
+                "a throttled parent-link lookup leaves the catalog and queue unchanged");
         }
 
         // Complete multi-page and empty scans remain successful worker no-error paths.
@@ -186,7 +202,7 @@ static class CatalogIntakeChecks
 
         await CheckPageRecovery(connection, db, region.Name, Check);
         await CheckVenueConflicts(connection, db, region.Name, Check);
-        await CheckScheduledOnlineIntake(connection, db, Check);
+        await CheckScheduledIntake(connection, db, region.Name, Check);
 
         // A real child may legitimately share an integer with an unrelated parent.
         fixture.Nodes = [Node(FirstId + 10, FirstId + 20, venue, region.Name)];
@@ -475,22 +491,30 @@ static class CatalogIntakeChecks
             "a repeated capture preserves the pending job identity used for delivery deduplication");
     }
 
-    private static async Task CheckScheduledOnlineIntake(string connection, NpgsqlConnection db, Action<bool, string> check)
+    private static async Task CheckScheduledIntake(string connection, NpgsqlConnection db, string city, Action<bool, string> check)
     {
         // Replay the scheduler's actual JSON through the worker, including the ICommand converter.
         var scheduleBus = new RecordingBus();
         using var scheduler = new WorkflowFixture(connection, scheduleBus);
-        await scheduler.DispatchScheduled();
+        // The fixture starts 13 days and 22 hours after dispatch, beyond the old
+        // horizon and beyond a cutoff rounded down to midnight on day 14.
+        var cutoff = new DateTimeOffset(Start.AddHours(2));
+        await scheduler.DispatchScheduled(new ScheduleClock(cutoff.AddDays(-14)));
         var message = scheduleBus.OnlineMessages.Single();
         using var envelope = JsonDocument.Parse(message);
         var command = envelope.RootElement.GetProperty("Command").Deserialize<IntakeOnlineEventsCommand>()!;
         check((int)command.Topic == 105 && command.GameIDs.SequenceEqual(EventRequestConstants.GameIDs)
-            && command.StartDate > 0 && command.EndDate > command.StartDate && command.PerPage > 1,
-            "scheduler dispatches one online intake with the configured games and a date window");
+            && command.StartDate > 0 && command.EndDate == cutoff.ToUnixTimeSeconds() && command.PerPage > 1,
+            "scheduler dispatches one online intake with the configured games and the full 14-day horizon");
+        check(scheduleBus.LocationMessages.Count == 50 && scheduleBus.LocationMessages.All(item =>
+            (int)item.Command.Topic == 103 && item.Command.StartDate == command.StartDate && item.Command.EndDate == command.EndDate),
+            "the serialized state and online commands share the same time window");
         // TNS rotates tournament IDs and short links. The stable discovery keys are the game IDs.
         int[] tnsGames = [33945, 49783, 37, 43868, 64423, 18, 107706, 114292];
         check(tnsGames.All(game => command.GameIDs.Count(id => id == game) == 1),
             "the scheduled message includes each weekly TNS game exactly once");
+        check(command.GameIDs.Count(id => id == 73221) == 1 && command.GameIDs.Count(id => id == 48548) == 1,
+            "the online search also covers Fatal Fury and Granblue for Junes");
 
         const int first = FirstId + 200;
         var online = Node(first, first + 1, null, null, online: true, offline: false);
@@ -517,9 +541,9 @@ static class CatalogIntakeChecks
             var result = await worker.ProcessMessage(message);
             int[] attempts = page.MissingData || page.MissingPageInfo ? [1, 2, 2, 2] : [1, 2];
             check(worker.RequestedPages.SequenceEqual(attempts), $"online {scenario} retries only incomplete downloads");
-            check(result.Failure is InvalidOperationException or ArgumentException && result.Receiver.Completed.Count == 0
-                && result.Receiver.DeadLetters.Count == 1 && ReferenceEquals(result.Receiver.DeadLetters[0].Message, result.Message)
-                && result.Receiver.DeadLetters[0].Reason == result.Failure.Message, $"online {scenario} preserves failed work");
+            check(result.Failure is InvalidOperationException or ArgumentException &&
+                result.Preserved(retryable: page.MissingData || page.MissingPageInfo || page.ReportedPage.HasValue),
+                $"online {scenario} preserves failed work");
             check(await Snapshot(db) == before && queue.Children.Count == 0, $"online {scenario} has no catalog or downstream effects");
         }
         {
@@ -558,7 +582,7 @@ static class CatalogIntakeChecks
         // Junes reads edition identities and distinct linked game IDs without a venue or games-table join.
         const int start = first + 500;
         // A second Tōkon edition must keep its own parent and brackets in the same search window.
-        int[] editionGames = [.. tnsGames, 107706];
+        int[] editionGames = [.. tnsGames, 107706, 48548, 73221];
         var week = editionGames.Select((game, i) =>
         {
             var parent = start + 3 * i;
@@ -568,13 +592,17 @@ static class CatalogIntakeChecks
             return node;
         }).ToArray();
         var weeklyQueue = new RecordingBus();
-        using var weeklyWorker = new WorkflowFixture(connection, weeklyQueue) { Nodes = week, ExpectedOnline = command };
+        using var weeklyWorker = new WorkflowFixture(connection, weeklyQueue)
+        {
+            Pages = week.Chunk(command.PerPage).Select(nodes => new GraphQlPage(nodes)).ToArray(),
+            ExpectedOnline = command
+        };
         var intake = await weeklyWorker.ProcessMessage(message);
         var weeklyParents = Enumerable.Range(0, week.Length).Select(i => start + 3 * i).ToArray();
         var weeklyJobs = weeklyParents.SelectMany(id => new[] { (id, id + 1), (id, id + 2) }).ToArray();
         check(intake.Failure is null && intake.Receiver.Completed.SequenceEqual([intake.Message])
             && weeklyQueue.Children.Count == 0 && await HasPendingWork(db, weeklyJobs),
-            "the TNS lineup records one durable job per main and redemption bracket without sending inline");
+            "the TNS and Junes lineup records one durable job per main and redemption bracket without sending inline");
         var editions = await db.QueryAsync<(int Parent, int Game, int Brackets)>("""
             SELECT e.link_id, l.game_id, count(*)::int
             FROM event_feed_editions e JOIN tournament_links l ON l.event_link=e.link_id
@@ -583,6 +611,30 @@ static class CatalogIntakeChecks
             """, new { weeklyParents });
         check(editions.SequenceEqual(editionGames.Select((game, i) => (weeklyParents[i], game, 2))),
             "the catalog keeps both brackets for each online edition even when two editions share a game");
+
+        var georgia = scheduleBus.LocationMessages.Single(item => item.Command.StateCode == "GA");
+        const int local = FirstId + 900;
+        var offline = Node(local, local + 1, "900 Catalog Test Street, Savannah, GA", city);
+        offline["events"] = new[] { Child(local, local + 1, "fatal-fury", 73221) };
+        using var localWorker = new WorkflowFixture(connection, new RecordingBus())
+        {
+            Nodes = [offline], ExpectedLocation = georgia.Command
+        };
+        var location = await localWorker.ProcessMessage(georgia.Body);
+        check(location.Failure is null && location.Receiver.Completed.SequenceEqual([location.Message])
+            && await HasPendingWork(db, (local, local + 1)), "the state worker saves the late-window local bracket");
+        var onlineParent = weeklyParents[Array.IndexOf(editionGames, 73221)];
+        var fatalFury = await db.QueryAsync<(int Parent, bool Online, bool HasVenue, int Count)>("""
+            SELECT e.link_id, e.online_tournament, e.address_id IS NOT NULL, count(*)::int
+            FROM events e JOIN tournament_links l ON l.event_link=e.link_id
+            WHERE e.link_id IN (@onlineParent, @local) AND l.game_id=73221
+                AND extract(epoch FROM e.start_time)=@starts AND extract(epoch FROM e.end_time)=@ends
+                AND extract(epoch FROM l.start_time)=@childStart
+            GROUP BY e.link_id,e.online_tournament,e.address_id ORDER BY e.link_id
+            """, new { onlineParent, local, starts = cutoff.AddHours(-2).ToUnixTimeSeconds(),
+                ends = cutoff.AddHours(2).ToUnixTimeSeconds(), childStart = cutoff.AddHours(-1).ToUnixTimeSeconds() });
+        check(fatalFury.SequenceEqual([(onlineParent, true, false, 2), (local, false, true, 1)]),
+            "Fatal Fury preserves each parent's dates, bracket starts and venue policy even when the end exceeds the search cutoff");
     }
 
     private static EventData Parent(int id, string region, bool online) => new()
@@ -629,7 +681,7 @@ static class CatalogIntakeChecks
             var failed = await rejected.ProcessLocationMessage();
             var attempts = status == HttpStatusCode.ServiceUnavailable ? 3 : 1;
             check(failed.Failure is GraphQLHttpRequestException error && error.StatusCode == status &&
-                rejected.QueryCount == attempts && failed.Receiver.Completed.Count == 0 && failed.Receiver.DeadLetters.Count == 1 &&
+                rejected.QueryCount == attempts && failed.Preserved(retryable: status is HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable) &&
                 await Snapshot(db) == before, $"HTTP {(int)status} retains its status, attempt limit and original work");
         }
 
@@ -645,7 +697,8 @@ static class CatalogIntakeChecks
         };
         var interrupted = await cancelled.ProcessLocationMessage(cancel.Token);
         check(interrupted.Failure is OperationCanceledException && cancelled.QueryCount == 1 &&
-            interrupted.Receiver.Completed.Count == 0 && interrupted.Receiver.DeadLetters.Count == 0 && await Snapshot(db) == before,
+            interrupted.Receiver.Completed.Count == 0 && interrupted.Receiver.DeadLetters.Count == 0 &&
+            interrupted.Receiver.Abandoned.Count == 0 && await Snapshot(db) == before,
             "shutdown interrupts retries without settling the message or writing a partial capture");
     }
 
@@ -739,10 +792,16 @@ static class CatalogIntakeChecks
         public string Name { get; set; } = "";
     }
 
+    private sealed class ScheduleClock(DateTimeOffset at) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => at;
+    }
+
     private sealed class RecordingBus : IAzureBusApiService
     {
         public List<int> Children { get; } = [];
         public List<string> OnlineMessages { get; } = [];
+        public List<(IntakeEventsByLocationCommand Command, string Body)> LocationMessages { get; } = [];
         public Task<bool> SendBatchAsync(string? queueName, string messages)
         {
             using var message = JsonDocument.Parse(messages);
@@ -752,6 +811,8 @@ static class CatalogIntakeChecks
             {
                 if (command.GetProperty("Topic").GetInt32() == (int)CommandRegistry.IntakeOnlineEvents)
                     OnlineMessages.Add(messages);
+                else if (command.GetProperty("Topic").GetInt32() == (int)CommandRegistry.IntakeEventsByLocation)
+                    LocationMessages.Add((command.Deserialize<IntakeEventsByLocationCommand>()!, messages));
             }
             else throw new Exception("Unexpected catalog queue.");
             return Task.FromResult(true);
@@ -760,17 +821,26 @@ static class CatalogIntakeChecks
 
     private sealed record GraphQlPage(Dictionary<string, object?>[] Nodes, bool Errors = false, bool MissingData = false,
         bool MissingPageInfo = false, HttpStatusCode Status = HttpStatusCode.OK, int? ReportedPage = null, int? RetryAfter = null);
-    private sealed record WorkerResult(ServiceBusReceivedMessage Message, SettlementReceiver Receiver, Exception? Failure);
+    private sealed record WorkerResult(ServiceBusReceivedMessage Message, SettlementReceiver Receiver, Exception? Failure)
+    {
+        public bool Preserved(bool retryable) => Receiver.Completed.Count == 0 && (retryable
+            ? Receiver.Abandoned.SequenceEqual([Message]) && Receiver.DeadLetters.Count == 0
+            : Receiver.Abandoned.Count == 0 && Receiver.DeadLetters.SequenceEqual([(Message, "IntakeFailed")]));
+    }
 
     private sealed class SettlementReceiver : ServiceBusReceiver
     {
         public List<ServiceBusReceivedMessage> Completed { get; } = [];
+        public List<ServiceBusReceivedMessage> Abandoned { get; } = [];
         public List<(ServiceBusReceivedMessage Message, string Reason)> DeadLetters { get; } = [];
         public override string EntityPath => "catalog-regression-event";
         public override Task CompleteMessageAsync(ServiceBusReceivedMessage message, CancellationToken cancellationToken = default)
         { Completed.Add(message); return Task.CompletedTask; }
         public override Task DeadLetterMessageAsync(ServiceBusReceivedMessage message, string deadLetterReason, string? deadLetterErrorDescription = null, CancellationToken cancellationToken = default)
-        { DeadLetters.Add((message, deadLetterReason)); return Task.CompletedTask; }
+        { DeadLetters.Add((message, deadLetterReason + deadLetterErrorDescription)); return Task.CompletedTask; }
+        public override Task AbandonMessageAsync(ServiceBusReceivedMessage message, IDictionary<string, object>? propertiesToModify = null,
+            CancellationToken cancellationToken = default)
+        { Abandoned.Add(message); return Task.CompletedTask; }
         public override Task RenewMessageLockAsync(ServiceBusReceivedMessage message, CancellationToken cancellationToken = default) => Task.CompletedTask;
         public override ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
@@ -790,6 +860,7 @@ static class CatalogIntakeChecks
         public GraphQlPage[]? Pages { get; set; }
         public Func<GraphQlPage, int, int, GraphQlPage>? PageResponse { get; init; }
         public IntakeOnlineEventsCommand? ExpectedOnline { get; init; }
+        public IntakeEventsByLocationCommand? ExpectedLocation { get; init; }
         public bool GraphQlErrors { get; set; }
         public int QueryCount { get; private set; }
         public List<int> RequestedPages { get; } = [];
@@ -815,7 +886,7 @@ static class CatalogIntakeChecks
 
         public Task<int> ImportParent(int id) => _operations.IntakeTournamentIdData(new LinkTournamentByEventIdCommand { EventLinkId = id, Topic = default });
         public Task<AddressData> ReadAddress(int id) => _query.GetAddressById(id);
-        public Task DispatchScheduled() => new ScheduledIntakeService(_operations, _query, null!, null!, null!)
+        public Task DispatchScheduled(TimeProvider clock) => new ScheduledIntakeService(_operations, _query, null!, null!, null!, clock)
             .RunEventIntakeScheduler(CancellationToken.None);
         public Task<WorkerResult> ProcessLocationMessage(CancellationToken cancellationToken = default)
         {
@@ -828,11 +899,12 @@ static class CatalogIntakeChecks
         }
         public async Task<WorkerResult> ProcessMessage(string body, CancellationToken cancellationToken = default)
         {
-            using var services = new ServiceCollection().AddSingleton<IEventOperations>(_operations).BuildServiceProvider();
+            using var services = new ServiceCollection().AddSingleton<IEventOperations>(_operations)
+                .AddScoped<IEventHandlerFactory, EventHandlerFactory>().BuildServiceProvider(validateScopes: true);
             await using var client = new MemoryBus();
             await using var receiver = new SettlementReceiver();
             using var worker = new EventReceivedWorker(NullLogger<EventReceivedWorker>.Instance, new ConfigurationBuilder().Build(),
-                client, new EventHandlerFactory(services), new OperationLogger(new NoOpOperationSink(), new OperationDataPolicy()));
+                client, services.GetRequiredService<IServiceScopeFactory>(), new OperationLogger(new NoOpOperationSink(), new OperationDataPolicy()));
             var message = ServiceBusModelFactory.ServiceBusReceivedMessage(body: new BinaryData(body), messageId: "catalog-regression");
             // Reflection enters the production callback without starting a listener.
             // SDK args/settlement, command parsing, factory and workflow remain real.
@@ -876,6 +948,16 @@ static class CatalogIntakeChecks
                         || variables.GetProperty("perPage").GetInt32() != expected.PerPage
                         || !variables.GetProperty("videogameIds").EnumerateArray().Select(id => id.GetInt32()).SequenceEqual(expected.GameIDs))
                         throw new Exception("Online intake must page by game and date without a state filter.");
+                }
+                if (fixture.ExpectedLocation is { } location)
+                {
+                    var compact = string.Concat(query.Where(c => !char.IsWhiteSpace(c)));
+                    if (!compact.Contains("addrState:$state") || compact.Contains("videogameIds:")
+                        || !compact.Contains("afterDate:$yearStart") || !compact.Contains("beforeDate:$yearEnd")
+                        || variables.GetProperty("yearStart").GetInt32() != location.StartDate
+                        || variables.GetProperty("yearEnd").GetInt32() != location.EndDate
+                        || variables.GetProperty("state").GetString() != location.StateCode)
+                        throw new Exception("Location intake must retain the shared date range and state without a game filter.");
                 }
                 var pageNumber = variables.TryGetProperty("pagenum", out var pageValue) ? pageValue.GetInt32() : 1;
                 fixture.RequestedPages.Add(pageNumber);

@@ -105,6 +105,36 @@ customEvents
 | order by Step asc
 ```
 
+## Junes scheduled discovery
+
+The local Backend change extends the last verified QA scheduler at `8f20f83`.
+The [scheduler](../SengokuDispatcher.Library/Services/Scheduling/ScheduledIntakeService.cs)
+reads the UTC clock once per run. The lower bound stays at midnight two UTC
+dates earlier. The upper bound is the run time plus 14 days, matching the
+[Junes catalog horizon](https://github.com/KDotIV/Sengoku-Junes/blob/c86ec2a324acf78e73212d2501bc86e302e1b267/src/Junes.Application/TournamentCatalog.cs#L13-L22).
+A December 12 run at 13:00 UTC searches from December 10 at 00:00 UTC to
+December 26 at 13:00 UTC. An event can end after the cutoff. Its recorded end
+and bracket starts stay intact.
+
+One online command and all 50 state commands share those timestamps. Adding
+Fatal Fury: City of the Wolves (`73221`) to the [online game list](../SengokuDispatcher.Library/Services/Scheduling/EventRequestConstants.cs)
+brings it to 25 games, including all eight [Junes pilot channels](https://github.com/KDotIV/Sengoku-Junes/blob/c86ec2a324acf78e73212d2501bc86e302e1b267/docs/pilot-channels.md).
+State searches remain independent of the game list. Local and hybrid events still
+require a venue or street address. This change does not populate `public.games`,
+change manual intake dates, activate polling or guarantee a linked stream.
+
+The [scheduler regression](../tests/EventFeeds.Tests/DispatcherChecks.cs) crosses
+midnight on New Year's Eve. The [catalog integration](../tests/LocalEnvironment/CatalogIntakeChecks.cs)
+replays both command types through the worker with synthetic Start.gg results near
+the cutoff. It checks online and local Fatal Fury parent IDs, game IDs, dates,
+venues and player work in PostgreSQL.
+
+After a coordinated deployment, use the next scheduled run to check queue failures,
+rate limits and the edition read-back described in the [TNS handoff](#tns-online-intake-and-junes-handoff).
+The schedule still runs at startup and at 01:00 and 13:00 UTC. The horizon advances
+on each run. Allow for queue processing and Junes catalog sync before comparing results.
+Avoid replaying the eight previously verified TNS imports.
+
 ## Scope and accepted rules
 
 This first priority stops new incomplete child reservations and blank/synthetic addresses.

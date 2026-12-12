@@ -47,9 +47,7 @@ public sealed class UserOperations : IUserOperations
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(playerId);
 
         cancellationToken.ThrowIfCancellationRequested();
-        await _throttler.WaitIfPaused();
-
-        var response = await _client.SendQueryAsync<UserGraphQLResult>(request, cancellationToken);
+        var response = await _throttler.CreateSession(_client).SendQueryAsync<UserGraphQLResult>(request, cancellationToken);
 
         // GraphQL may return partial data alongside errors. Never persist partial identities.
         if (response.Errors is { Length: > 0 })

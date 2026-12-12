@@ -147,6 +147,7 @@ if (!snapshot)
     {
         await CatalogIntakeChecks.Run(connection);
         await PlayerIntakeOutboxChecks.Run(connection);
+        await PlayerWriteChecks.Run(connection);
         await PlayerReceiptChecks.Run(connection);
     }
 }
@@ -317,6 +318,15 @@ try
         """), "Expected durable player receipts for all three catalog brackets");
     Check(external.PlayerIntakes.Order().SequenceEqual([900002, 900003, 900004]),
         "The hosted outbox must deliver each real player bracket once");
+    Check(await db.ExecuteScalarAsync<bool>("""
+        SELECT EXISTS (
+            SELECT FROM standings s JOIN players p ON p.id = s.player_id
+            WHERE s.entrant_id = 1950700011 AND s.tournament_link = 900002
+              AND p.startgg_link = 1950700013 AND p.user_link = 1950700014
+              AND s.placement = 1 AND s.gained_points > 0 AND s.last_updated = p.last_updated
+        )
+        """), "A completed player receipt must preserve the entrant, owner and standing from the same capture");
+    Console.WriteLine("PASS hosted player intake persists singles and completes valid empty brackets");
     await WaitFor(async () => await db.ExecuteScalarAsync<bool>("SELECT EXISTS(SELECT FROM event_feed_deliveries WHERE subscription_id=@subscriptionId AND status='Sent')", new { subscriptionId }), "No confirmed local delivery");
     Check(external.GraphQlCalls > 0 && external.Digests.Count == 1, "Real intake-to-digest workflow did not reach the mock external services exactly once");
     var message = external.Digests.Single();

@@ -7,8 +7,18 @@ namespace SengokuProvider.Library.Services.Players
     public interface IPlayerQueryService
     {
         public Task<PlayerGraphQLResult?> QueryPlayerDataFromStartgg(int tournamentLink);
+        public Task<PlayerGraphQLResult?> QueryPlayerDataFromStartgg(int tournamentLink, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return QueryPlayerDataFromStartgg(tournamentLink);
+        }
         public Task<List<PlayerStandingResult>> QueryStartggPlayerStandings(int tournamentLink);
         public Task<PastEventPlayerData> QueryStartggPreviousEventData(int playerId, string gamerTag, int perPage);
+        public Task<PastEventPlayerData> QueryStartggPreviousEventData(int playerId, string gamerTag, int perPage, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return QueryStartggPreviousEventData(playerId, gamerTag, perPage);
+        }
         public Task<List<PlayerStandingResult>> GetPlayerStandingResults(GetPlayerStandingsCommand command);
         public Task<List<PlayerStandingResult>> GetStandingsDataByPlayerLinks(int[] playerLinks);
         public Task<PlayerData> GetPlayerDataById(int playerId);

@@ -35,11 +35,15 @@ public sealed class PlayerIntakeOutbox(string connectionString)
         WHERE id=@id AND processing_token=@token AND processing_until>now() RETURNING true
         """, new { id, token }, ct);
 
-    public Task<bool> Block(Guid id, Guid token, CancellationToken ct) => Execute("""
+    public Task<bool> Block(Guid id, Guid token, CancellationToken ct) =>
+        Block(id, token, MessageOutcome.PlayerIntakeFailed, ct);
+
+    internal Task<bool> Block(Guid id, Guid token, MessageOutcome result, CancellationToken ct) => Execute("""
         UPDATE public.player_intake_outbox SET processing_until=NULL,processing_token=NULL,
-            blocked_at=now(),last_error='ProcessingFailed'
+            blocked_at=now(),last_error=@reason
         WHERE id=@id AND processing_token=@token AND processing_until>now() RETURNING true
-        """, new { id, token }, ct);
+        """, new { id, token, reason = result == MessageOutcome.TeamEntrantUnsupported
+            ? nameof(MessageOutcome.TeamEntrantUnsupported) : "ProcessingFailed" }, ct);
 
     public async Task<bool> PublishNext(ServiceBusSender sender, CancellationToken ct)
     {

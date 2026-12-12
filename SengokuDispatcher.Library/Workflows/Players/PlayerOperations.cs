@@ -1,6 +1,5 @@
 using SengokuDispatcher.Library.Services.Common.Interfaces;
 using SengokuDispatcher.Library.Services.Players;
-using Dapper;
 using Microsoft.Extensions.Configuration;
 using Newtonsoft.Json;
 using Npgsql;
@@ -15,8 +14,6 @@ using SengokuProvider.Library.Services.Events;
 using SengokuProvider.Library.Services.Legends;
 using SengokuProvider.Library.Services.Players;
 using SengokuDispatcher.Library.Models.Messaging;
-using System.Collections.Concurrent;
-using System.Text;
 using Sengoku.Observability;
 
 namespace SengokuDispatcher.Library.Workflows.Players
@@ -169,18 +166,10 @@ namespace SengokuDispatcher.Library.Workflows.Players
         private readonly IBracketCheckpointStore _checkpoints;
         private readonly IBracketTournamentBootstrap? _bootstrap;
 
-        private readonly string _connectionString;
-        private ConcurrentDictionary<int, int> _playersCache;
-        private ConcurrentDictionary<int, string> _playerRegistry;
-        private HashSet<int> _eventCache;
-        private int _currentEventId;
-        private static Random _rand = new Random();
-
         public PlayerOperations(string connectionString, IConfiguration configuration, ICommonDatabaseService commonServices, IPlayerQueryService playerQueryService,
             ILegendQueryService legendQueryService, IEventQueryService eventQueryService, IAzureBusApiService serviceBus, IPlayerIntakeService intakeService,
             IBracketCheckpointStore checkpoints, IBracketTournamentBootstrap? bootstrap = null)
         {
-            _connectionString = connectionString;
             _config = configuration;
             _commonDatabaseService = commonServices;
             _queryService = playerQueryService;
@@ -190,9 +179,6 @@ namespace SengokuDispatcher.Library.Workflows.Players
             _intakeService = intakeService;
             _checkpoints = checkpoints;
             _bootstrap = bootstrap;
-            _playersCache = new ConcurrentDictionary<int, int>();
-            _playerRegistry = new ConcurrentDictionary<int, string>();
-            _eventCache = new HashSet<int>();
         }
         public async Task<bool> SendPlayerIntakeMessage(int tournamentLink)
         {
@@ -233,58 +219,88 @@ namespace SengokuDispatcher.Library.Workflows.Players
                 throw new ApplicationException($"Unexpected Error Occurred: {ex.StackTrace}", ex);
             }
         }
-        public async Task<int> IntakePlayerData(int tournamentLink)
+        public Task<int> IntakePlayerData(int tournamentLink) =>
+            IntakePlayerData(tournamentLink, CancellationToken.None);
+
+        public async Task<int> IntakePlayerData(int tournamentLink, CancellationToken cancellationToken)
         {
-            try
+            if (tournamentLink <= 0) throw new ArgumentOutOfRangeException(nameof(tournamentLink));
+            cancellationToken.ThrowIfCancellationRequested();
+            // Order captures by their start on the shared database clock. Never keep a
+            // transaction open while downloading pages or waiting for an upstream permit.
+            var capturedAt = await _intakeService.GetCaptureTimeAsync(cancellationToken);
+            var capture = await _queryService.QueryPlayerDataFromStartgg(tournamentLink, cancellationToken);
+            var bracket = capture?.TournamentLink;
+            if (bracket?.Entrants?.Nodes is not { } entrants ||
+                bracket.Id != tournamentLink || bracket.EventLink?.Id is not > 0)
+                throw new IncompleteIntakeException("Start.gg returned incomplete or mismatched player intake data.");
+
+            var players = new List<PlayerData>(entrants.Count);
+            var standings = new List<PlayerStandingResult>(entrants.Count);
+            var entrantIds = new HashSet<int>();
+            foreach (var entrant in entrants)
             {
-                PlayerGraphQLResult? newPlayerData = await _queryService.QueryPlayerDataFromStartgg(tournamentLink);
-                if (newPlayerData?.TournamentLink?.Entrants?.Nodes is null ||
-                    newPlayerData.TournamentLink.Id != tournamentLink || newPlayerData.TournamentLink.EventLink?.Id is not > 0)
-                    throw new InvalidOperationException("Start.gg returned incomplete or mismatched player intake data.");
-
-                _eventCache.Add(newPlayerData.TournamentLink.EventLink.Id);
-                _currentEventId = newPlayerData.TournamentLink.EventLink.Id;
-                int playerSuccess = await ProcessPlayerData(newPlayerData);
-
-                Console.WriteLine($"Players Inserted from Registry: {_playerRegistry.Count}");
-
-                Console.WriteLine("Starting Standings Processing");
-                var standingsSuccess = await ProcessNewPlayerStandings(newPlayerData);
-
-                Console.WriteLine($"{standingsSuccess} total standings added for player");
-
-                return standingsSuccess;
+                cancellationToken.ThrowIfCancellationRequested();
+                var participant = SinglePlayer(entrant);
+                if (!entrantIds.Add(entrant.Id))
+                    throw new IncompleteIntakeException("Start.gg repeated an entrant across the bracket capture.");
+                players.Add(new PlayerData
+                {
+                    Id = 0, // The writer resolves the player identity inside the transaction.
+                    PlayerLinkID = participant.Player.Id,
+                    PlayerName = participant.Player.GamerTag,
+                    UserLink = participant.User?.Id ?? 0,
+                    LastUpdate = capturedAt
+                });
+                // Upcoming events can have entrants before any standings exist.
+                if (entrant.Standing != null)
+                    standings.Add(MapStanding(bracket, entrant, participant.Player, capturedAt));
             }
-            catch (OperationCanceledException) { throw; }
-            catch (Exception ex)
-            {
-                OperationLog.Failure(ex);
-                throw new ApplicationException($"Unexpected Error Occurred during Player Intake: {ex.StackTrace}", ex);
-            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            if (players.Count == 0) return 0;
+            return await _intakeService.SaveCaptureAsync(players, standings, cancellationToken);
         }
-        public async Task<int> OnboardPreviousTournamentData(OnboardPlayerDataCommand command, int volumeLimit = 100)
+
+        public Task<int> OnboardPreviousTournamentData(OnboardPlayerDataCommand command, int volumeLimit = 100) =>
+            OnboardPreviousTournamentData(command, volumeLimit, CancellationToken.None);
+
+        public async Task<int> OnboardPreviousTournamentData(OnboardPlayerDataCommand command, int volumeLimit,
+            CancellationToken cancellationToken)
         {
-            List<Task<int>> batchTasks = new List<Task<int>>();
-            List<PlayerStandingResult> currentBatch = new List<PlayerStandingResult>();
-            try
+            ArgumentNullException.ThrowIfNull(command);
+            if (!command.Validate()) throw new ArgumentException("Invalid player history command.", nameof(command));
+            cancellationToken.ThrowIfCancellationRequested();
+            var capturedAt = await _intakeService.GetCaptureTimeAsync(cancellationToken);
+            var capture = await _queryService.QueryStartggPreviousEventData(command.PlayerId, command.GamerTag,
+                command.PerPage, cancellationToken);
+            if (capture?.PlayerQuery?.User?.Events?.Nodes is not { } events || capture.PlayerQuery.Id != command.PlayerId)
+                throw new IncompleteIntakeException("Start.gg returned incomplete or mismatched player history.");
+
+            var standings = new List<PlayerStandingResult>();
+            foreach (var bracket in events)
             {
-                PastEventPlayerData queryResult = await _queryService.QueryStartggPreviousEventData(command.PlayerId, command.GamerTag, command.PerPage);
-
-                if (queryResult == null || queryResult.PlayerQuery == null || queryResult.PlayerQuery.User == null || queryResult.PlayerQuery.User.Events == null || queryResult?.PlayerQuery?.User?.Events?.Nodes?.Count == 0) { return 0; }
-
-                var mappedResult = MapPreviousTournamentData(queryResult);
-                var standingsSuccess = await _intakeService.IntakePlayerStandingData(mappedResult);
-
-                Console.WriteLine($"{standingsSuccess} total standings added for player");
-
-                return standingsSuccess;
+                cancellationToken.ThrowIfCancellationRequested();
+                if (bracket?.Entrants?.Nodes is not { } entrants || bracket.Id <= 0 || bracket.EventLink?.Id is not > 0)
+                    throw new IncompleteIntakeException("Start.gg returned an incomplete historical bracket.");
+                // Names can collide or change. Only a matching Start.gg ID establishes ownership.
+                var matched = false;
+                foreach (var entrant in entrants)
+                {
+                    var participant = SinglePlayer(entrant);
+                    if (participant.Player.Id != command.PlayerId) continue;
+                    if (matched) throw new IncompleteIntakeException("Start.gg returned multiple entrants for the requested player.");
+                    matched = true;
+                    if (entrant.Standing != null)
+                        standings.Add(MapStanding(bracket, entrant, participant.Player, capturedAt));
+                }
+                if (!matched)
+                    throw new IncompleteIntakeException("Start.gg did not identify the requested player in a historical bracket.");
             }
-            catch (Exception ex)
-            {
-                OperationLog.Failure(ex);
-                throw new ApplicationException($"Unexpected Error Occurred during Player Intake: {ex.StackTrace}", ex);
-            }
+            cancellationToken.ThrowIfCancellationRequested();
+            return standings.Count == 0 ? 0 : await _intakeService.IntakePlayerStandingData(standings, cancellationToken);
         }
+
         public async Task<PlayerOnboardResult> OnboardBracketPathByBracketSlug(string bracketSlug, int playerId)
         {
             var onboardResult = new PlayerOnboardResult { Response = "Open" };
@@ -579,139 +595,47 @@ namespace SengokuDispatcher.Library.Workflows.Players
             }
             return (flowControl: true, value: onboardResult, returnedSlug: new[] { firstPart, id1, id2, tournamentLink.Id.ToString() });
         }
-        private List<PlayerStandingResult> MapPreviousTournamentData(PastEventPlayerData? playerData)
+        private static CommonParticipant SinglePlayer(CommonEntrantNode entrant)
         {
-            List<PlayerStandingResult> mappedResult = new List<PlayerStandingResult>();
-
-            if (playerData == null || playerData.PlayerQuery?.User?.Events?.Nodes == null || playerData.PlayerQuery.User.Events.Nodes.Count == 0)
-            {
-                Console.WriteLine("No PastPlayerData to process");
-                return mappedResult;
-            }
-
-            foreach (var tempNode in playerData.PlayerQuery.User.Events.Nodes)
-            {
-                if (tempNode == null || tempNode.Entrants?.Nodes == null || tempNode.Entrants.Nodes.Count == 0 || tempNode.NumEntrants == 0)
-                {
-                    continue;
-                }
-
-                var firstRecord = tempNode.Entrants.Nodes.First();
-                if (firstRecord.Standing == null)
-                {
-                    continue;
-                }
-
-                int numEntrants = tempNode.NumEntrants ?? 0;
-                int totalPoints = CalculateLeaguePoints(firstRecord, numEntrants);
-
-                var newStanding = new PlayerStandingResult
-                {
-                    Response = "Open",
-                    EntrantsNum = numEntrants,
-                    UrlSlug = tempNode.Slug ?? string.Empty,
-                    LastUpdated = DateTime.UtcNow,
-                    StandingDetails = new StandingDetails
-                    {
-                        IsActive = firstRecord.Standing.IsActive ?? false,
-                        Placement = firstRecord.Standing.Placement ?? 0,
-                        GamerTag = playerData.PlayerQuery.GamerTag ?? string.Empty,
-                        EventId = tempNode.EventLink?.Id ?? 0,
-                        EventName = tempNode.EventLink?.Name ?? string.Empty,
-                        TournamentId = tempNode.Id,
-                        TournamentName = tempNode.Name ?? string.Empty
-                    },
-                    TournamentLinks = new Links
-                    {
-                        EntrantId = firstRecord.Id,
-                        StandingId = firstRecord.Standing.Id,
-                        PlayerId = firstRecord?.Participants?.FirstOrDefault()?.Player?.Id ?? 0
-                    }
-                };
-                mappedResult.Add(newStanding);
-            }
-            return mappedResult;
+            if (entrant?.Participants is { Count: > 1 }) throw new UnsupportedTeamIntakeException();
+            if (entrant?.Id is not > 0 || entrant.Participants is not [ { Player: { Id: > 0 } } participant ] ||
+                string.IsNullOrWhiteSpace(participant.Player.GamerTag))
+                throw new IncompleteIntakeException("Start.gg returned an entrant without a player identity.");
+            return participant;
         }
-        private async Task<int> ProcessNewPlayerStandings(PlayerGraphQLResult tournamentData, int volumeLimit = 100)
+
+        private static PlayerStandingResult MapStanding(CommonEventNode bracket, CommonEntrantNode entrant,
+            CommonPlayer player, DateTime capturedAt)
         {
-
-            var mappedStandings = MapStandingsData(tournamentData);
-            var result = await _intakeService.IntakePlayerStandingData(mappedStandings);
-            return result;
-        }
-        private List<PlayerStandingResult> MapStandingsData(PlayerGraphQLResult? data)
-        {
-            List<PlayerStandingResult> mappedResult = new List<PlayerStandingResult>();
-            if (data == null) return mappedResult;
-
-            // Guard against null tournament/entrants/nodes to avoid CS8602
-            if (data.TournamentLink?.Entrants?.Nodes == null || data.TournamentLink.Entrants.Nodes.Count == 0)
-                return mappedResult;
-
-            var allIds = data.TournamentLink.Entrants.Nodes
-                           .Select(n => n.Id);
-
-            var duplicates = allIds
-                .GroupBy(id => id)
-                .Where(g => g.Count() > 1)
-                .Select(g => new { EntrantId = g.Key, Count = g.Count() })
-                .ToList();
-
-            if (duplicates.Any())
+            if (bracket.NumEntrants is not > 0 || entrant.Standing.Id <= 0)
+                throw new IncompleteIntakeException("Start.gg returned incomplete standings.");
+            return new PlayerStandingResult
             {
-                Console.WriteLine("Found duplicate entrant IDs:");
-                foreach (var dup in duplicates)
-                    Console.WriteLine($"  • {dup.EntrantId} appears {dup.Count} times");
-            }
-            else
-            {
-                Console.WriteLine("No duplicate entrant IDs detected.");
-            }
-
-            Dictionary<int, int> entrantsRegistry = new Dictionary<int, int>();
-            foreach (var tempNode in data.TournamentLink.Entrants.Nodes)
-            {
-                if (tempNode.Standing == null) continue;
-                int numEntrants = data.TournamentLink.NumEntrants ?? 0;
-                try
+                Response = "Open",
+                EntrantsNum = bracket.NumEntrants.Value,
+                LastUpdated = capturedAt,
+                UrlSlug = bracket.Slug,
+                StandingDetails = new StandingDetails
                 {
-                    int totalPoints = CalculateLeaguePoints(tempNode, numEntrants);
-                    var newStandings = new PlayerStandingResult
-                    {
-                        Response = "Open",
-                        EntrantsNum = numEntrants,
-                        LastUpdated = DateTime.UtcNow,
-                        UrlSlug = data.TournamentLink.Slug,
-                        StandingDetails = new StandingDetails
-                        {
-                            IsActive = tempNode.Standing.IsActive ?? false,
-                            Placement = tempNode.Standing.Placement ?? 0,
-                            GamerTag = tempNode.Participants?.FirstOrDefault()?.Player?.GamerTag ?? "",
-                            EventId = data.TournamentLink.EventLink.Id,
-                            EventName = data.TournamentLink.EventLink.Name,
-                            TournamentId = data.TournamentLink.Id,
-                            TournamentName = data.TournamentLink.Name,
-                            LeaguePoints = totalPoints
-                        },
-                        TournamentLinks = new Links
-                        {
-                            EntrantId = tempNode.Id,
-                            StandingId = tempNode.Standing.Id,
-                            PlayerId = tempNode.Participants?.FirstOrDefault()?.Player?.Id ?? 0,
-                        }
-                    };
-                    mappedResult.Add(newStandings);
-                    entrantsRegistry[tempNode.Id] = mappedResult.Count - 1; // Track index in list
-                }
-                catch (Exception ex)
+                    IsActive = entrant.Standing.IsActive ?? false,
+                    Placement = entrant.Standing.Placement ?? 0,
+                    GamerTag = player.GamerTag,
+                    EventId = bracket.EventLink.Id,
+                    EventName = bracket.EventLink.Name,
+                    TournamentId = bracket.Id,
+                    TournamentName = bracket.Name,
+                    LeaguePoints = CalculateLeaguePoints(entrant, bracket.NumEntrants.Value)
+                },
+                TournamentLinks = new Links
                 {
-                    OperationLog.Failure(ex);
-                    throw;
+                    EntrantId = entrant.Id,
+                    StandingId = entrant.Standing.Id,
+                    PlayerId = player.Id
                 }
-            }
-            return mappedResult;
+            };
         }
-        private int CalculateLeaguePoints(CommonEntrantNode tempNode, int totalEntrants, bool isRookieEvent = false)
+
+        private static int CalculateLeaguePoints(CommonEntrantNode tempNode, int totalEntrants, bool isRookieEvent = false)
         {
             // Base participation points
             int participationPoints = 10;
@@ -751,119 +675,6 @@ namespace SengokuDispatcher.Library.Workflows.Players
             }
 
             return finalPoints;
-        }
-        private async Task SendOnboardMessage(int playerId, string playerName)
-        {
-            if (string.IsNullOrEmpty(_config["ServiceBusSettings:legendreceivedqueue"]) || _config == null)
-            {
-                Console.WriteLine("Service Bus Settings Cannot be empty or null");
-                return;
-            }
-            try
-            {
-                var newCommand = new OnboardReceivedData
-                {
-                    Command = new OnboardPlayerDataCommand
-                    {
-                        PlayerId = playerId,
-                        GamerTag = playerName,
-                        Topic = CommandRegistry.OnboardPlayerData,
-                    },
-                    MessagePriority = MessagePriority.SystemIntake
-                };
-                var messageJson = JsonConvert.SerializeObject(newCommand, JsonSettings.DefaultSettings);
-                var result = await _azureBusApiService.SendBatchAsync(_config["ServiceBusSettings:legendreceivedqueue"], messageJson);
-
-                if (!result)
-                {
-                    Console.WriteLine("Failed to Send Onboarding Message to Service Bus. Check Data");
-                    return;
-                }
-                _playerRegistry.TryRemove(playerId, out _);
-            }
-            catch (Exception ex)
-            {
-                OperationLog.Failure(ex);
-                Console.WriteLine($"Unexpected Error Sending Onboarding Message {ex.Message} {ex.StackTrace}");
-            }
-        }
-        private async Task<int> ProcessPlayerData(PlayerGraphQLResult queryData)
-        {
-            var players = new List<PlayerData>();
-            if (queryData.TournamentLink == null) throw new ApplicationException("Player Query Data was null from Start.gg");
-
-            // Guard Entrants/Nodes before enumerating
-            if (queryData.TournamentLink.Entrants?.Nodes == null || queryData.TournamentLink.Entrants.Nodes.Count == 0)
-                return 0;
-
-            foreach (var node in queryData.TournamentLink.Entrants.Nodes)
-            {
-                var firstRecord = node.Participants.FirstOrDefault();
-                if (firstRecord == null) continue;
-                if (!_playersCache.TryGetValue(firstRecord.Player.Id, out int databaseId))
-                {
-                    if (firstRecord.User == null) continue;
-                    databaseId = await CheckDuplicatePlayer(firstRecord);
-                    if (databaseId == 0)
-                    {
-                        var newPlayerData = new PlayerData
-                        {
-                            Id = await GenerateNewPlayerId(),
-                            PlayerName = firstRecord.Player.GamerTag,
-                            PlayerLinkID = firstRecord.Player.Id,
-                            LastUpdate = DateTime.UtcNow,
-                            UserLink = firstRecord.User.Id
-                        };
-                        players.Add(newPlayerData);
-                        databaseId = newPlayerData.Id;
-                    }
-                }
-                _playerRegistry.TryAdd(databaseId, firstRecord.Player.GamerTag);
-            }
-            return await _intakeService.InsertNewPlayerData(players);
-        }
-        private async Task<int> GenerateNewPlayerId()
-        {
-            using (var conn = new NpgsqlConnection(_connectionString))
-            {
-                await conn.OpenAsync();
-                while (true)
-                {
-                    var newId = _rand.Next(100000, 1000000);
-
-                    var newQuery = @"SELECT id FROM players where id = @Input";
-                    var queryResult = await conn.QueryFirstOrDefaultAsync<int>(newQuery, new { Input = newId });
-                    if (newId != queryResult || queryResult == 0) return newId;
-                }
-            }
-        }
-        private async Task<int> CheckDuplicatePlayer(CommonParticipant participantRecord)
-        {
-            try
-            {
-
-                if (_playersCache.TryGetValue(participantRecord.Player.Id, out int databaseId) && databaseId != 0) return databaseId;
-                using (var conn = new NpgsqlConnection(_connectionString))
-                {
-                    await conn.OpenAsync();
-
-                    var newQuery = @"SELECT id FROM players WHERE startgg_link = @Input";
-                    databaseId = await conn.QueryFirstOrDefaultAsync<int>(newQuery, new { Input = participantRecord.Player.Id });
-                    if (databaseId != 0) _playersCache.TryAdd(participantRecord.Player.Id, databaseId);
-
-                    return databaseId;
-                }
-            }
-            catch (NpgsqlException ex)
-            {
-                OperationLog.Failure(ex);
-                throw new ApplicationException($"Database error occurred: {ex.StackTrace}", ex);
-            }
-            catch (Exception ex)
-            {
-                OperationLog.Failure(ex);
-                throw;
-            }
         }
     }
 }

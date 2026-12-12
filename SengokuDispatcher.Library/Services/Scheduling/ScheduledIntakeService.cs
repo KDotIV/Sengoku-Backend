@@ -2,11 +2,10 @@ using SengokuDispatcher.Library.Workflows.Events;
 using SengokuProvider.Library.Models.Common;
 using SengokuProvider.Library.Models.Events;
 using SengokuProvider.Library.Models.Leagues;
+using SengokuProvider.Library.Services.Common;
 using SengokuProvider.Library.Services.Events;
 using SengokuProvider.Library.Services.Legends;
-using SengokuProvider.Library.Services.Players;
 using SengokuDispatcher.Library.Workflows.Players;
-using System.Text;
 using System.Text.Json;
 using Sengoku.Observability;
 
@@ -19,9 +18,16 @@ namespace SengokuDispatcher.Library.Services.Scheduling
         private readonly ILegendQueryService _legendQueryService;
         private readonly ILegendIntakeService _legendIntakeService;
         private readonly IPlayerOperations _playerIntakeService;
+        private readonly TimeProvider _clock;
+
         public ScheduledIntakeService(IEventOperations events, IEventQueryService eventQuery, ILegendQueryService legendQuery, ILegendIntakeService legendIntake,
             IPlayerOperations playerIntake)
+            : this(events, eventQuery, legendQuery, legendIntake, playerIntake, TimeProvider.System) { }
+
+        public ScheduledIntakeService(IEventOperations events, IEventQueryService eventQuery, ILegendQueryService legendQuery, ILegendIntakeService legendIntake,
+            IPlayerOperations playerIntake, TimeProvider clock)
         {
+            _clock = clock;
             _events = events;
             _eventQueryService = eventQuery;
             _legendQueryService = legendQuery;
@@ -42,18 +48,34 @@ namespace SengokuDispatcher.Library.Services.Scheduling
 
             var currentTournaments = await _eventQueryService.GetTournamentsByLeagueIds(tempLeagueArr);
             int totalSuccess = 0;
+            int held = 0;
             foreach (var tournament in currentTournaments)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                totalSuccess += await _playerIntakeService.IntakePlayerData(tournament.Id);
+                try
+                {
+                    totalSuccess += await _playerIntakeService.IntakePlayerData(tournament.Id, cancellationToken);
+                }
+                catch (UnsupportedTeamIntakeException)
+                {
+                    // Scheduled refreshes have no broker receipt. Identify the held bracket
+                    // and continue independent captures before reporting the incomplete run.
+                    held++;
+                    OperationLog.Event("PlayerIntake.Held", ("TournamentLink", tournament.Id),
+                        ("ReasonCode", "TeamEntrantUnsupported"));
+                }
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+            if (held > 0)
+            {
+                OperationLog.Data(("ErrorCount", held));
+                throw new UnsupportedTeamIntakeException();
             }
             Console.WriteLine($"TournamentStandingsUpdate complete with {totalSuccess} Players Data Inserted");
         }
         public async Task RunCircuitScheduleUpdate(CancellationToken cancellationToken)
         {
             Console.WriteLine("Beginning CircuitScheduleUpdate");
-            var tempStartRange = DateTime.Today;
-            var tempEndRange = DateTime.Today.AddDays(10);
             var currentResult = new CircuitUpdateScheduleResult
             {
                 Success = new Dictionary<int, string>(),
@@ -107,10 +129,12 @@ namespace SengokuDispatcher.Library.Services.Scheduling
         public async Task RunEventIntakeScheduler(CancellationToken cancellationToken)
         {
             Console.WriteLine("Beginning Scheduled Event Intake");
-            var tempStartDate = DateTime.Today.AddDays(-2);
-            var tempEndDate = DateTime.Today.AddDays(10);
-            int startTimestamp = (int)(tempStartDate.Subtract(DateTime.UnixEpoch)).TotalSeconds;
-            int endTimestamp = (int)(tempEndDate.Subtract(DateTime.UnixEpoch)).TotalSeconds;
+            // Keep the two prior UTC dates. Match Junes' rolling horizon from one
+            // instant, even if the scheduler crosses midnight while queuing states.
+            var now = _clock.GetUtcNow();
+            var today = new DateTimeOffset(now.UtcDateTime.Date);
+            int startTimestamp = checked((int)today.AddDays(-EventRequestConstants.LookbackDays).ToUnixTimeSeconds());
+            int endTimestamp = checked((int)now.AddDays(EventRequestConstants.LookaheadDays).ToUnixTimeSeconds());
             var currentResult = new TournamentSchedulerResult
             {
                 Success = new Dictionary<string, string>(),

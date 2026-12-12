@@ -119,6 +119,22 @@ Or provide `feedId` instead of `feedName`. Names match exactly ignoring case aft
 
 For OAuth, subscribe first, then use the returned subscription `id` in `/subscriptions/{id}/discord/connect`. Open `authorizationUrl` in the same authenticated session. Another user's subscription is never connectable, even for an admin. OAuth states expire after ten minutes and cannot be replayed. Configuration still uses `DiscordOAuth:ClientId`, `ClientSecret`, and `RedirectUri`; the webhook path does not require OAuth configuration.
 
+## Dispatcher errors
+
+Provider keeps the Dispatcher status for failed Discord connection requests.
+An HTML 502, an empty 429 and a malformed 503 remain 502, 429 and 503 respectively.
+A transport failure without a response returns 503. The existing missing-result
+handling and 400, 403 and 409 mappings still apply. A valid JSON business message
+can explain a validation or version error. Gateway pages and malformed bodies
+never become user-facing messages.
+
+The Admin `/api/exclusights` proxy keeps valid JSON errors and returns a safe
+problem response with the original status for invalid error bodies. The
+[manual league message](legacy-league-authorization.md) retains its JSON error
+shape. The private publisher requires a valid success acknowledgement.
+An error or timeout can follow an accepted send. Check delivery state before
+considering a retry.
+
 ## Delivery
 
 `EventFeeds:DeliveryEnabled=true` enables the worker at startup; it polls every 30 seconds. Each eligible subscriber gets its own job and encrypted destination snapshot. Concurrent workers lock definitions before subscriptions and claim jobs with `SKIP LOCKED`. Shared feed edits serialize with delivery preparation and reject changes while a send is in progress.

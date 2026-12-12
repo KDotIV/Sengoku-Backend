@@ -87,6 +87,11 @@ passwords, tokens or keys in chat; use local sign-in or the existing secret-mana
   Keep the real scheduler-to-worker tests for topic 105 and location topic 103.
   QA has a variant of migration 005. Reconcile its fingerprint and dependencies
   before any cleanup. Do not replay the original cutover or relax its guard.
+- Keep intake scopes per delivery and share the Start.gg budget across the host.
+  Until standings support multiple players per entrant, hold the entire affected
+  bracket for review with `TeamEntrantUnsupported`. Never credit the first teammate
+  or publish partial results. Preserve the last good standings and continue
+  independent scheduled brackets. See [intake safeguards](docs/service-bus-ingestion-audit.md#december-12-p1-intake-safeguards).
 - For Discord OnInsert, apply MaxEvents after eligibility and history filtering.
   Refresh a pending digest only on its first eligible attempt. Preserve retries,
   ambiguous reservations, whole tournaments and the per-subscription cooldown.

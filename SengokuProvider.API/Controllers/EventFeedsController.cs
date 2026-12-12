@@ -134,7 +134,11 @@ public sealed class EventFeedsController(IEventFeedStore store, IEventFeedQueryS
         catch (UnauthorizedAccessException) { return Forbid(); }
         catch (ArgumentException ex) { return BadRequest(new { response = ex.Message }); }
         catch (FeedConflictException ex) { return Conflict(new { response = ex.Message }); }
-        catch (HttpRequestException) { return Problem("Dispatcher communication is unavailable.", statusCode: 503); }
+        catch (HttpRequestException ex)
+        {
+            var status = (int?)ex.StatusCode;
+            return Problem("Dispatcher communication is unavailable.", statusCode: status is >= 400 and <= 599 ? status : 503);
+        }
         catch (OperationCanceledException) when (HttpContext.RequestAborted.IsCancellationRequested) { throw; }
         catch (Exception ex)
         {

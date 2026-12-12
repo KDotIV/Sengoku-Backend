@@ -16,8 +16,12 @@ public sealed class EventIntakeService : IEventIntakeService
 {
     private readonly string _connectionString;
     public EventIntakeService(string connectionString) => _connectionString = connectionString;
-    public async Task<int> InsertNewTournamentData(int totalSuccess, List<TournamentData> currentBatch)
+    public Task<int> InsertNewTournamentData(int totalSuccess, List<TournamentData> currentBatch) =>
+        InsertNewTournamentData(totalSuccess, currentBatch, CancellationToken.None);
+
+    public async Task<int> InsertNewTournamentData(int totalSuccess, List<TournamentData> currentBatch, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(currentBatch);
         if (currentBatch.Count == 0) return 0;
         var childIds = new HashSet<int>();
@@ -34,8 +38,8 @@ public sealed class EventIntakeService : IEventIntakeService
         var rows = currentBatch.OrderBy(t => t.Id).ToArray();
         var ids = rows.Select(t => t.Id).ToArray();
         await using var connection = new NpgsqlConnection(_connectionString);
-        await connection.OpenAsync();
-        await using var transaction = await connection.BeginTransactionAsync();
+        await connection.OpenAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await using var command = new NpgsqlCommand("""
             INSERT INTO public.tournament_links (id,url_slug,game_id,event_link,entrants_num,last_updated,start_time)
             SELECT * FROM unnest(@ids,@slugs,@games,@parents,@entrants,@updates,@starts) ORDER BY 1
@@ -52,15 +56,15 @@ public sealed class EventIntakeService : IEventIntakeService
         command.Parameters.AddWithValue("updates", rows.Select(t => t.LastUpdated).ToArray());
         command.Parameters.AddWithValue("starts", NpgsqlDbType.Array | NpgsqlDbType.TimestampTz,
             rows.Select(t => t.StartTimeUtc).ToArray());
-        var written = await command.ExecuteNonQueryAsync();
+        var written = await command.ExecuteNonQueryAsync(cancellationToken);
         if (written != rows.Length)
             throw new ArgumentException("A child tournament already belongs to another parent.", nameof(currentBatch));
 
-        var jobs = await connection.ExecuteScalarAsync<int>(
+        var jobs = await connection.ExecuteScalarAsync<int>(new CommandDefinition(
             "SELECT public.player_intake_enqueue(@ids, @parent)",
-            new { ids, parent = Activity.Current?.Id }, transaction);
+            new { ids, parent = Activity.Current?.Id }, transaction, cancellationToken: cancellationToken));
         if (jobs != written) throw new InvalidOperationException("Player work was not durably recorded for every child.");
-        await transaction.CommitAsync();
+        await transaction.CommitAsync(cancellationToken);
         OperationLog.Event("Database.Committed", ("Committed", true), ("ItemCount", written));
         return written;
     }

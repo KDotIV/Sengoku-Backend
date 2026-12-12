@@ -120,7 +120,14 @@ records eight upcoming QA tournaments, 16 verified brackets and exact game IDs.
 Junes QA returned all six eligible editions with matching times. BlazBlue and 2XKO
 have no enabled channels. [PR #20](https://github.com/KDotIV/Sengoku-Backend/pull/20)
 added the four missing games on master. The December 12 QA startup scans on
-`e2036ba` captured all eight parents. Keep broadcast polling disabled.
+`e2036ba` captured all eight parents. Broadcast polling was disabled during that check.
+
+The local [Junes discovery update](catalog-integrity-repair.md#junes-scheduled-discovery)
+extends the scheduled online and state searches to a rolling 14 days ahead in UTC.
+Fatal Fury (`73221`) completes online coverage of the eight pilot game IDs.
+The last verified QA revision `8f20f83` still used the earlier ten-day cutoff.
+Junes owns the [Watch Guide QA schedule](https://github.com/KDotIV/Sengoku-Junes/blob/c86ec2a324acf78e73212d2501bc86e302e1b267/docs/watch-guide-demo.md)
+and its polling controls. This Backend change leaves those controls untouched.
 
 The [player outbox and recovery procedure](service-bus-ingestion-audit.md#rollout-and-reconciliation)
 requires private migration 006 before either new writer runs. On `afef8ef`,
@@ -141,9 +148,37 @@ both 2XKO brackets. See [state search failures](catalog-integrity-repair.md#stat
 and [runtime role separation](service-bus-ingestion-audit.md#runtime-role-separation)
 for the remaining rollout work. The separate [library release](https://github.com/KDotIV/Sengoku-Backend/actions/runs/49010719811)
 stopped on the exact 10.0.404 SDK check when the runner selected 10.0.405.
-Library and snapshot publication were skipped. The follow-up honors the configured
-servicing policy. The [snapshot reader and Key Vault](local-database-artifacts.md#qa-snapshot-reader-and-key-vault)
-require provisioning before the next capture. The database package pin remains unchanged.
+Library and snapshot publication were skipped on that attempt.
+
+On December 12, 2026 the [Dispatcher](https://github.com/KDotIV/Sengoku-Backend/actions/runs/49014767195)
+and [Provider](https://github.com/KDotIV/Sengoku-Backend/actions/runs/49014767244)
+reruns deployed `8f20f83`. Both live readiness endpoints returned HTTP 200 for the
+same commit. The [library job](https://github.com/KDotIV/Sengoku-Backend/actions/runs/49016483090/job/150768647359)
+accepted SDK 10.0.405, published three packages and verified clean restores and
+anonymous denial. Independent Azure Artifacts downloads matched the source revision.
+The [snapshot job](https://github.com/KDotIV/Sengoku-Backend/actions/runs/49016483090/job/150769205635)
+failed while retrieving the password before a dump started.
+
+The [QA snapshot reader](local-database-artifacts.md#qa-snapshot-reader-and-key-vault)
+passed staging and was enabled on December 12. A fresh login with the Backend vault
+credential verified TLS, read-only defaults and access to 461 columns. The dedicated
+master-federated identity has one verified secret-scoped read assignment. The login
+check used the operator's vault access. Hosted OIDC and capture remain unverified.
+The pinned private policy predates the Junes replay tables. Review the migration 005
+variant and replay sanitization before the next capture. The database package pin
+remains unchanged.
+
+The local Dispatcher HTTP fix preserves response status when a gateway returns
+HTML, malformed JSON or an empty error. See the [feed and Admin error contract](event-feeds.md#dispatcher-errors)
+and [December 12 concurrency decision](service-bus-ingestion-audit.md#december-12-concurrency-decision).
+Keep intake at one callback per queue. The QA review found HTTP 429s during Player work
+and outstanding Event dead letters. Deployment slots were deferred.
+
+The [P1 intake safeguards](service-bus-ingestion-audit.md#december-12-p1-intake-safeguards)
+are local. Each delivery gets a new scope, with no prefetch and a shared Start.gg
+budget per process. Player and standing writes are atomic. Multi-player entrants
+hold the capture for review with `TeamEntrantUnsupported`. Migration 006 remains
+required. No new migration, live replay or concurrency change was made.
 
 The [Discord delivery follow-up](event-feeds.md#delivery) matches all current candidate
 IDs before limiting parent editions. A never-attempted OnInsert message refreshes

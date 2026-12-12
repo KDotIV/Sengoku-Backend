@@ -122,6 +122,12 @@ transport is synthetic. See [the repair record](catalog-integrity-repair.md)
 for artifact availability and separate PostgreSQL 16/18 acceptance; local tests do not
 establish a QA rollout.
 
+The [P1 intake checks](service-bus-ingestion-audit.md#december-12-p1-intake-safeguards)
+use synthetic callback arguments for lost locks and ambiguous acknowledgements.
+PostgreSQL checks overlap independent connections and verify the newer capture
+wins, conflicting identities roll back, and team work remains blocked for review.
+Use the full disposable harness to test the catalog-to-player receipt path.
+
 Authoritative league scoring requires `database/migrations/004_league_scoring.sql` in the
 private bundle. The AccountAuthentication harness includes a dedicated minimal-schema
 PostgreSQL/HTTP scoring suite; LocalEnvironment loads the same migration after the baseline.

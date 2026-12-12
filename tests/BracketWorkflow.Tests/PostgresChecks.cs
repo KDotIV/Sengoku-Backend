@@ -95,7 +95,7 @@ static class PostgresChecks
             Assert(serialized.Attempts == 12, "concurrent resumes did not lose progress");
             Console.WriteLine("PASS PostgreSQL concurrent checkpoint serialization");
 
-            var intake = new PlayerIntakeService(scoped, null!, null!, null!, null!);
+            var intake = new PlayerIntakeService(scoped, null!, null!);
             var finished = Fixture.Checkpoint(); finished.RequestKey = "complete";
             finished.ExpectedOpponents = [new(200, 20, "Opponent", "A", "Direct") { PathSetId = "1" }];
             BracketCardBuilder.Build(finished, [Fixture.Legend(20, 2)]);

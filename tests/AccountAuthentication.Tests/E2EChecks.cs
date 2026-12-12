@@ -94,7 +94,7 @@ static class E2EChecks
             (102,'tournament/other/event/street-fighter-6-ps5',202,NULL);
             INSERT INTO standings VALUES(42,101,301,2,64,false,now());
             """);
-        var intake = new PlayerIntakeService(connectionString, null!, null!, null!, null!);
+        var intake = new PlayerIntakeService(connectionString, null!, null!);
         BracketVictoryPathData Path(int bracketId, int tournament, bool empty) => new() {
             TournamentLinkID=tournament, EventLinkID=201, TournamentName="Game event", RoundNum="Pool A", BracketId=bracketId, PlayerStartggLink=654321,
             PlayerTournamentCard=new PlayerTournamentCard { PlayerID=42, PlayerName="Imported gamer", EntrantID=301, PlayerResults=[] },

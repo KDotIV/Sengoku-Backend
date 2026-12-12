@@ -2,6 +2,9 @@ namespace SengokuDispatcher.Library.Services.Scheduling
 {
     public static class EventRequestConstants
     {
+        public const int LookbackDays = 2;
+        public const int LookaheadDays = 14;
+
         public static string[] StateCodes =
         [
             "AL", "AK", "AZ", "AR", "CA", "CO", "CT", "DE", "FL", "GA", "HI", "ID",
@@ -15,7 +18,7 @@ namespace SengokuDispatcher.Library.Services.Scheduling
         public static int[] GameIDs =
         [
             49783, 48599, 48548, 43868, 41040, 36963, 33945, 22406, 22107, 10838,
-            9690, 8681, 5836, 4985, 3742, 1144, 610, 287, 18, 36, 37, 64423, 107706, 114292
+            9690, 8681, 5836, 4985, 3742, 1144, 610, 287, 18, 36, 37, 64423, 73221, 107706, 114292
         ];
     }
 }

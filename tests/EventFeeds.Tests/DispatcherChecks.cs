@@ -1,3 +1,6 @@
+using GraphQL;
+using GraphQL.Client.Http;
+using GraphQL.Client.Serializer.Newtonsoft;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.DependencyInjection;
@@ -5,6 +8,8 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using System.Collections.Concurrent;
+using System.Net;
 using System.Text;
 using Sengoku.Observability;
 using SengokuDispatcher.Library.DiscordServices;
@@ -16,12 +21,19 @@ using SengokuDispatcher.Library.Models.Messaging;
 using SengokuDispatcher.Library.Services.Common;
 using SengokuDispatcher.Library.Services.Common.Interfaces;
 using SengokuDispatcher.Library.Services.Feeds;
+using SengokuDispatcher.Library.Services.Players;
 using SengokuDispatcher.Library.Services.Scheduling;
+using SengokuDispatcher.Library.Workflows.Events;
 using SengokuDispatcher.Library.Workflows.Players;
 using SengokuProvider.Library.Configurations;
 using SengokuProvider.Library.Models.Common;
+using SengokuProvider.Library.Models.Events;
+using SengokuProvider.Library.Models.Leagues;
 using SengokuProvider.Library.Models.Players;
 using SengokuProvider.Library.Services.Common;
+using SengokuProvider.Library.Services.Events;
+using SengokuProvider.Library.Services.Legends;
+using SengokuProvider.Library.Services.Players;
 using Newtonsoft.Json;
 
 static class DispatcherChecks
@@ -29,6 +41,10 @@ static class DispatcherChecks
     public static async Task Run()
     {
         await CheckConfigurationBinding();
+        await CheckStartggBudget();
+        await CheckPlayerCapture();
+        await CheckScheduledTeamHold();
+        await CheckScheduledDiscovery();
         foreach (bool enabled in new[] { false, true })
         {
             var builder = WebApplication.CreateBuilder();
@@ -50,12 +66,16 @@ static class DispatcherChecks
             await using var provider = builder.Services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true });
             await using var scope = provider.CreateAsyncScope();
             var services = scope.ServiceProvider;
-            Check(services.GetRequiredService<GraphQL.Client.Http.GraphQLHttpClient>()
+            Check(services.GetRequiredService<GraphQLHttpClient>()
                 .HttpClient.DefaultRequestHeaders.Authorization?.Parameter == "configured-test-token",
                 "GraphQL client uses the configured bearer array");
             _ = services.GetRequiredService<IEventFeedStore>();
             _ = services.GetRequiredService<IDiscordWebhookConnection>();
             _ = services.GetRequiredService<IPlayerOperations>();
+            await using var second = provider.CreateAsyncScope();
+            Check(ReferenceEquals(services.GetRequiredService<RequestThrottler>(), second.ServiceProvider.GetRequiredService<RequestThrottler>())
+                && !ReferenceEquals(services.GetRequiredService<GraphQLHttpClient>(), second.ServiceProvider.GetRequiredService<GraphQLHttpClient>()),
+                "GraphQL scopes share one request budget and own separate clients");
             if (enabled)
             {
                 // Resolve without starting: no broker connections or external messages.
@@ -100,6 +120,242 @@ static class DispatcherChecks
         Console.WriteLine("PASS Dispatcher dependency scopes, optional integrations, shared serialization, UTC schedules, worker startup/shutdown, cancellation, scope disposal and failure propagation");
     }
 
+    private static GraphQLHttpClient TestClient(HttpClient http) => new(
+        new GraphQLHttpClientOptions { EndPoint = new Uri("https://example.test/graphql"), EnableAutomaticPersistedQueries = _ => false },
+        new NewtonsoftJsonSerializer(), http);
+
+    private static async Task CheckPlayerCapture()
+    {
+        var at = DateTime.UtcNow;
+        var calls = new List<string>();
+        var entrant = new CommonEntrantNode
+        {
+            Id = 13, Standing = new() { Id = 14, Placement = 2 },
+            Participants = [new() { Player = new() { Id = 12, GamerTag = "Example" }, User = null! }]
+        };
+        var team = new CommonEntrantNode { Id = 15, Participants = [new(), new()] };
+        var bracket = new CommonEventNode { Id = 11, EventLink = new() { Id = 10 }, NumEntrants = 2,
+            Entrants = new() { Nodes = [entrant, team] } };
+        var reader = BoundaryServiceProxy.For<IPlayerQueryService>((method, args) =>
+        {
+            calls.Add("download");
+            if (method?.Name == nameof(IPlayerQueryService.QueryStartggPreviousEventData))
+                return Task.FromResult(new PastEventPlayerData { PlayerQuery = new() { Id = 12,
+                    User = new() { Events = new() { Nodes = [bracket] } } } });
+            Check((int)args![0]! == bracket.Id, "download uses the requested bracket");
+            return Task.FromResult(new PlayerGraphQLResult { TournamentLink = bracket });
+        });
+        var writer = BoundaryServiceProxy.For<IPlayerIntakeService>((method, args) =>
+        {
+            if (method?.Name == nameof(IPlayerIntakeService.GetCaptureTimeAsync))
+            {
+                calls.Add("clock");
+                return Task.FromResult(at);
+            }
+            calls.Add("save");
+            Check(method?.Name == nameof(IPlayerIntakeService.SaveCaptureAsync), "no partial player or standing writes");
+            var player = ((List<PlayerData>)args![0]!).Single();
+            var row = ((List<PlayerStandingResult>)args[1]!).Single();
+            Check(player.Id == 0 && player.PlayerLinkID == 12 && player.UserLink == 0 && row.TournamentLinks.PlayerId == 12 &&
+                player.LastUpdate == at && row.LastUpdated == at, "one database-clock observation and one external identity");
+            return Task.FromResult(1);
+        });
+        var workflow = new PlayerOperations("", null!, null!, reader, null!, null!, null!, writer, null!);
+        foreach (bool historical in new[] { false, true })
+        {
+            calls.Clear();
+            try
+            {
+                if (historical) await workflow.OnboardPreviousTournamentData(new() { PlayerId = 12, GamerTag = "Example" });
+                else await workflow.IntakePlayerData(bracket.Id);
+                throw new Exception("Team bracket accepted");
+            }
+            catch (UnsupportedTeamIntakeException) { }
+            Check(calls.SequenceEqual(["clock","download"]), "a team after valid singles must hold the entire capture");
+        }
+        calls.Clear();
+        bracket.Entrants.Nodes = [entrant];
+        Check(await workflow.IntakePlayerData(bracket.Id) == 1 && calls.SequenceEqual(["clock","download","save"]),
+            "valid singles persist in one atomic capture");
+        calls.Clear();
+        entrant.Participants[0].Player.Id = 33;
+        try
+        {
+            await workflow.OnboardPreviousTournamentData(new() { PlayerId = 12, GamerTag = "Example" });
+            throw new Exception("A matching name was mistaken for a matching player ID");
+        }
+        catch (IncompleteIntakeException) { }
+        Check(calls.SequenceEqual(["clock","download"]), "ambiguous historical player ownership cannot write standings");
+        Console.WriteLine("PASS team review holds, identity mapping and capture clock ordering");
+    }
+
+    private static async Task CheckScheduledTeamHold()
+    {
+        var leagues = BoundaryServiceProxy.For<ILegendQueryService>((_, _) =>
+            Task.FromResult(new List<LeagueByOrgResults>
+            {
+                new() { LeagueId = 1, LeagueName = "Test", OrgId = 1, StartDate = null,
+                    EndDate = null, LastUpdate = null, IsActive = true }
+            }));
+        var events = BoundaryServiceProxy.For<IEventQueryService>((_, _) =>
+            Task.FromResult(new List<TournamentData>
+            {
+                new() { Id = 11, EventId = 10, UrlSlug = "team", LastUpdated = DateTime.UtcNow },
+                new() { Id = 12, EventId = 10, UrlSlug = "singles", LastUpdated = DateTime.UtcNow }
+            }));
+        var processed = new List<int>();
+        var players = BoundaryServiceProxy.For<IPlayerOperations>((_, args) =>
+        {
+            var id = (int)args![0]!;
+            processed.Add(id);
+            return id == 11 ? Task.FromException<int>(new UnsupportedTeamIntakeException()) : Task.FromResult(1);
+        });
+        var schedule = new ScheduledIntakeService(null!, events, leagues, null!, players);
+        try
+        {
+            await schedule.RunTournamentUpdate(CancellationToken.None);
+            throw new Exception("A schedule with held brackets reported success");
+        }
+        catch (UnsupportedTeamIntakeException) { }
+        Check(processed.SequenceEqual([11, 12]), "a held team bracket cannot starve later singles refreshes");
+        Console.WriteLine("PASS scheduled team hold preserves unrelated singles work and reports an incomplete run");
+    }
+
+    private static async Task CheckScheduledDiscovery()
+    {
+        var clock = new StartggClock(new DateTimeOffset(2026, 12, 31, 23, 59, 55, TimeSpan.Zero));
+        var online = new List<IntakeOnlineEventsCommand>();
+        var states = new List<IntakeEventsByLocationCommand>();
+        var events = BoundaryServiceProxy.For<IEventOperations>((_, args) =>
+        {
+            switch (args![0])
+            {
+                case IntakeOnlineEventsCommand search: online.Add(search); break;
+                case IntakeEventsByLocationCommand location: states.Add(location); break;
+            }
+            // Simulate the first queue send crossing midnight and the year boundary.
+            clock.Advance(TimeSpan.FromSeconds(10));
+            return Task.FromResult(true);
+        });
+        var scheduler = new ScheduledIntakeService(events, null!, null!, null!, null!, clock);
+        await scheduler.RunEventIntakeScheduler(CancellationToken.None);
+
+        var start = new DateTimeOffset(2026, 12, 29, 0, 0, 0, TimeSpan.Zero).ToUnixTimeSeconds();
+        var end = new DateTimeOffset(2027, 1, 14, 23, 59, 55, TimeSpan.Zero).ToUnixTimeSeconds();
+        var command = online.Single();
+        Check(command.StartDate == start && command.EndDate == end,
+            "online discovery keeps the prior two UTC dates and the next full 14 days");
+        Check(states.Count == 50 && states.Select(s => s.StateCode).Distinct().Count() == 50 &&
+            states.All(s => s.Validate() && s.StartDate == start && s.EndDate == end),
+            "all state searches use the same UTC bounds even across midnight");
+        int[] junesGames = [43868, 49783, 33945, 73221, 107706, 18, 114292, 48548];
+        Check(command.Validate() && junesGames.All(game => command.GameIDs.Count(id => id == game) == 1),
+            "each of the eight Junes channels is explicitly included in online discovery exactly once");
+        Console.WriteLine("PASS rolling 14-day UTC discovery across midnight, all 50 states and eight Junes games");
+    }
+
+    private static async Task CheckStartggBudget()
+    {
+        var clock = new StartggClock();
+        var config = JsonBuilder(Setting("GraphQLSettings", "Bearer", "[\"first-bearer\",\"backup-bearer\"]")).Configuration;
+        var budget = new RequestThrottler(config, clock);
+        using var handler = new StartggTransport();
+        using var http = new HttpClient(handler);
+        http.DefaultRequestHeaders.Authorization = new("Bearer", "default-bearer");
+        using var client = TestClient(http);
+        var events = budget.CreateSession(client, "event-bearer");
+        var players = budget.CreateSession(client, "player-bearer");
+        var request = new GraphQLRequest("query Synthetic { ok }");
+
+        await Task.WhenAll(Enumerable.Range(0, 80).Select(i =>
+            (i % 2 == 0 ? events : players).SendQueryAsync<object>(request)));
+        Check(http.DefaultRequestHeaders.Authorization.Parameter == "default-bearer"
+            && handler.Authorizations.Count(token => token == "event-bearer") == 40
+            && handler.Authorizations.Count(token => token == "player-bearer") == 40,
+            "Concurrent queries attach their own bearer and preserve client defaults");
+
+        async Task Blocked(RequestThrottler.Session session)
+        {
+            var count = handler.Authorizations.Count;
+            using var stop = new CancellationTokenSource();
+            var pending = session.SendQueryAsync<object>(request, stop.Token);
+            Check(!pending.IsCompleted, "The shared request gate must block before sending");
+            stop.Cancel();
+            try { await pending; throw new Exception("Start.gg budget ignored cancellation."); }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+            Check(handler.Authorizations.Count == count, "A canceled wait does not send an HTTP request");
+        }
+
+        // Newly resolved sessions must observe the same rolling window. Cancellation cannot strand a permit.
+        await Blocked(budget.CreateSession(client));
+        clock.Advance(TimeSpan.FromMinutes(1));
+        handler.RetryAfter = TimeSpan.FromSeconds(12);
+        try { await events.SendQueryAsync<object>(request); throw new Exception("Rate limit was swallowed."); }
+        catch (GraphQLHttpRequestException ex) when (ex.StatusCode == HttpStatusCode.TooManyRequests) { }
+        handler.RetryAfter = null;
+        clock.Advance(TimeSpan.FromSeconds(11));
+        await Blocked(players);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        await players.SendQueryAsync<object>(request);
+        Check(handler.Authorizations.Count == 82, "Retry-After is shared across callbacks without implicit retries");
+
+        handler.RetryAfter = TimeSpan.FromMinutes(5);
+        try { await players.SendQueryAsync<object>(request); throw new Exception("Long Retry-After was swallowed."); }
+        catch (GraphQLHttpRequestException ex) when (ex.StatusCode == HttpStatusCode.TooManyRequests) { }
+        try { await events.SendQueryAsync<object>(request); throw new Exception("Accepted a request during an excessive pause."); }
+        catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.TooManyRequests) { }
+        Check(handler.Authorizations.Count == 83, "Long Retry-After rejects new work without sending or an unbounded hold");
+
+        handler.RetryAfter = null;
+        foreach (var value in new[] { "1", "\"2\"", "80" })
+        {
+            var builder = JsonBuilder(Setting("GraphQLSettings", "RequestsPerMinute", value));
+            builder.AddDispatcher(backgroundHost: false);
+            await using var provider = builder.Services.BuildServiceProvider();
+            var limited = provider.GetServices<RequestThrottler>().Single();
+            var start = handler.Authorizations.Count;
+            var limit = int.Parse(value.Trim('"'));
+            for (var index = 0; index < limit; index++)
+                await limited.CreateSession(client).SendQueryAsync<object>(request);
+            await Blocked(limited.CreateSession(client));
+            Check(handler.Authorizations.Count == start + limit, "Only the configured number of requests were admitted");
+        }
+        foreach (var value in new[] { "null", "\"\"", "[]", "{}", "false", "0", "-1", "81", "1.25", "\"oops\"" })
+        {
+            var builder = JsonBuilder(Setting("GraphQLSettings", "RequestsPerMinute", value));
+            try { builder.AddDispatcher(); throw new Exception("Accepted an invalid host rate budget."); }
+            catch (InvalidOperationException ex) when (ex.Message.Contains("GraphQLSettings:RequestsPerMinute")) { }
+        }
+        Console.WriteLine("PASS host-wide Start.gg budget, request authentication, cross-session cooldown and cancellation");
+    }
+
+    private sealed class StartggClock(DateTimeOffset? start = null) : TimeProvider
+    {
+        private long _timestamp;
+        public override DateTimeOffset GetUtcNow() => (start ?? DateTimeOffset.UnixEpoch).AddTicks(_timestamp);
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => _timestamp;
+        public void Advance(TimeSpan duration) => _timestamp += duration.Ticks;
+    }
+
+    private sealed class StartggTransport : HttpMessageHandler
+    {
+        public ConcurrentQueue<string?> Authorizations { get; } = new();
+        public TimeSpan? RetryAfter { get; set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            await Task.Yield();
+            Authorizations.Enqueue(request.Headers.Authorization?.Parameter);
+            var body = await request.Content!.ReadAsStringAsync(cancellationToken);
+            Check(!body.Contains("-bearer"), "Bearer tokens must not enter GraphQL bodies");
+            var response = new HttpResponseMessage(RetryAfter == null ? HttpStatusCode.OK : HttpStatusCode.TooManyRequests)
+                { Content = new StringContent("{\"data\":{\"ok\":true}}", Encoding.UTF8, "application/json") };
+            if (RetryAfter.HasValue) response.Headers.RetryAfter = new(RetryAfter.Value);
+            return response;
+        }
+    }
+
     private static async Task CheckConfigurationBinding()
     {
         string[] previousTokens;
@@ -125,14 +381,20 @@ static class DispatcherChecks
                     BearerConstants.TokenQueue.Clear();
                     BearerConstants.TokenQueue.Enqueue("stale-token");
                 }
-                _ = new RequestThrottler(builder.Configuration);
+                var throttle = new RequestThrottler(builder.Configuration);
                 lock (BearerConstants.TokenQueue)
-                    Check(BearerConstants.TokenQueue.SequenceEqual(test.Tokens), test.Name + " replaces the bearer pool with usable, distinct tokens");
+                    Check(BearerConstants.TokenQueue.SequenceEqual(["stale-token"]), test.Name + " does not mutate another host's legacy pool");
+
+                using var handler = new StartggTransport();
+                using var http = new HttpClient(handler);
+                using var client = TestClient(http);
+                await throttle.CreateSession(client).SendQueryAsync<object>(new GraphQLRequest("query Synthetic { ok }"));
+                Check(handler.Authorizations.Single() == test.Tokens.FirstOrDefault(), test.Name + " only selects a token from this host");
 
                 builder.AddDispatcher(backgroundHost: false);
                 await using var provider = builder.Services.BuildServiceProvider();
                 await using var scope = provider.CreateAsyncScope();
-                var authorization = scope.ServiceProvider.GetRequiredService<GraphQL.Client.Http.GraphQLHttpClient>()
+                var authorization = scope.ServiceProvider.GetRequiredService<GraphQLHttpClient>()
                     .HttpClient.DefaultRequestHeaders.Authorization;
                 Check(authorization?.Scheme == "Bearer" && (test.Tokens.Length == 0
                     ? string.IsNullOrWhiteSpace(authorization.Parameter) : authorization.Parameter == test.Tokens[0]),

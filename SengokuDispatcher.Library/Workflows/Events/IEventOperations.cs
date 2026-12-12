@@ -17,6 +17,11 @@ public interface IEventOperations
         return IntakeOnlineTournamentData(command);
     }
     Task<int> IntakeTournamentIdData(LinkTournamentByEventIdCommand command);
+    Task<int> IntakeTournamentIdData(LinkTournamentByEventIdCommand command, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return IntakeTournamentIdData(command);
+    }
     Task<int> IntakeEventsByGameId(IntakeEventsByGameIdCommand command);
     Task<int> IntakeTournamentsByLinkId(int[] tournamentLinks);
     Task<bool> SendTournamentLinkEventMessage(int eventLinkId);

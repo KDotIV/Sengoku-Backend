@@ -13,17 +13,15 @@ using SengokuProvider.Library.Models.User;
 using SengokuProvider.Library.Services.Common;
 using SengokuProvider.Library.Services.Common.Interfaces;
 using System.Net;
-using System.Net.Http.Headers;
+using PlayerPageInfo = SengokuProvider.Library.Models.Players.PageInfo;
 
 namespace SengokuProvider.Library.Services.Players
 {
     public partial class PlayerQueryService : IPlayerQueryService
     {
-        private readonly GraphQLHttpClient _client;
+        private readonly RequestThrottler.Session _requests;
         private readonly string _connectionString;
-        private readonly RequestThrottler _requestThrottler;
         private readonly ICommonDatabaseService _commonDatabaseServices;
-        private readonly IConfiguration _configuration;
         private const string BracketEntrantFields = """
             id name isDisqualified standing { placement isFinal }
             participants { player { id gamerTag } }
@@ -34,13 +32,9 @@ namespace SengokuProvider.Library.Services.Players
 
         public PlayerQueryService(string connectionString, IConfiguration config, GraphQLHttpClient graphQlClient, RequestThrottler throttler, ICommonDatabaseService commonServices)
         {
-            _requestThrottler = throttler;
+            _requests = throttler.CreateSession(graphQlClient, config["GraphQLSettings:PlayerBearer"]);
             _connectionString = connectionString;
-            _configuration = config;
-            _client = graphQlClient;
             _commonDatabaseServices = commonServices;
-            _client.HttpClient.DefaultRequestHeaders.Clear();
-            _client.HttpClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", _configuration["GraphQLSettings:PlayerBearer"]);
         }
         public Task<List<BracketVictoryPathData>> GetBracketPathByPlayerId(int playerId) => GetBracketPathByPlayerIds([playerId]);
         public Task<List<BracketVictoryPathData>> GetBracketPathByPlayerIds(int[] playerIds)
@@ -71,10 +65,11 @@ namespace SengokuProvider.Library.Services.Players
 
             return result;
         }
-        public async Task<PlayerGraphQLResult?> QueryPlayerDataFromStartgg(int tournamentLink)
-        {
-            return await QueryStartggPlayerData(tournamentLink);
-        }
+        public Task<PlayerGraphQLResult?> QueryPlayerDataFromStartgg(int tournamentLink) =>
+            QueryPlayerDataFromStartgg(tournamentLink, CancellationToken.None);
+
+        public async Task<PlayerGraphQLResult?> QueryPlayerDataFromStartgg(int tournamentLink, CancellationToken cancellationToken) =>
+            await QueryStartggPlayerData(tournamentLink, cancellationToken);
         public async Task<PhaseGroupGraphQL> QueryBracketDataFromStartggByBracketId(int bracketId)
         {
             return await QueryPhaseGroupDataByID(bracketId);
@@ -87,24 +82,9 @@ namespace SengokuProvider.Library.Services.Players
         {
             return await QueryStandingsByPlayerLinks(playerLinks);
         }
-        public async Task<List<PlayerStandingResult>> QueryStartggPlayerStandings(int tournamentLink)
-        {
-            try
-            {
-                var data = await QueryStartggEventStandings(tournamentLink);
+        public async Task<List<PlayerStandingResult>> QueryStartggPlayerStandings(int tournamentLink) =>
+            MapStandingsData(await QueryStartggPlayerData(tournamentLink, CancellationToken.None));
 
-                var newStandingResults = MapStandingsData(data);
-
-                if (newStandingResults.Count == 0) { Console.WriteLine("No Data found for this Tournament"); }
-
-                return newStandingResults;
-            }
-            catch (Exception ex)
-            {
-                OperationLog.Failure(ex);
-                throw new ArgumentNullException($"Error found while Querying for Player Standings data {ex.Message} - {ex.StackTrace}");
-            }
-        }
         public async Task<List<PlayerStandingResult>> GetPlayerStandingResults(GetPlayerStandingsCommand command)
         {
             List<PlayerStandingResult> playerStandingResults = new List<PlayerStandingResult>();
@@ -629,62 +609,8 @@ namespace SengokuProvider.Library.Services.Players
                 Variables = new { userSlug }
             };
 
-            var jsonSerializerSettings = new JsonSerializerSettings
-            {
-                NullValueHandling = NullValueHandling.Include,
-                MissingMemberHandling = MissingMemberHandling.Ignore,
-                DefaultValueHandling = DefaultValueHandling.IgnoreAndPopulate
-            };
-            bool success = false;
-            int retryCount = 0;
-            const int maxRetries = 3;
-            const int delay = 3000;
-
-            while (!success && retryCount < maxRetries)
-            {
-                await _requestThrottler.WaitIfPaused();
-
-                try
-                {
-                    var response = await _client.SendQueryAsync<JObject>(request);
-
-                    if (response.Errors != null && response.Errors.Any())
-                    {
-                        throw new ApplicationException($"GraphQL errors: {string.Join(", ", response.Errors.Select(e => e.Message))}");
-                    }
-
-                    if (response.Data == null)
-                    {
-                        throw new ApplicationException("Failed to retrieve standing data");
-                    }
-
-                    var tempJson = JsonConvert.SerializeObject(response.Data, Formatting.Indented);
-                    var userData = JsonConvert.DeserializeObject<UserGraphQLResult>(tempJson, jsonSerializerSettings);
-                    success = true;
-                    return userData;
-                }
-                catch (GraphQLHttpRequestException ex) when (ex.StatusCode == HttpStatusCode.TooManyRequests || ex.StatusCode == HttpStatusCode.ServiceUnavailable)
-                {
-                    OperationLog.Event("Dependency.Retry", ("Retryable", true));
-                    var errorContent = ex.Content;
-                    Console.WriteLine($"Rate limit exceeded: {errorContent}");
-                    retryCount++;
-                    if (retryCount >= maxRetries)
-                    {
-                        Console.WriteLine("Max retries reached. Pausing further requests.");
-                        await _requestThrottler.PauseRequests(_client);
-                    }
-                    Console.WriteLine($"Too many requests. Retrying in {delay}ms... Attempt {retryCount}/{maxRetries}");
-                    await Task.Delay(delay);
-                }
-                catch (Exception ex)
-                {
-                    OperationLog.Failure(ex);
-                    Console.WriteLine(ex.Message + ": " + ex.StackTrace);
-                    return null;
-                }
-            }
-            throw new ApplicationException("Failed to retrieve standing data after multiple attempts.");
+            return await ReadIntakePage(request, 1, data => data.ToObject<UserGraphQLResult>()
+                ?? throw new IncompleteIntakeException("Start.gg returned an incomplete user response."), CancellationToken.None);
         }
         private async Task<UserPlayerData> QueryUserDataByUserLink(int userLink)
         {
@@ -1062,10 +988,9 @@ namespace SengokuProvider.Library.Services.Players
             while (true)
             {
                 ct.ThrowIfCancellationRequested();
-                await _requestThrottler.WaitIfPaused().WaitAsync(ct);
                 try
                 {
-                    var response = await _client.SendQueryAsync<JObject>(request, ct);
+                    var response = await _requests.SendQueryAsync<JObject>(request, ct);
                     if (response.Errors is { Length: > 0 } || response.Data == null)
                         throw new ApplicationException("Start.gg did not return a complete GraphQL response.");
                     return read(response.Data);
@@ -1078,9 +1003,7 @@ namespace SengokuProvider.Library.Services.Players
                 {
                     OperationLog.Event("Dependency.Retry", ("Retryable", true));
                     if (++rateLimits < 3) { await Task.Delay(1000, ct); continue; }
-                    exhausted.Add(_client.HttpClient.DefaultRequestHeaders.Authorization?.Parameter ?? "");
-                    await _requestThrottler.PauseRequests(_client, exhausted).WaitAsync(ct);
-                    if (exhausted.Contains(_client.HttpClient.DefaultRequestHeaders.Authorization?.Parameter ?? ""))
+                    if (!await _requests.PauseRequests(exhausted, ct))
                         throw new ApplicationException("Bracket query failed after exhausting the token rotation; no partial snapshot was saved.", ex);
                     rateLimits = 0;
                 }
@@ -1094,360 +1017,162 @@ namespace SengokuProvider.Library.Services.Players
                 }
             }
         }
-        private async Task<PlayerGraphQLResult> QueryStartggPlayerData(int tournamentLink, int perPage = 80)
+        private async Task<PlayerGraphQLResult> QueryStartggPlayerData(int tournamentLink, CancellationToken ct)
         {
-            var tempQuery = @"query EventEntrants($perPage: Int!, $pageNum: Int!, $eventId: ID!) {
-                    event(id: $eventId) {
-                        id
-                        name
-                        tournament { id, name }
-                        slug
-                        numEntrants
-                        entrants(query: {perPage: $perPage, page: $pageNum filter: {}}) {
-                            nodes { id, paginatedSets(sortType: ROUND) {
-                                            nodes { round, displayScore, winnerId }},
-                                        participants { 
-                                            id, player { 
-                                                id, gamerTag },
-                                                user {
-                                                    id }} 
-                                        standing { id, placement, isFinal }}
-                            pageInfo { total totalPages page perPage sortBy filter}}}}";
-
-            var jsonSerializerSettings = new JsonSerializerSettings
-            {
-                NullValueHandling = NullValueHandling.Include,
-                MissingMemberHandling = MissingMemberHandling.Ignore,
-                DefaultValueHandling = DefaultValueHandling.IgnoreAndPopulate
-            };
-
-            var allNodes = new List<CommonEntrantNode>();
-            string currentEventLinkName = string.Empty;
-            int currentEventLinkId = 0;
-            int currentPage = 1;
-            int totalPages = 1;
-            string currentTournamentLinkName = string.Empty;
-            int currentTournamentLinkId = 0;
-            int currentEntrantsNum = 0;
-            string currentTournamentLinkSlug = string.Empty;
-
-            for (; currentPage <= totalPages; currentPage++)
-            {
-                var request = new GraphQLHttpRequest
-                {
-                    Query = tempQuery,
-                    Variables = new
-                    {
-                        perPage,
-                        eventId = tournamentLink,
-                        pageNum = currentPage
+            if (tournamentLink <= 0) throw new ArgumentOutOfRangeException(nameof(tournamentLink));
+            const string query = """
+                query EventEntrants($perPage: Int!, $pageNum: Int!, $eventId: ID!) {
+                  event(id: $eventId) {
+                    id name slug numEntrants tournament { id name }
+                    entrants(query: {perPage: $perPage, page: $pageNum}) {
+                      nodes { id participants { id player { id gamerTag } user { id } }
+                        standing { id placement isFinal }
+                      }
+                      pageInfo { total totalPages page perPage }
                     }
-                };
-
-                bool success = false;
-                int retryCount = 0;
-                int rateLimitFailures = 0;
-                var exhaustedTokens = new HashSet<string>(StringComparer.Ordinal);
-                const int maxRetries = 3;
-                const int delay = 1000;
-
-                while (!success && retryCount < maxRetries)
-                {
-                    await _requestThrottler.WaitIfPaused();
-
-                    try
-                    {
-                        var response = await _client.SendQueryAsync<JObject>(request);
-
-                        if (response.Errors != null && response.Errors.Any())
-                        {
-                            throw new ApplicationException($"GraphQL errors: {string.Join(", ", response.Errors.Select(e => e.Message))}");
-                        }
-
-                        if (response.Data == null)
-                        {
-                            throw new ApplicationException("start.gg returned null player data without GraphQL errors.");
-                        }
-
-                        var tempJson = JsonConvert.SerializeObject(response.Data, Formatting.Indented);
-                        var playerData = JsonConvert.DeserializeObject<PlayerGraphQLResult>(tempJson, jsonSerializerSettings);
-
-                        var eventData = playerData?.TournamentLink;
-                        var entrants = eventData?.Entrants;
-                        var reportedPages = entrants?.PageInfo?.TotalPages;
-                        if (eventData == null || entrants?.Nodes == null || reportedPages == null ||
-                            (reportedPages < currentPage && !(currentPage == 1 && reportedPages == 0 && entrants.Nodes.Count == 0)))
-                            throw new ApplicationException("start.gg returned incomplete player data or invalid pagination metadata.");
-
-                        // Append only after validating the whole page so a retry cannot duplicate nodes.
-                        allNodes.AddRange(entrants.Nodes);
-
-                        currentEventLinkName = eventData.EventLink?.Name ?? string.Empty;
-                        currentEventLinkId = eventData.EventLink?.Id ?? 0;
-                        currentTournamentLinkName = eventData.Name ?? string.Empty;
-                        currentTournamentLinkSlug = eventData.Slug ?? string.Empty;
-                        currentTournamentLinkId = eventData.Id;
-                        currentEntrantsNum = eventData.NumEntrants ?? 0;
-
-                        // Update pagination info for the next iteration
-                        totalPages = reportedPages.Value;
-                        Console.WriteLine($"Current PlayerStandings Page: {currentPage}/{totalPages}");
-                        success = true;
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        throw;
-                    }
-                    catch (GraphQLHttpRequestException ex) when (ex.StatusCode == HttpStatusCode.TooManyRequests)
-                    {
-                        OperationLog.Event("Dependency.Retry", ("Retryable", true));
-                        rateLimitFailures++;
-                        if (rateLimitFailures < maxRetries)
-                        {
-                            await Task.Delay(delay);
-                            continue;
-                        }
-
-                        exhaustedTokens.Add(_client.HttpClient.DefaultRequestHeaders.Authorization?.Parameter ?? string.Empty);
-                        Console.WriteLine($"Rate limit reached for {tournamentLink}, page {currentPage}. Pausing and switching bearer; keeping completed pages.");
-                        await _requestThrottler.PauseRequests(_client, exhaustedTokens);
-                        var nextToken = _client.HttpClient.DefaultRequestHeaders.Authorization?.Parameter ?? string.Empty;
-                        if (exhaustedTokens.Contains(nextToken))
-                            throw new ApplicationException(
-                                $"All available bearer tokens are rate limited for {tournamentLink}, page {currentPage}. Aborting operation after exhausting the token rotation.", ex);
-
-                        rateLimitFailures = 0;
-                    }
-                    catch (Exception ex)
-                    {
-                        OperationLog.Failure(ex);
-                        retryCount++;
-                        if (retryCount >= maxRetries)
-                        {
-                            // Throw out of both loops; never advance to another page after exhaustion.
-                            throw new ApplicationException(
-                                $"Failed to retrieve player data for {tournamentLink}, page {currentPage}, after {maxRetries} attempts. Aborting operation.", ex);
-                        }
-                        Console.WriteLine($"Player query failed for {tournamentLink}, page {currentPage}, attempt {retryCount}/{maxRetries}: {ex.Message}. Retrying in {delay}ms.");
-                        await Task.Delay(delay);
-                    }
+                  }
                 }
+                """;
+            var seen = new HashSet<int>();
+            CommonEventNode? bracket = null;
+            for (var page = 1; ; page++)
+            {
+                var request = new GraphQLHttpRequest { Query = query, Variables = new { perPage = 80, eventId = tournamentLink, pageNum = page } };
+                var batch = await ReadIntakePage(request, page, data =>
+                {
+                    if (data["event"]?["entrants"]?["nodes"] is not JArray ||
+                        data["event"]?.ToObject<CommonEventNode>() is not { } current)
+                        throw new IncompleteIntakeException("start.gg returned incomplete player data or invalid pagination metadata.");
+                    var entrants = current.Entrants;
+                    ValidatePage(entrants.PageInfo, bracket?.Entrants.PageInfo, page, entrants.Nodes.Count);
+                    if (current.Id != tournamentLink || current.EventLink?.Id is not > 0 ||
+                        (bracket != null && (current.EventLink.Id != bracket.EventLink.Id || current.NumEntrants != bracket.NumEntrants)))
+                        throw new IncompleteIntakeException("Start.gg returned an inconsistent player bracket.");
+                    return current;
+                }, ct);
+
+                foreach (var entrant in batch.Entrants.Nodes)
+                    if (entrant?.Id is not > 0 || !seen.Add(entrant.Id))
+                        throw new IncompleteIntakeException("Start.gg returned missing or repeated entrants.");
+                if (bracket == null) bracket = batch;
+                else bracket.Entrants.Nodes.AddRange(batch.Entrants.Nodes);
+                if (page >= batch.Entrants.PageInfo!.TotalPages)
+                    return new PlayerGraphQLResult { TournamentLink = bracket };
             }
-
-            // Return the aggregated result
-            var result = new PlayerGraphQLResult
-            {
-                TournamentLink = new CommonEventNode
-                {
-                    Id = tournamentLink,
-                    Name = currentTournamentLinkName,
-                    Slug = currentTournamentLinkSlug,
-                    NumEntrants = currentEntrantsNum,
-                    Entrants = new CommonEntrantList
-                    {
-                        Nodes = allNodes
-                    },
-                    EventLink = new CommonTournament
-                    {
-                        Id = currentEventLinkId,
-                        Name = currentEventLinkName
-                    }
-                }
-            };
-            return result;
         }
-        private async Task<PlayerGraphQLResult?> QueryStartggEventStandings(int tournamentLink, int perPage = 50)
+
+        public Task<PastEventPlayerData> QueryStartggPreviousEventData(int playerId, string gamerTag, int perPage = 10) =>
+            QueryStartggPreviousEventData(playerId, gamerTag, perPage, CancellationToken.None);
+
+        public async Task<PastEventPlayerData> QueryStartggPreviousEventData(int playerId, string gamerTag, int perPage,
+            CancellationToken cancellationToken)
         {
-            var tempQuery = @"query EventEntrants($eventId: ID!, $perPage: Int!) {
-                                event(id: $eventId) { id name numEntrants slug tournament {
-                                    id name } entrants(query: {perPage: $perPage}) {
-                                        nodes { id participants {
-                                            id player { id gamerTag }} standing { id placement isFinal }}
-                                    pageInfo { total totalPages page perPage sortBy filter }}}}";
-
-            var request = new GraphQLHttpRequest
-            {
-                Query = tempQuery,
-                Variables = new
-                {
-                    tournamentLink,
-                    perPage
+            if (playerId <= 0 || perPage < 0 || string.IsNullOrWhiteSpace(gamerTag))
+                throw new ArgumentException("A valid player and history page size are required.");
+            if (perPage == 0) perPage = 10; // Existing queued commands omit the page size.
+            const string query = """
+                query UserPreviousEventsQuery($playerId: ID!, $perPage: Int!, $pageNum: Int!, $playerName: String!) {
+                  player(id: $playerId) {
+                    id gamerTag
+                    user { id
+                      events(query: {page: $pageNum, perPage: $perPage, filter: {location: {countryCode: "US"}}}) {
+                        nodes { id name numEntrants slug tournament { id name }
+                          entrants(query: {filter: {name: $playerName}}) {
+                            nodes { id participants { id player { id gamerTag } } standing { id placement isFinal } }
+                            pageInfo { total totalPages page perPage }
+                          }
+                        }
+                        pageInfo { total totalPages page perPage }
+                      }
+                    }
+                  }
                 }
-            };
-
-            var jsonSerializerSettings = new JsonSerializerSettings
+                """;
+            PastEventPlayerData? capture = null;
+            var seen = new HashSet<int>();
+            for (var page = 1; ; page++)
             {
-                NullValueHandling = NullValueHandling.Include,
-                MissingMemberHandling = MissingMemberHandling.Ignore,
-                DefaultValueHandling = DefaultValueHandling.IgnoreAndPopulate
-            };
-            bool success = false;
-            int retryCount = 0;
-            const int maxRetries = 3;
-            const int delay = 3000;
+                var request = new GraphQLHttpRequest { Query = query, Variables = new { playerId, perPage, playerName = gamerTag, pageNum = page } };
+                var batch = await ReadIntakePage(request, page, data =>
+                {
+                    if (data["player"]?["user"]?["events"]?["nodes"] is not JArray nodes ||
+                        data.ToObject<PastEventPlayerData>() is not { PlayerQuery.User: { Id: > 0 } user } result ||
+                        result.PlayerQuery.Id != playerId || (capture != null && capture.PlayerQuery.User!.Id != user.Id))
+                        throw new IncompleteIntakeException("Start.gg returned missing or inconsistent player history.");
 
-            while (!success && retryCount < maxRetries)
+                    ValidatePage(user.Events.PageInfo, capture?.PlayerQuery.User?.Events.PageInfo, page, nodes.Count);
+                    foreach (var node in nodes)
+                    {
+                        if (node["entrants"]?["nodes"] is not JArray entrants ||
+                            node["entrants"]?["pageInfo"]?.ToObject<PlayerPageInfo>() is not { } info || info.TotalPages > 1)
+                            throw new IncompleteIntakeException("Start.gg returned incomplete historical entrants.");
+                        ValidatePage(info, null, 1, entrants.Count);
+                    }
+                    return result;
+                }, cancellationToken);
+                var events = batch.PlayerQuery.User!.Events;
+                foreach (var current in events.Nodes)
+                    if (current?.Id is not > 0 || !seen.Add(current.Id))
+                        throw new IncompleteIntakeException("Start.gg returned missing or repeated historical brackets.");
+                if (capture == null) capture = batch;
+                else capture.PlayerQuery.User!.Events.Nodes.AddRange(events.Nodes);
+                if (page >= events.PageInfo!.TotalPages) return capture;
+            }
+        }
+
+        private static void ValidatePage(PlayerPageInfo? info, PlayerPageInfo? first, int page, int count)
+        {
+            if (info is not { Total: int total, TotalPages: int pages, PerPage: int size } ||
+                info.Page != page || size <= 0 || total < 0 ||
+                (total == 0 ? pages is not (0 or 1) || page != 1 : pages != 1 + (total - 1) / size || page > pages) ||
+                (first != null && (first.Total != total || first.PerPage != size)) ||
+                count != Math.Min(size, total - (long)(page - 1) * size))
+                throw new IncompleteIntakeException("start.gg returned incomplete player data or invalid pagination metadata.");
+        }
+
+        private async Task<T> ReadIntakePage<T>(GraphQLRequest request, int page, Func<JObject, T> read, CancellationToken ct)
+        {
+            const int maxAttempts = 3;
+            var exhausted = new HashSet<string>(StringComparer.Ordinal);
+            int failures = 0, limited = 0;
+            while (true)
             {
-                await _requestThrottler.WaitIfPaused();
-
+                ct.ThrowIfCancellationRequested();
                 try
                 {
-                    var response = await _client.SendQueryAsync<JObject>(request);
-
-                    if (response.Errors != null && response.Errors.Any())
-                    {
-                        throw new ApplicationException($"GraphQL errors: {string.Join(", ", response.Errors.Select(e => e.Message))}");
-                    }
-
+                    var response = await _requests.SendQueryAsync<JObject>(request, ct);
+                    if (response.Errors is { Length: > 0 })
+                        throw new IncompleteIntakeException($"GraphQL errors: {string.Join(", ", response.Errors.Select(error => error.Message))}");
                     if (response.Data == null)
-                    {
-                        throw new ApplicationException("Failed to retrieve standing data");
-                    }
-
-                    var tempJson = JsonConvert.SerializeObject(response.Data, Formatting.Indented);
-                    var standingsData = JsonConvert.DeserializeObject<PlayerGraphQLResult>(tempJson, jsonSerializerSettings);
-                    success = true;
-                    return standingsData;
+                        throw new IncompleteIntakeException("start.gg returned null player data without GraphQL errors.");
+                    return read(response.Data);
                 }
-                catch (GraphQLHttpRequestException ex) when (ex.StatusCode == HttpStatusCode.TooManyRequests || ex.StatusCode == HttpStatusCode.ServiceUnavailable)
+                catch (GraphQLHttpRequestException ex) when (ex.StatusCode == HttpStatusCode.TooManyRequests)
                 {
-                    OperationLog.Event("Dependency.Retry", ("Retryable", true));
-                    var errorContent = ex.Content;
-                    Console.WriteLine($"Rate limit exceeded: {errorContent}");
-                    retryCount++;
-                    if (retryCount >= maxRetries)
+                    if (++limited == maxAttempts)
                     {
-                        Console.WriteLine("Max retries reached. Pausing further requests.");
-                        await _requestThrottler.PauseRequests(_client);
-                    }
-                    Console.WriteLine($"Too many requests. Retrying in {delay}ms... Attempt {retryCount}/{maxRetries}");
-                    await Task.Delay(delay);
-                }
-                catch (Exception ex)
-                {
-                    OperationLog.Failure(ex);
-                    Console.WriteLine(ex.Message + ": " + ex.StackTrace);
-                    return null;
-                }
-            }
-            throw new ApplicationException("Failed to retrieve standing data after multiple attempts.");
-        }
-        public async Task<PastEventPlayerData> QueryStartggPreviousEventData(int playerId, string gamerTag, int perPage = 10)
-        {
-            var tempQuery = @"query UserPreviousEventsQuery($playerId: ID!, $perPage: Int!, $playerName: String!) {
-                                    player(id: $playerId) {id, gamerTag
-                                    user { id
-                                        events(query: {perPage: $perPage, filter: {location: {countryCode: ""US""}}}) {
-                                        nodes { id name numEntrants slug
-                                            tournament { id name }
-                                            entrants(query: { filter: {name: $playerName}}) {
-                                            nodes { id
-                                                paginatedSets(sortType: ROUND) {
-                                                nodes { round displayScore winnerId }}
-                                                participants { id player { id gamerTag }}
-                                                standing { id placement isFinal }}}}
-                                        pageInfo { total totalPages page perPage}}}}}";
-
-            var allNodes = new List<CommonEventNode>();
-            int currentPage = 1;
-            int totalPages = int.MaxValue; // Initialize to a large number
-
-            for (; currentPage <= totalPages; currentPage++)
-            {
-                var request = new GraphQLHttpRequest
-                {
-                    Query = tempQuery,
-                    Variables = new
-                    {
-                        playerId,
-                        perPage,
-                        playerName = gamerTag,
-                        pageNum = currentPage
-                    }
-                };
-
-                bool success = false;
-                int retryCount = 0;
-                const int maxRetries = 3;
-                const int delay = 3000;
-
-                while (!success && retryCount < maxRetries)
-                {
-                    await _requestThrottler.WaitIfPaused();
-
-                    try
-                    {
-                        var response = await _client.SendQueryAsync<JObject>(request);
-
-                        if (response.Errors != null && response.Errors.Any())
-                        {
-                            throw new ApplicationException($"GraphQL errors: {string.Join(", ", response.Errors.Select(e => e.Message))}");
-                        }
-
-                        if (response.Data == null)
-                        {
-                            throw new ApplicationException("Failed to retrieve standing data");
-                        }
-
-                        var tempJson = JsonConvert.SerializeObject(response.Data, Formatting.Indented);
-                        var playerData = JsonConvert.DeserializeObject<PastEventPlayerData>(tempJson);
-
-                        if (playerData?.PlayerQuery?.User?.Events?.Nodes != null)
-                        {
-                            allNodes.AddRange(playerData.PlayerQuery.User.Events.Nodes);
-                            Console.WriteLine("Tournament Node Added");
-                        }
-
-                        // Update pagination info for the next iteration
-                        var pageInfo = playerData?.PlayerQuery?.User?.Events?.PageInfo;
-                        if (pageInfo != null)
-                        {
-                            totalPages = pageInfo.TotalPages ?? 1;
-                            Console.WriteLine($"Current PlayerStandings Page: {currentPage}/{totalPages}");
-                        }
-
-                        success = true;
-                    }
-                    catch (GraphQLHttpRequestException ex) when (ex.StatusCode == HttpStatusCode.TooManyRequests || ex.StatusCode == HttpStatusCode.ServiceUnavailable)
-                    {
-                        OperationLog.Event("Dependency.Retry", ("Retryable", true));
-                        var errorContent = ex.Content;
-                        Console.WriteLine($"Rate limit exceeded: {errorContent}");
-                        retryCount++;
-                        if (retryCount >= maxRetries)
-                        {
-                            Console.WriteLine("Max retries reached. Pausing further requests.");
-                            await _requestThrottler.PauseRequests(_client);
-                        }
-                        Console.WriteLine($"Too many requests. Retrying in {delay}ms... Attempt {retryCount}/{maxRetries}");
-                        await Task.Delay(delay);
-                    }
-                    catch (Exception ex)
-                    {
-                        OperationLog.Failure(ex);
-                        Console.WriteLine(ex.Message + ": " + ex.StackTrace);
+                        if (!await _requests.PauseRequests(exhausted, ct))
+                            throw new ApplicationException($"Player query for page {page} failed after exhausting the token rotation.", ex);
+                        limited = 0;
                     }
                 }
+                catch (Exception ex) when (ex is IncompleteIntakeException or JsonException ||
+                    ex is GraphQLHttpRequestException http && Transient(http.StatusCode) ||
+                    ex is HttpRequestException transport && (Transient(transport.StatusCode) ||
+                        transport.StatusCode == null && transport.HttpRequestError is HttpRequestError.ConnectionError
+                            or HttpRequestError.NameResolutionError or HttpRequestError.ResponseEnded))
+                {
+                    if (++failures == maxAttempts)
+                        throw new ApplicationException($"Failed to retrieve player data for page {page} after {maxAttempts} attempts.", ex);
+                }
+                OperationLog.Event("Dependency.Retry", ("Retryable", true), ("Page", page));
+                await Task.Delay(TimeSpan.FromSeconds(1), ct);
             }
 
-            // Construct the final result using the paginated results
-            var result = new PastEventPlayerData
-            {
-                PlayerQuery = new CommonPlayer
-                {
-                    Id = playerId,
-                    GamerTag = gamerTag,
-                    User = new CommonUser
-                    {
-                        Events = new CommonEvents
-                        {
-                            Nodes = allNodes
-                        }
-                    }
-                }
-            };
-            return result;
+            static bool Transient(HttpStatusCode? status) => status is HttpStatusCode.RequestTimeout or
+                HttpStatusCode.InternalServerError or HttpStatusCode.BadGateway or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout;
         }
+
         private async Task<List<PlayerData>> QueryPlayerDataByTournamentId(int[] tournamentLinks)
         {
         List<PlayerData> playerResult = new List<PlayerData>();

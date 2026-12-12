@@ -1,4 +1,5 @@
 using SengokuDispatcher.Library.Models.Common;
+using SengokuDispatcher.Library.Models.Feeds;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Authorization;
 using System.Security.Claims;
@@ -58,10 +59,20 @@ namespace SengokuProvider.API.Controllers
                 var result = await _webhookHandler.SendLeaderboardUpdateMessage(command.WebhookUrl, command.MessageContent, command.RoleMentionIds);
                 return new OkObjectResult(result);
             }
+            catch (OperationCanceledException) when (HttpContext.RequestAborted.IsCancellationRequested) { throw; }
             catch (Exception ex)
             {
-                _log.LogError(ex, "Error Intaking Tournament Data.");
-                return StatusCode(500, new { response = "The league request could not be completed." });
+                var status = ex switch
+                {
+                    HttpRequestException { StatusCode: { } code } when (int)code is >= 400 and <= 599 => (int)code,
+                    HttpRequestException => StatusCodes.Status503ServiceUnavailable,
+                    FeedConflictException => StatusCodes.Status409Conflict,
+                    UnauthorizedAccessException => StatusCodes.Status403Forbidden,
+                    ArgumentException => StatusCodes.Status400BadRequest,
+                    _ => StatusCodes.Status500InternalServerError
+                };
+                _log.LogError("League notification failed ({ErrorType}, HTTP {StatusCode}).", ex.GetType().Name, status);
+                return StatusCode(status, new { response = "The league request could not be completed." });
             }
         }
         [AllowAnonymous]

@@ -36,7 +36,7 @@ function Get-QaSnapshotReader {
     # redirect the database target or select a privileged application identity.
     $document=$null
     try {
-        $json=Invoke-SnapshotProcess az @('keyvault','secret','show','--vault-name','bl-junes-qa-kv',
+        $json=Invoke-SnapshotProcess az @('keyvault','secret','show','--vault-name','bl-sengoku-backend-qa-kv',
             '--name','sengoku-qa-snapshot-reader-password','--query','value','--output','json','--only-show-errors') -TimeoutSeconds 60
         $document=[System.Text.Json.JsonDocument]::Parse([string]$json, [System.Text.Json.JsonDocumentOptions]::new())
         $password=$document.RootElement.GetString()
@@ -123,7 +123,34 @@ function Write-QaSnapshotCredentials($Connection, [string] $Directory) {
 }
 
 function Assert-QaSnapshotLiveRevision([string] $Revision) {
-    & (Join-Path $snapshotRepo '.github/scripts/Test-DeploymentReadiness.ps1') -AppName 'sengoku-alexandria-qa' -Service Provider -ExpectedRevision $Revision
+    # Provider also checks the Dispatcher revision. The snapshot identity needs
+    # no App Service permissions and must never follow a redirect to another host.
+    $uri='https://sengoku-alexandria-qa.azurewebsites.net/health/ready'
+    for ($attempt=1; $attempt -le 3; $attempt++) {
+        try {
+            $response=Invoke-WebRequest -Uri $uri -MaximumRedirection 0 -SkipHttpErrorCheck `
+                -ConnectionTimeoutSeconds 15 -OperationTimeoutSeconds 30
+        } catch [Net.Http.HttpRequestException] {
+            if ($attempt -eq 3) { throw 'QA readiness request failed.' }
+            Start-Sleep -Seconds 5
+            continue
+        }
+        if ($response.StatusCode -eq 200) { break }
+        if ($attempt -eq 3 -or $response.StatusCode -notin @(408,500,502,503,504)) { throw 'QA readiness request failed.' }
+        Start-Sleep -Seconds 5
+    }
+    $document=$null
+    try {
+        $document=[Text.Json.JsonDocument]::Parse([string]$response.Content, [Text.Json.JsonDocumentOptions]::new())
+        $report=$document.RootElement
+        if ($report.GetProperty('status').GetString() -cne 'ready' -or $report.GetProperty('revision').GetString() -cne $Revision) {
+            throw 'Mismatched readiness.'
+        }
+    } catch {
+        throw 'QA readiness did not confirm the exact snapshot revision.'
+    } finally {
+        if ($document) { $document.Dispose() }
+    }
 }
 
 function Invoke-QaSnapshotProducer([string] $RawDump, [string] $Assets, [string] $ReleaseVersion, [string] $PolicyVersion, [string] $Revision, [string] $Output) {
@@ -139,6 +166,13 @@ function Invoke-QaSnapshotCapture([string] $ReleaseVersion, [string] $Revision, 
     $prepared=Get-Content -LiteralPath (Join-Path $work 'prepared.json') -Raw | ConvertFrom-Json
     $assets=Assert-LocalArtifactPath (Join-Path $work 'database')
     if ($prepared.version -cne $ReleaseVersion -or $prepared.sourceRevision -cne $Revision -or $prepared.databaseRoot -cne $assets) { throw 'Prepared snapshot assets do not match this release.' }
+    # The outbox policy predates Junes replay data. Stop before any QA access,
+    # even though its previously sanitized local dataset is still usable.
+    $policy=$prepared.PSObject.Properties['policyVersion']
+    if (!$policy -or $policy.Value -isnot [string] -or $policy.Value -cnotmatch '\A[a-z0-9][a-z0-9._-]{0,99}\z' -or
+        $policy.Value -ceq 'qa-schema-20261212-player-outbox-v3') {
+        throw 'QA capture requires a reviewed private policy covering Junes replay data.'
+    }
     foreach ($name in @('sanitize.sql','validate.sql')) {
         if (!(Test-Path -LiteralPath (Join-Path $assets "local/$name") -PathType Leaf)) { throw 'Private sanitization and validation SQL are required before QA capture.' }
     }

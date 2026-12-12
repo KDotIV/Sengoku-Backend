@@ -5,6 +5,11 @@ namespace SengokuProvider.Library.Services.Events;
 public interface IEventIntakeService
 {
     Task<int> InsertNewTournamentData(int totalSuccess, List<TournamentData> currentBatch);
+    Task<int> InsertNewTournamentData(int totalSuccess, List<TournamentData> currentBatch, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return InsertNewTournamentData(totalSuccess, currentBatch);
+    }
     Task<int> InsertNewAddressData(List<AddressData> data);
     Task<int> InsertNewEventsData(List<EventData> data);
     Task<EventCatalogIntakeResult> InsertEventCatalogData(IReadOnlyList<EventCatalogEntry> data, CancellationToken cancellationToken = default);

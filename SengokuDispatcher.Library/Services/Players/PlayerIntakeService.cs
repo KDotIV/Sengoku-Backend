@@ -1,8 +1,10 @@
-using SengokuDispatcher.Library.Services.Common.Interfaces;
+using System.Globalization;
+using System.Security.Cryptography;
 using Dapper;
 using Newtonsoft.Json;
 using Microsoft.Extensions.Configuration;
 using Npgsql;
+using SengokuDispatcher.Library.Services.Common.Interfaces;
 using SengokuProvider.Library.Models.Players;
 using SengokuProvider.Library.Models.Common;
 using SengokuProvider.Library.Models.Events;
@@ -11,25 +13,26 @@ using SengokuProvider.Library.Models.Leagues;
 using SengokuProvider.Library.Services.Common.Interfaces;
 using SengokuProvider.Library.Services.Events;
 using SengokuDispatcher.Library.Models.Messaging;
-using System.Text;
 using Sengoku.Observability;
 
 namespace SengokuDispatcher.Library.Services.Players;
 
 public sealed class PlayerIntakeService : IPlayerIntakeService
 {
+    private const int MaxAllocationAttempts = 32;
     private readonly string _connectionString;
-    private readonly ICommonDatabaseService _commonDatabaseService;
-    private readonly IEventQueryService _eventQueryService;
     private readonly IConfiguration _config;
     private readonly IAzureBusApiService _azureBusApiService;
-    private static readonly Random _rand = new();
 
-    public PlayerIntakeService(string connectionString, ICommonDatabaseService commonDatabaseService, IEventQueryService eventQueryService, IConfiguration config, IAzureBusApiService azureBusApiService)
+    // Existing package consumers can keep the original constructor while registrations
+    // in both hosts avoid building query services that the writer no longer needs.
+    public PlayerIntakeService(string connectionString, ICommonDatabaseService commonDatabaseService,
+        IEventQueryService eventQueryService, IConfiguration config, IAzureBusApiService azureBusApiService)
+        : this(connectionString, config, azureBusApiService) { }
+
+    public PlayerIntakeService(string connectionString, IConfiguration config, IAzureBusApiService azureBusApiService)
     {
         _connectionString = connectionString;
-        _commonDatabaseService = commonDatabaseService;
-        _eventQueryService = eventQueryService;
         _config = config;
         _azureBusApiService = azureBusApiService;
     }
@@ -98,7 +101,7 @@ public sealed class PlayerIntakeService : IPlayerIntakeService
                         occupied = await connection.ExecuteScalarAsync<bool>("""
                             SELECT EXISTS(SELECT 1 FROM tournament_sets WHERE id::text = @idText)
                                 OR EXISTS(SELECT 1 FROM bracket_matchup_keys WHERE set_id = @candidate)
-                            """, new { candidate, idText = candidate.ToString(System.Globalization.CultureInfo.InvariantCulture) }, transaction);
+                            """, new { candidate, idText = candidate.ToString(CultureInfo.InvariantCulture) }, transaction);
                     } while (occupied);
                     await connection.ExecuteAsync("INSERT INTO bracket_matchup_keys (matchup_key, set_id) VALUES (@key, @candidate)",
                         new { key, candidate }, transaction);
@@ -146,7 +149,7 @@ public sealed class PlayerIntakeService : IPlayerIntakeService
                 await connection.ExecuteAsync("SELECT pg_advisory_xact_lock(728349102)", transaction: transaction);
                 int pathId;
 
-                do { pathId = _rand.Next(100000, 1000000); }
+                do { pathId = Random.Shared.Next(100000, 1000000); }
                 while (await connection.ExecuteScalarAsync<bool>("SELECT EXISTS(SELECT 1 FROM bracket_paths WHERE id = @pathId)", new { pathId }, transaction));
 
                 await connection.ExecuteAsync("""
@@ -192,223 +195,237 @@ public sealed class PlayerIntakeService : IPlayerIntakeService
             throw;
         }
     }
-    public async Task<int> IntakePlayerStandingData(List<PlayerStandingResult> currentStandings)
+    // Obtain the timestamp before downloading, then release the connection. All hosts
+    // use the same clock, even when the older HTTP request finishes last.
+    public async Task<DateTime> GetCaptureTimeAsync(CancellationToken cancellationToken)
     {
-        if (currentStandings == null || currentStandings.Count == 0) return 0;
-
-        int totalSuccess = 0;
-        try
-        {
-            using (var conn = new NpgsqlConnection(_connectionString))
-            {
-                await conn.OpenAsync();
-                using (var transaction = await conn.BeginTransactionAsync())
-                {
-                    var insertQuery = new StringBuilder(@"INSERT INTO standings (entrant_id, player_id, tournament_link, placement, entrants_num, active, gained_points, last_updated) VALUES ");
-                    var queryParams = new List<NpgsqlParameter>();
-                    var valueCount = 0;
-
-                    var uniqueStandings = currentStandings
-                        .GroupBy(s => s.TournamentLinks!.EntrantId)
-                        .Select(g => g.OrderBy(x => x.StandingDetails.Placement)
-                        .First())
-                        .ToList();
-
-                    foreach (var data in uniqueStandings)
-                    {
-                        var tempArrInput = new int[] { data.StandingDetails.TournamentId };
-                        var checkTournamentLink = await _eventQueryService.GetTournamentLinksById(tempArrInput);
-                        if (checkTournamentLink.Count == 0 || checkTournamentLink.FirstOrDefault()?.Id == 0)
-                        {
-                            Console.WriteLine($"TournamentLink does not exist for this Standing Data. Sending TournamentLink: {data.StandingDetails.TournamentId} to EventQueue");
-                            await SendTournamentLinkEventMessage(data.StandingDetails.EventId);
-                            continue;
-                        }
-
-                        if (data.TournamentLinks == null || data.TournamentLinks.PlayerId == 0)
-                        {
-                            Console.WriteLine("Standing Data is missing Player Startgg link. Can't link to player");
-                            continue;
-                        }
-
-                        int exists = await VerifyPlayer(data.TournamentLinks.PlayerId);
-                        if (exists == 0)
-                        {
-                            Console.WriteLine("Player does not exist. Sending request to intake player");
-                            continue;
-                        }
-                        if (valueCount > 0)
-                        {
-                            insertQuery.Append(", ");
-                        }
-                        insertQuery.Append($"(@EntrantInput{valueCount}, @PlayerId{valueCount}, @TournamentLink{valueCount}, @PlacementInput{valueCount}, @NumEntrants{valueCount}, @IsActive{valueCount}, @NewPoints{valueCount}, @LastUpdated{valueCount})");
-
-                        queryParams.Add(new NpgsqlParameter($"@EntrantInput{valueCount}", data.TournamentLinks.EntrantId));
-                        queryParams.Add(new NpgsqlParameter($"@PlayerId{valueCount}", exists));
-                        queryParams.Add(new NpgsqlParameter($"@TournamentLink{valueCount}", data.StandingDetails.TournamentId));
-                        queryParams.Add(new NpgsqlParameter($"@PlacementInput{valueCount}", data.StandingDetails.Placement));
-                        queryParams.Add(new NpgsqlParameter($"@NumEntrants{valueCount}", data.EntrantsNum));
-                        queryParams.Add(new NpgsqlParameter($"@IsActive{valueCount}", data.StandingDetails.IsActive));
-                        queryParams.Add(new NpgsqlParameter($"@NewPoints{valueCount}", data.StandingDetails.LeaguePoints));
-                        queryParams.Add(new NpgsqlParameter($"@LastUpdated{valueCount}", data.LastUpdated));
-
-                        valueCount++;
-                    }
-                    if (valueCount == 0)
-                    {
-                        Console.WriteLine("No valid standing records found for this batch.");
-                        await transaction.CommitAsync();
-                        OperationLog.Event("Database.Committed", ("Committed", true));
-                        return totalSuccess;
-                    }
-
-                    insertQuery.Append(" ON CONFLICT (entrant_id) DO UPDATE SET player_id = EXCLUDED.player_id, tournament_link = EXCLUDED.tournament_link, placement = EXCLUDED.placement, entrants_num = EXCLUDED.entrants_num, active = EXCLUDED.active, gained_points = EXCLUDED.gained_points, last_updated = EXCLUDED.last_updated;");
-
-                    using (var cmd = new NpgsqlCommand(insertQuery.ToString(), conn))
-                    {
-                        cmd.Transaction = transaction;
-                        cmd.Parameters.AddRange(queryParams.ToArray());
-                        var result = await cmd.ExecuteNonQueryAsync();
-                        if (result > 0)
-                        {
-                            totalSuccess = result;
-                            Console.WriteLine($"Current Success: {result}");
-                        }
-                    }
-
-                    await transaction.CommitAsync();
-                    OperationLog.Event("Database.Committed", ("Committed", true));
-                }
-            }
-        }
-        catch (NpgsqlException ex)
-        {
-            OperationLog.Failure(ex);
-            throw new ApplicationException($"Database error occurred: {ex.StackTrace}", ex);
-        }
-        catch (Exception ex)
-        {
-            OperationLog.Failure(ex);
-            throw;
-        }
-
-        return totalSuccess;
+        await using var connection = new NpgsqlConnection(_connectionString);
+        await connection.OpenAsync(cancellationToken);
+        return await connection.ExecuteScalarAsync<DateTime>(
+            new CommandDefinition("SELECT clock_timestamp()", cancellationToken: cancellationToken));
     }
-    private async Task<int> VerifyPlayer(int playerId)
+
+    public Task<int> SaveCaptureAsync(List<PlayerData> players, List<PlayerStandingResult> currentStandings, CancellationToken cancellationToken) =>
+        SaveBatch(players, currentStandings, historical: false, countPlayers: false, cancellationToken);
+
+    public Task<int> InsertNewPlayerData(List<PlayerData> players) =>
+        SaveBatch(players, [], historical: false, countPlayers: true, CancellationToken.None);
+
+    public Task<int> IntakePlayerStandingData(List<PlayerStandingResult> currentStandings) =>
+        IntakePlayerStandingData(currentStandings, CancellationToken.None);
+
+    public Task<int> IntakePlayerStandingData(List<PlayerStandingResult> currentStandings, CancellationToken cancellationToken) =>
+        SaveBatch([], currentStandings, historical: true, countPlayers: false, cancellationToken);
+
+    private async Task<int> SaveBatch(List<PlayerData> players, List<PlayerStandingResult> currentStandings,
+        bool historical, bool countPlayers, CancellationToken ct)
     {
-        try
+        ct.ThrowIfCancellationRequested();
+        ArgumentNullException.ThrowIfNull(players);
+        ArgumentNullException.ThrowIfNull(currentStandings);
+        if (players.Count == 0 && currentStandings.Count == 0) return 0;
+
+        var identities = NormalizePlayers(players);
+        var results = NormalizeStandings(currentStandings);
+        var links = identities.Select(p => p.PlayerLinkID).Concat(results.Select(s => s.PlayerLink))
+            .Distinct().Order().ToArray();
+        int[] missingParents;
+        await using (var connection = new NpgsqlConnection(_connectionString))
         {
-            using (var conn = new NpgsqlConnection(_connectionString))
+            await connection.OpenAsync(ct);
+            await using var transaction = await connection.BeginTransactionAsync(ct);
+            // Lock in the same order on each writer: tournaments, players, then entrant IDs.
+            // Historical work can span multiple tournaments. Validate all references first.
+            missingParents = await CheckTournaments(connection, transaction, results, ct);
+            if (missingParents.Length == 0)
             {
-                await conn.OpenAsync();
-
-                using (var cmd = new NpgsqlCommand(@"SELECT id FROM players WHERE startgg_link = @Input", conn))
-                {
-                    cmd.Parameters.AddWithValue("@Input", playerId);
-
-                    using (var reader = await cmd.ExecuteReaderAsync())
-                    {
-                        while (await reader.ReadAsync())
-                        {
-                            return reader.GetInt32(reader.GetOrdinal("id"));
-                        }
-                    }
-                }
+                var (ids, affected) = await SavePlayers(connection, transaction, identities, links, ct);
+                var standingCount = await SaveStandings(connection, transaction, results, ids, ct);
+                await transaction.CommitAsync(ct);
+                OperationLog.Event("Database.Committed", ("Committed", true));
+                return countPlayers ? affected : standingCount;
             }
         }
-        catch (NpgsqlException ex)
+
+        // Historical imports may discover previously unknown tournaments. Queue one
+        // repair per parent without holding a transaction. This batch is still incomplete.
+        if (historical)
         {
-            OperationLog.Failure(ex);
-            throw new ApplicationException($"Database error occurred: {ex.StackTrace}", ex);
+            foreach (var parent in missingParents)
+            {
+                ct.ThrowIfCancellationRequested();
+                await RequestTournamentRepair(parent);
+            }
         }
-        catch (Exception ex)
-        {
-            OperationLog.Failure(ex);
-            throw;
-        }
-        return 0;
+        throw new InvalidOperationException("Player standings reference a missing tournament. No changes were saved.");
     }
-    public async Task<int> InsertNewPlayerData(List<PlayerData> players)
-    {
-        try
-        {
-            int totalSuccess = 0;
-            using (var conn = new NpgsqlConnection(_connectionString))
-            {
-                await conn.OpenAsync();
-                using (var transaction = await conn.BeginTransactionAsync())
-                {
-                    foreach (var player in players)
-                    {
-                        var createInsertCommand = @"
-                            INSERT INTO players (id, player_name, startgg_link, last_updated, user_link)
-                            VALUES (@IdInput, @PlayerName, @PlayerLinkId, @LastUpdated, @UserLink)
-                            ON CONFLICT (startgg_link) DO UPDATE SET
-                                player_name = EXCLUDED.player_name,
-                                startgg_link = EXCLUDED.startgg_link,
-                                last_updated = EXCLUDED.last_updated,
-                                user_link = EXCLUDED.user_link;";
-                        using (var cmd = new NpgsqlCommand(createInsertCommand, conn))
-                        {
-                            cmd.Transaction = transaction;
-                            cmd.Parameters.AddWithValue("@IdInput", player.Id);
-                            cmd.Parameters.AddWithValue("@PlayerName", player.PlayerName);
-                            cmd.Parameters.AddWithValue("@PlayerLinkId", player.PlayerLinkID);
-                            cmd.Parameters.AddWithValue("@LastUpdated", player.LastUpdate);
-                            cmd.Parameters.AddWithValue("@UserLink", player.UserLink);
-                            int result = await cmd.ExecuteNonQueryAsync();
-                            if (result > 0) { Console.WriteLine("Player Inserted"); totalSuccess += result; }
-                        }
-                    }
-                    await transaction.CommitAsync();
-                    OperationLog.Event("Database.Committed", ("Committed", true));
-                }
-            }
-            return totalSuccess;
-        }
-        catch (NpgsqlException ex)
-        {
-            OperationLog.Failure(ex);
-            throw new ApplicationException($"Database error occurred: {ex.StackTrace}", ex);
-        }
-        catch (Exception ex)
-        {
-            OperationLog.Failure(ex);
-            throw;
-        }
-    }
-    private async Task<bool> SendTournamentLinkEventMessage(int eventLinkId)
-    {
-        if (string.IsNullOrEmpty(_config["ServiceBusSettings:eventreceivedqueue"]) || _config == null)
-        {
-            Console.WriteLine("Service Bus Settings Cannot be empty or null");
-            return false;
-        }
-        try
-        {
-            var newCommand = new EventReceivedData
-            {
-                Command = new LinkTournamentByEventIdCommand
-                {
-                    EventLinkId = eventLinkId,
-                    Topic = CommandRegistry.LinkTournamentByEvent,
-                },
-                MessagePriority = MessagePriority.SystemIntake
-            };
-            var messageJson = JsonConvert.SerializeObject(newCommand, JsonSettings.DefaultSettings);
-            var result = await _azureBusApiService.SendBatchAsync(_config["ServiceBusSettings:eventreceivedqueue"], messageJson);
 
-            if (!result)
-            {
-                Console.WriteLine("Failed to Send Service Bus Message to Event Received Queue. Check Data");
-                return false;
-            }
-            return true;
-        }
-        catch (Exception ex)
+    private static PlayerData[] NormalizePlayers(List<PlayerData> players)
+    {
+        if (players.Any(p => p is null || p.PlayerLinkID <= 0 || p.Id < 0 || p.UserLink < 0 ||
+            string.IsNullOrWhiteSpace(p.PlayerName) || p.LastUpdate == default || p.LastUpdate.Kind != DateTimeKind.Utc))
+            throw new ArgumentException("Incomplete player capture.", nameof(players));
+
+        return players.GroupBy(p => p.PlayerLinkID).OrderBy(g => g.Key).Select(group =>
         {
-            OperationLog.Failure(ex);
-            throw new ApplicationException($"Unexpected Error Occurred: {ex.StackTrace}", ex);
+            var player = group.MaxBy(p => p.UserLink)!;
+            if (group.Any(p => p.UserLink > 0 && p.UserLink != player.UserLink ||
+                p.PlayerName != player.PlayerName || p.LastUpdate != player.LastUpdate))
+                throw new InvalidOperationException("A capture contains conflicting data for one Start.gg player.");
+            return player;
+        }).ToArray();
+    }
+
+    private sealed record Standing(int EntrantId, int PlayerLink, int TournamentId, int ParentId,
+        int Placement, int Entrants, bool Active, int Points, DateTime Captured);
+
+    private static Standing[] NormalizeStandings(List<PlayerStandingResult> standings)
+    {
+        var unique = new Dictionary<int, Standing>();
+        foreach (var row in standings)
+        {
+            if (row?.TournamentLinks is not { EntrantId: > 0, PlayerId: > 0 } identity ||
+                row.StandingDetails is not { TournamentId: > 0, EventId: > 0 } details ||
+                row.LastUpdated == default || row.LastUpdated.Kind != DateTimeKind.Utc)
+                throw new ArgumentException("Incomplete player standing.", nameof(standings));
+
+            var entry = new Standing(identity.EntrantId, identity.PlayerId, details.TournamentId, details.EventId,
+                details.Placement, row.EntrantsNum, details.IsActive, details.LeaguePoints, row.LastUpdated);
+            if (!unique.TryAdd(entry.EntrantId, entry) && unique[entry.EntrantId] != entry)
+                throw new InvalidOperationException("A capture contains conflicting results for one entrant.");
         }
+        return unique.Values.OrderBy(s => s.EntrantId).ToArray();
+    }
+
+    private static async Task<int[]> CheckTournaments(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        Standing[] standings, CancellationToken ct)
+    {
+        if (standings.Length == 0) return [];
+        var tournaments = standings.Select(s => s.TournamentId).Distinct().ToArray();
+        var parents = (await connection.QueryAsync<(int Id, int? Parent)>(new CommandDefinition("""
+            SELECT id, event_link FROM tournament_links WHERE id = ANY(@tournaments)
+            ORDER BY id FOR UPDATE
+            """, new { tournaments }, transaction, cancellationToken: ct))).ToDictionary(t => t.Id, t => t.Parent);
+        if (standings.Any(s => parents.TryGetValue(s.TournamentId, out var parent) && parent != s.ParentId))
+            throw new InvalidOperationException("Standing references a tournament owned by a different parent.");
+        return standings.Where(s => !parents.ContainsKey(s.TournamentId)).Select(s => s.ParentId).Distinct().Order().ToArray();
+    }
+
+    private static async Task<(Dictionary<int, int> Ids, int Affected)> SavePlayers(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, PlayerData[] players, int[] links, CancellationToken ct)
+    {
+        var known = new Dictionary<int, (int Id, int? User)>();
+        async Task Resolve(int[] requested)
+        {
+            var rows = await connection.QueryAsync<(int Link, int Id, int? User)>(new CommandDefinition("""
+                SELECT startgg_link, id, user_link FROM players WHERE startgg_link = ANY(@requested)
+                ORDER BY startgg_link FOR UPDATE
+                """, new { requested }, transaction, cancellationToken: ct));
+            foreach (var row in rows) known.Add(row.Link, (row.Id, row.User));
+        }
+
+        await Resolve(links);
+        var pending = players.Where(p => !known.ContainsKey(p.PlayerLinkID)).ToArray();
+        int affected = 0;
+        for (var attempt = 0; pending.Length > 0 && attempt < MaxAllocationAttempts; attempt++)
+        {
+            // The primary key and unique Start.gg link arbitrate concurrent creation.
+            // Resolve the winning ID after each insert. Retry only still-missing links.
+            affected += await connection.ExecuteAsync(new CommandDefinition("""
+                INSERT INTO players (id, player_name, startgg_link, last_updated, user_link)
+                SELECT id, name, link, captured, NULLIF(owner_id, 0)
+                FROM unnest(@ids, @names, @external, @times, @owners) AS src(id,name,link,captured,owner_id)
+                ORDER BY link ON CONFLICT DO NOTHING
+                """, new
+                {
+                    ids = pending.Select(p => attempt == 0 && p.Id > 0 ? p.Id : RandomNumberGenerator.GetInt32(100000, 1000000)).ToArray(),
+                    names = pending.Select(p => p.PlayerName).ToArray(),
+                    external = pending.Select(p => p.PlayerLinkID).ToArray(),
+                    times = pending.Select(p => AsTimestamp(p.LastUpdate)).ToArray(),
+                    owners = pending.Select(p => p.UserLink).ToArray()
+                }, transaction, cancellationToken: ct));
+            await Resolve(pending.Select(p => p.PlayerLinkID).ToArray());
+            pending = pending.Where(p => !known.ContainsKey(p.PlayerLinkID)).ToArray();
+        }
+
+        if (pending.Length > 0) throw new InvalidOperationException("Unable to allocate a unique local player ID.");
+        if (known.Count != links.Length) throw new InvalidOperationException("Standing references an unknown Start.gg player.");
+        if (players.Any(p => p.UserLink > 0 && known[p.PlayerLinkID].User is > 0 && known[p.PlayerLinkID].User != p.UserLink))
+            throw new InvalidOperationException("Start.gg player already belongs to another user.");
+
+        if (players.Length > 0)
+        {
+            affected += await connection.ExecuteAsync(new CommandDefinition("""
+                UPDATE players AS p
+                SET player_name = src.name, last_updated = src.captured,
+                    user_link = COALESCE(NULLIF(p.user_link, 0), NULLIF(src.owner_id, 0))
+                FROM unnest(@names, @external, @times, @owners) AS src(name,link,captured,owner_id)
+                WHERE p.startgg_link = src.link AND (p.last_updated IS NULL OR p.last_updated < src.captured)
+                    AND (COALESCE(p.user_link, 0) = 0 OR p.user_link = src.owner_id)
+                """, new
+                {
+                    names = players.Select(p => p.PlayerName).ToArray(),
+                    external = players.Select(p => p.PlayerLinkID).ToArray(),
+                    times = players.Select(p => AsTimestamp(p.LastUpdate)).ToArray(),
+                    owners = players.Select(p => p.UserLink).ToArray()
+                }, transaction, cancellationToken: ct));
+        }
+        return (known.ToDictionary(pair => pair.Key, pair => pair.Value.Id), affected);
+    }
+
+    private static async Task<int> SaveStandings(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        Standing[] standings, Dictionary<int, int> ids, CancellationToken ct)
+    {
+        if (standings.Length == 0) return 0;
+
+        var entrants = standings.Select(s => s.EntrantId).ToArray();
+        var affected = await connection.ExecuteAsync(new CommandDefinition("""
+            INSERT INTO standings (entrant_id, player_id, tournament_link, placement, entrants_num, active, gained_points, last_updated)
+            SELECT * FROM unnest(@entrants, @players, @tournaments, @placements, @counts, @active, @points, @times) AS src
+            ORDER BY 1 ON CONFLICT (entrant_id) DO UPDATE
+            SET placement = EXCLUDED.placement, entrants_num = EXCLUDED.entrants_num,
+                active = EXCLUDED.active, gained_points = EXCLUDED.gained_points, last_updated = EXCLUDED.last_updated
+            WHERE standings.player_id = EXCLUDED.player_id AND standings.tournament_link = EXCLUDED.tournament_link
+                AND (standings.last_updated IS NULL OR standings.last_updated < EXCLUDED.last_updated)
+            """, new
+            {
+                entrants,
+                players = standings.Select(s => ids[s.PlayerLink]).ToArray(),
+                tournaments = standings.Select(s => s.TournamentId).ToArray(),
+                placements = standings.Select(s => s.Placement).ToArray(),
+                counts = standings.Select(s => s.Entrants).ToArray(),
+                active = standings.Select(s => s.Active).ToArray(),
+                points = standings.Select(s => s.Points).ToArray(),
+                times = standings.Select(s => AsTimestamp(s.Captured)).ToArray()
+            }, transaction, cancellationToken: ct));
+
+        // ON CONFLICT locks even rows skipped by its WHERE predicate. Disambiguate
+        // legitimate stale/replayed captures from attempts to reassign an entrant.
+        if (affected < standings.Length)
+        {
+            var existing = (await connection.QueryAsync<(int Entrant, int Player, int Tournament)>(new CommandDefinition("""
+                SELECT entrant_id, player_id, tournament_link FROM standings WHERE entrant_id = ANY(@entrants)
+                """, new { entrants }, transaction, cancellationToken: ct))).ToDictionary(s => s.Entrant);
+            if (standings.Any(s => !existing.TryGetValue(s.EntrantId, out var row) ||
+                row.Player != ids[s.PlayerLink] || row.Tournament != s.TournamentId))
+                throw new InvalidOperationException("Entrant already belongs to another player or tournament.");
+        }
+        return affected;
+    }
+
+    // The legacy columns are timestamp without time zone and contain UTC wall time.
+    private static DateTime AsTimestamp(DateTime utc) => DateTime.SpecifyKind(utc, DateTimeKind.Unspecified);
+
+    private async Task RequestTournamentRepair(int parent)
+    {
+        var queue = _config["ServiceBusSettings:eventreceivedqueue"];
+        if (string.IsNullOrWhiteSpace(queue)) throw new InvalidOperationException("The event repair queue is not configured.");
+        var message = new EventReceivedData
+        {
+            Command = new LinkTournamentByEventIdCommand { EventLinkId = parent, Topic = CommandRegistry.LinkTournamentByEvent },
+            MessagePriority = MessagePriority.SystemIntake
+        };
+        if (!await _azureBusApiService.SendBatchAsync(queue, JsonConvert.SerializeObject(message, JsonSettings.DefaultSettings)))
+            throw new InvalidOperationException("Tournament repair was not accepted.");
     }
 }

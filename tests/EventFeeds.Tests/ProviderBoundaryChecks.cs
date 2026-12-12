@@ -1,6 +1,7 @@
 using System.Net;
 using System.Reflection;
 using System.Security.Claims;
+using System.Text;
 using System.Text.Encodings.Web;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -76,8 +77,9 @@ static class ProviderBoundaryChecks
             await client.Post<bool>("internal/discord/connect-webhook", new { });
             throw new Exception("Missing conflict translation");
         }
-        catch (FeedConflictException) { }
+        catch (FeedConflictException ex) { Check(ex.Message == "Version changed.", "Dispatcher conflict message preserved"); }
         Check(transport.Calls == 2, "communication requests are not automatically retried");
+        await CheckDispatcherFailures(transport, client, publisher);
 
         int accepted = 0;
         var middleware = new DispatcherAccessMiddleware(_ => { accepted++; return Task.CompletedTask; }, builder.Configuration, NullLogger<DispatcherAccessMiddleware>.Instance);
@@ -130,6 +132,52 @@ static class ProviderBoundaryChecks
         await VipAdminProxyChecks.Run();
     }
 
+    private static async Task CheckDispatcherFailures(Transport transport, DispatcherClient client, RemoteBusApiService publisher)
+    {
+        foreach (var (status, mediaType, payload) in new[] {
+            (HttpStatusCode.ServiceUnavailable, "text/html", "<html>private-gateway-details</html>"),
+            (HttpStatusCode.BadGateway, "text/plain", "private-gateway-details"),
+            (HttpStatusCode.GatewayTimeout, "application/json", "{\"message\":\"private-gateway-details"),
+            (HttpStatusCode.TooManyRequests, "application/json", ""),
+            (HttpStatusCode.Unauthorized, "application/json", "{\"message\":\"private-gateway-details\"}")
+        })
+        {
+            transport.Status = status;
+            transport.Reply = () => new StringContent(payload, Encoding.UTF8, mediaType);
+            var before = transport.Calls;
+            try
+            {
+                await publisher.SendBatchAsync("players", "{\"Command\":{}}");
+                throw new Exception("Dispatcher failure became a publish acknowledgement");
+            }
+            catch (HttpRequestException ex)
+            {
+                Check(ex.StatusCode == status && !ex.ToString().Contains("private-gateway-details"),
+                    "Publisher retains the HTTP status without disclosing the error body");
+            }
+            Check(transport.Calls == before + 1 && transport.Path == "/internal/messages", "Ambiguous publication is never retried");
+        }
+        transport.Status = HttpStatusCode.NotFound;
+        transport.Reply = () => new StringContent("<html>missing</html>", Encoding.UTF8, "text/html");
+        Check(await client.Post<string>("internal/discord/connect-webhook", new { }) == null, "404 keeps the missing-result contract");
+        transport.Status = HttpStatusCode.OK;
+        try
+        {
+            await publisher.SendBatchAsync("players", "{}");
+            throw new Exception("Malformed successful response became an acknowledgement");
+        }
+        catch (JsonException) { }
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        try
+        {
+            await client.Post<bool>("internal/messages", new { }, cancellation.Token);
+            throw new Exception("Dispatcher request ignored cancellation");
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+        Console.WriteLine("PASS Dispatcher failure status, safe publisher errors, strict acknowledgements and cancellation");
+    }
+
     private static async Task CheckHttpSecurity()
     {
         var builder = WebApplication.CreateBuilder();
@@ -176,7 +224,7 @@ static class ProviderBoundaryChecks
         }));
         builder.Services.AddSingleton(BoundaryServiceProxy.For<ILegendQueryService>((_, _) => throw new Exception("Unexpected legacy league read")));
         builder.Services.AddSingleton(BoundaryServiceProxy.For<ILegendsOperations>((_, _) => throw new Exception("Unexpected league workflow")));
-        builder.Services.AddSingleton(BoundaryServiceProxy.For<IDiscordWebhookHandler>((_, _) => throw new Exception("Unexpected league notification")));
+        builder.Services.AddSingleton<IDiscordWebhookHandler, RemoteDiscordWebhookHandler>();
         builder.Services.AddSingleton(BoundaryServiceProxy.For<ILeagueScoringService>((method, _) => {
             Check(method?.Name == nameof(ILeagueScoringService.GetAsync), "Public standings cannot publish or schedule scoring");
             scoringReads++;
@@ -213,7 +261,7 @@ static class ProviderBoundaryChecks
         }));
         builder.Services.AddSingleton(BoundaryServiceProxy.For<SengokuProvider.Library.Services.Events.IEventFeedQueryService>((_, _) => throw new Exception("Unexpected feed preview")));
         builder.Services.AddSingleton(BoundaryServiceProxy.For<IDiscordFeedConnection>((_, _) => throw new Exception("Unexpected Discord access")));
-        builder.Services.AddSingleton(BoundaryServiceProxy.For<IDiscordWebhookConnection>((_, _) => throw new Exception("Unexpected webhook access")));
+        builder.Services.AddSingleton<IDiscordWebhookConnection, RemoteDiscordWebhookConnection>();
         await using var app = builder.Build();
         // Like the account harness, emulate TLS termination on loopback; retain production cookie policy.
         app.Use((context, next) => { context.Request.Scheme = "https"; return next(context); });
@@ -309,6 +357,61 @@ static class ProviderBoundaryChecks
         }
         Check(transport.Calls == 2, "authorized sends occur exactly once");
         await Status(HttpMethod.Get, "/api/exclusights/GetDiscordGuilds", HttpStatusCode.OK, "Admin");
+
+        const string fallback = "The background communication request failed.";
+        foreach (var (status, mediaType, payload, expected) in new[] {
+            (HttpStatusCode.ServiceUnavailable, "text/html", "<html>private-details</html>", null),
+            (HttpStatusCode.BadGateway, "text/html", "<html>private-details</html>", null),
+            (HttpStatusCode.TooManyRequests, "text/plain", "", null),
+            (HttpStatusCode.BadRequest, "application/json", "{\"message\":\"private-details", fallback),
+            (HttpStatusCode.Conflict, "text/plain", "{\"message\":\"private-details\"}", fallback),
+            (HttpStatusCode.Forbidden, "application/json", "", null),
+            (HttpStatusCode.BadRequest, "application/json", "{\"message\":\"Provide a feed.\"}", "Provide a feed.")
+        })
+        {
+            transport.Status = status;
+            transport.Reply = () => new StringContent(payload, Encoding.UTF8, mediaType);
+            var before = transport.Calls;
+            using var response = await Send(HttpMethod.Post, "/api/event-feeds/discord/webhook", "User", userCsrf,
+                new { feedName = "Feed", webhookUrl = "https://example.test/hook" });
+            var content = await response.Content.ReadAsStringAsync();
+            Check(response.StatusCode == status && !content.Contains("private-details") && transport.Calls == before + 1,
+                "Provider maps Dispatcher errors once without disclosing invalid bodies");
+            if (expected != null)
+            {
+                using var json = JsonDocument.Parse(content);
+                Check(json.RootElement.GetProperty("response").GetString() == expected, "Only a valid Dispatcher business message reaches the caller");
+            }
+        }
+        foreach (var status in new[] { HttpStatusCode.ServiceUnavailable, HttpStatusCode.GatewayTimeout, HttpStatusCode.TooManyRequests,
+            HttpStatusCode.BadRequest, HttpStatusCode.Forbidden, HttpStatusCode.Conflict })
+        {
+            transport.Status = status;
+            transport.Reply = () => new StringContent("<html>private-details</html>", Encoding.UTF8, "text/html");
+            var before = transport.Calls;
+            using var response = await Send(HttpMethod.Post, "/api/leagues/SendLeaderboardUpdateMessage", "Admin", adminCsrf,
+                new { webhookUrl = "https://example.test/hook", messageContent = "Test", roleMentionIds = new[] { "1" } });
+            var payload = await response.Content.ReadFromJsonAsync<JsonElement>();
+            Check(response.StatusCode == status && transport.Calls == before + 1 && transport.Path == "/internal/discord/send-webhook"
+                && payload.GetProperty("response").GetString() == "The league request could not be completed.",
+                "League notification preserves the Dispatcher status, safe error shape and one send attempt");
+        }
+        foreach (var (status, mediaType, payload) in new[] {
+            (HttpStatusCode.BadGateway, "text/html", "<html>private-gateway-details</html>"),
+            (HttpStatusCode.GatewayTimeout, "application/json", "<html>private-gateway-details</html>"),
+            (HttpStatusCode.BadRequest, "application/problem+json", "{\"title\":\"Bad guild.\"}")
+        })
+        {
+            transport.Status = status;
+            transport.Reply = () => new StringContent(payload, Encoding.UTF8, mediaType);
+            using var response = await Send(HttpMethod.Get, "/api/exclusights/GetDiscordGuilds", "Admin");
+            var content = await response.Content.ReadAsStringAsync();
+            Check(response.StatusCode == status && response.Content.Headers.ContentType?.MediaType == "application/problem+json"
+                && !content.Contains("private-gateway-details"), "Admin proxy retains the upstream status and suppresses gateway HTML");
+            if (status == HttpStatusCode.BadRequest) Check(content == payload, "Admin proxy keeps the Dispatcher problem response");
+        }
+        transport.Status = HttpStatusCode.OK;
+        transport.Reply = null;
 
         foreach (var path in new[] { "/api/events/IntakeEventsByLocation", "/api/events/IntakeOnlineEvents", "/api/events/IntakeNewRegion",
             "/api/events/IntakeTournamentsByGameIds", "/api/events/LinkTournamentByEventIdCommand",
@@ -449,6 +552,7 @@ static class ProviderBoundaryChecks
     private sealed class Transport : HttpMessageHandler
     {
         public HttpStatusCode Status = HttpStatusCode.OK;
+        public Func<HttpContent>? Reply;
         public string? Path, Query, Key, Body;
         public HttpMethod? Method;
         public int Calls;
@@ -462,7 +566,7 @@ static class ProviderBoundaryChecks
             Body = request.Content == null ? null : await request.Content.ReadAsStringAsync(cancellationToken);
             return new HttpResponseMessage(Status)
             {
-                Content = Status == HttpStatusCode.OK ? JsonContent.Create(true) : JsonContent.Create(new { message = "Version changed." })
+                Content = Reply?.Invoke() ?? (Status == HttpStatusCode.OK ? JsonContent.Create(true) : JsonContent.Create(new { message = "Version changed." }))
             };
         }
     }

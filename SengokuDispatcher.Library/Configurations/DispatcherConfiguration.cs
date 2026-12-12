@@ -26,6 +26,7 @@ using SengokuProvider.Library.Workflows.Orgs;
 using System.Net.Http.Headers;
 
 using Microsoft.AspNetCore.Builder;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using SengokuDispatcher.Library.Factories;
 using SengokuDispatcher.Library.Services.Scheduling;
 using SengokuDispatcher.Library.Services.Events;
@@ -56,7 +57,7 @@ public static class DispatcherConfiguration
         //Singletons
         builder.Services.AddTransient<CommandProcessor>();
         builder.Services.AddSingleton<IntakeValidator>();
-        builder.Services.AddSingleton<RequestThrottler>();
+        builder.Services.TryAddSingleton(new RequestThrottler(builder.Configuration));
         builder.Services.AddSingleton(BracketRunnerOptions.Read(builder.Configuration));
         builder.Services.AddKeyedSingleton<NpgsqlDataSource>("bracket-runner", (_, _) => {
             var pool=new NpgsqlConnectionStringBuilder(connectionString);
@@ -138,7 +139,17 @@ public static class DispatcherConfiguration
             sp.GetRequiredService<GraphQLHttpClient>(), sp.GetRequiredService<RequestThrottler>(), sp.GetRequiredService<IEventOperations>(), sp.GetRequiredService<ILogger<BracketTournamentBootstrap>>()));
         builder.Services.AddScoped<PlayerLegendLookup>(sp => new PlayerLegendLookup(connectionString!, sp.GetRequiredService<ILogger<PlayerLegendLookup>>()));
         builder.Services.AddScoped<IBracketCheckpointStore>(_ => new BracketCheckpointStore(connectionString!));
-        builder.Services.AddScoped(provider => new GraphQLHttpClient(graphQLUrl, new NewtonsoftJsonSerializer())
+        // Message scopes own the GraphQL clients, while the factory pools transport handlers.
+        const string startgg = "Sengoku.Startgg";
+        builder.Services.AddHttpClient(startgg)
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
+            .RemoveAllLoggers();
+        builder.Services.AddScoped(provider => new GraphQLHttpClient(new GraphQLHttpClientOptions
+        {
+            EndPoint = new Uri(graphQLUrl),
+            HttpMessageHandler = provider.GetRequiredService<IHttpMessageHandlerFactory>().CreateHandler(startgg),
+            EnableAutomaticPersistedQueries = _ => false
+        }, new NewtonsoftJsonSerializer())
         {
             HttpClient = { DefaultRequestHeaders = { Authorization = new AuthenticationHeaderValue("Bearer", bearerToken) } }
         });
@@ -204,7 +215,6 @@ public static class DispatcherConfiguration
             return new PlayerQueryService(connectionString, configuration, graphQlClient, throttler, commonServices);
         });
         builder.Services.AddScoped<IPlayerIntakeService>(provider => new PlayerIntakeService(connectionString,
-            provider.GetRequiredService<ICommonDatabaseService>(), provider.GetRequiredService<IEventQueryService>(),
             provider.GetRequiredService<IConfiguration>(), provider.GetRequiredService<IAzureBusApiService>()));
         builder.Services.AddScoped<IPlayerOperations>(provider =>
         {

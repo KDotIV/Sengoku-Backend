@@ -160,11 +160,24 @@ try {
     # Capture orchestration uses mock source/tool boundaries; no Azure or database connection is opened.
     $captureWork=Join-Path $work 'capture'; New-Item -ItemType Directory $captureWork | Out-Null
     Copy-Item -LiteralPath $assets -Destination (Join-Path $captureWork 'database') -Recurse
-    @{version='1.2.3';sourceRevision=('a'*40);policyVersion='qa-local-v1';databaseRoot=(Join-Path $captureWork 'database')} | ConvertTo-Json | Set-Content (Join-Path $captureWork 'prepared.json')
+    $preparedPath=Join-Path $captureWork 'prepared.json'
+    $prepared=@{version='1.2.3';sourceRevision=('a'*40);databaseRoot=(Join-Path $captureWork 'database')}
     $script:captureCommands=@(); $script:producerFails=$false; $script:captureFailure=$null
     $script:captureRecord=$null; $script:captureRemovals=0; $script:wrongCaptureOwner=$false; $script:cleanupFails=$false
     $script:vaultResponse=ConvertTo-Json -InputObject $marker -Compress
-    function Assert-QaSnapshotLiveRevision { param($Revision) Assert ($Revision -ceq ('a'*40)) 'Live readiness must use the release revision.' }
+    $readyJson=@{status='ready';revision=('a'*40)} | ConvertTo-Json -Compress
+    $script:readyBody=$readyJson; $script:readyCodes=@(200); $script:readyCalls=0; $script:sleeps=0
+    function Start-Sleep { param($Seconds) Assert ($Seconds -eq 5) 'Readiness retry delay must be bounded.'; $script:sleeps++ }
+    function Invoke-WebRequest {
+        [CmdletBinding()]
+        param($Uri,$MaximumRedirection,[switch]$SkipHttpErrorCheck,$ConnectionTimeoutSeconds,$OperationTimeoutSeconds)
+        Assert ($Uri -ceq 'https://sengoku-alexandria-qa.azurewebsites.net/health/ready' -and
+            $MaximumRedirection -eq 0 -and $SkipHttpErrorCheck -and $ConnectionTimeoutSeconds -eq 15 -and
+            $OperationTimeoutSeconds -eq 30) 'Only the fixed TLS Provider readiness probe is allowed, with bounded timeouts and no redirects.'
+        $code=$script:readyCodes[[Math]::Min($script:readyCalls++, $script:readyCodes.Count-1)]
+        if ($code -eq 0) { throw [Net.Http.HttpRequestException]::new('Synthetic transport failure') }
+        return @{StatusCode=$code;Content=$script:readyBody}
+    }
     function Invoke-QaSnapshotProducer { param($RawDump,$Assets,$ReleaseVersion,$PolicyVersion,$Revision,$Output)
         Assert (Test-Path $RawDump) 'Raw capture must exist only while the isolated sanitizer runs.'
         Assert ($PolicyVersion -ceq 'qa-local-v1') 'The producer must reuse the pinned policy version.'
@@ -174,7 +187,7 @@ try {
         $script:captureCommands+=,@{Command=$Command;Arguments=$Arguments}
         if ($Command -eq 'docker' -and $Arguments[0] -eq 'context') { if ($Arguments[1] -eq 'show') { return 'default' }; return 'unix:///var/run/docker.sock' }
         if ($Command -eq 'az') {
-            Assert (($Arguments -join ' ') -ceq 'keyvault secret show --vault-name bl-junes-qa-kv --name sengoku-qa-snapshot-reader-password --query value --output json --only-show-errors') 'Read only the dedicated vault secret.'
+            Assert (($Arguments -join ' ') -ceq 'keyvault secret show --vault-name bl-sengoku-backend-qa-kv --name sengoku-qa-snapshot-reader-password --query value --output json --only-show-errors') 'Read only the dedicated vault secret.'
             Assert ($TimeoutSeconds -eq 60) 'Bound the vault lookup.'
             if ($null -eq $script:vaultResponse) { throw "Synthetic denied access $marker" }
             return $script:vaultResponse
@@ -203,6 +216,31 @@ try {
         }
         throw 'Unexpected external command in capture test.'
     }
+    foreach ($policy in @($null,'',42,'qa-schema-20261212-player-outbox-v3')) {
+        if ($null -ne $policy) { $prepared.policyVersion=$policy }
+        $prepared | ConvertTo-Json | Set-Content $preparedPath
+        Rejected { Invoke-QaSnapshotCapture '1.2.3' ('a'*40) $captureWork } 'reviewed private policy covering Junes replay data'
+        Assert ($readyCalls -eq 0 -and $captureCommands.Count -eq 0) 'Unusable policies must stop before readiness, Key Vault and Docker.'
+    }
+    $prepared.policyVersion='qa-local-v1'
+    $prepared | ConvertTo-Json | Set-Content $preparedPath
+    foreach ($code in @(204,302,403,503,0)) {
+        $script:readyCodes=@($code); $script:readyCalls=0; $script:sleeps=0
+        Rejected { Invoke-QaSnapshotCapture '1.2.3' ('a'*40) $captureWork } 'QA readiness request failed'
+        $expected=if ($code -in @(503,0)) { 3 } else { 1 }
+        Assert ($readyCalls -eq $expected -and $sleeps -eq ($expected-1)) 'Only transient readiness failures can retry.'
+    }
+    $script:readyCodes=@(200)
+    foreach ($body in @('not-json','{}',"[$readyJson]",$readyJson.Replace('ready','unready'),
+            $readyJson.Replace('a'*40,'b'*40),$readyJson.Replace('"ready"','["ready"]'),$readyJson.Replace('"'+('a'*40)+'"','123'))) {
+        $script:readyBody=$body; $script:readyCalls=0
+        Rejected { Invoke-QaSnapshotCapture '1.2.3' ('a'*40) $captureWork } 'did not confirm the exact snapshot revision'
+        Assert ($readyCalls -eq 1) 'Invalid readiness responses and mismatched revisions must fail immediately.'
+    }
+    Assert (@($captureCommands|Where-Object { $_.Command -eq 'az' -or $_.Arguments[0] -eq 'run' }).Count -eq 0) 'No readiness failure may read the secret or start a dump.'
+    $script:readyBody=$readyJson; $script:readyCodes=@(503,200); $script:readyCalls=0; $script:sleeps=0
+    Assert-QaSnapshotLiveRevision ('a'*40)
+    Assert ($readyCalls -eq 2 -and $sleeps -eq 1) 'A transient readiness failure may recover on the next attempt.'
     $reader=Get-QaSnapshotReader
     Assert ($reader.host -ceq 'alexandia-qa.postgres.database.azure.com' -and $reader.port -ceq '5432' -and
         $reader.database -ceq 'qa' -and $reader.username -ceq 'sengoku_qa_snapshot_reader' -and $reader.password -ceq $marker) 'Only a password may come from the vault.'
@@ -237,6 +275,20 @@ try {
     $script:cleanupFails=$false; $script:captureFailure=$null; $script:captureRecord=$null
     Assert (!(($captureCommands | ConvertTo-Json -Depth 5).Contains($marker))) 'No capture command argument may expose a password.'
     $workflow=Get-Content (Join-Path $repo '.github/workflows/publish-libraries.yml') -Raw
+    $snapshotJob=[regex]::Match($workflow,'(?ms)^  database-snapshot:\s*(.+?)(?=^  [\w-]+:|\z)').Groups[1].Value
+    $logins=[regex]::Matches($snapshotJob,'(?ms)^      (?:- |  )uses: azure/login@.+?(?=^      - |\z)')
+    Assert ($logins.Count -eq 3 -and $snapshotJob.Contains('id-token: write')) 'Prepare, capture and publish must use separate OIDC logins.'
+    $publisherId='b33c99fb-812f-4eac-b0ee-20c6a146116e'
+    Assert ($logins[0].Value.Contains("client-id: $publisherId") -and $logins[2].Value.Contains("client-id: $publisherId")) 'Only the publisher can prepare and publish private assets.'
+    Assert ($logins[1].Value.Contains('client-id: 46265396-92a7-4521-83fe-17a02c8b9a90') -and
+        $logins[1].Value.Contains('tenant-id: 22d4bb2e-1538-4fc1-a991-586254084c2e') -and
+        $logins[1].Value.Contains('allow-no-subscriptions: true') -and
+        $snapshotJob -notmatch 'subscription-id:|secrets\.AZURE_CLIENT_ID|client-secret:') 'QA capture must use the dedicated, passwordless snapshot identity.'
+    $captureIndex=$snapshotJob.IndexOf('./scripts/Export-QaDatabaseSnapshot.ps1')
+    Assert ($snapshotJob.IndexOf('-Phase Prepare') -gt $logins[0].Index -and
+        $snapshotJob.IndexOf('-Phase Prepare') -lt $logins[1].Index -and
+        $captureIndex -gt $logins[1].Index -and $captureIndex -lt $logins[2].Index -and
+        $snapshotJob.IndexOf('-Phase Publish') -gt $logins[2].Index) 'Snapshot access must stay between publisher preparation and publisher restoration.'
     Assert ($workflow.Contains('needs: [gate, publish]') -and $workflow.Contains("vars.LOCAL_DATABASE_SNAPSHOTS_ENABLED == 'true'")) 'Snapshot CI must follow successful publication and the explicit bootstrap switch.'
     Assert ($workflow.Contains('path: artifacts/database-evidence/database-release.json')) 'Public evidence retention must contain only the specific hash/source report.'
     Write-Host "PASS $script:checks local database release checks (mocked cloud/database boundaries)."

@@ -6,7 +6,17 @@ public interface IPlayerOperations
 {
     Task<bool> SendPlayerIntakeMessage(int tournamentLink);
     Task<int> IntakePlayerData(int tournamentLink);
+    Task<int> IntakePlayerData(int tournamentLink, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return IntakePlayerData(tournamentLink);
+    }
     Task<int> OnboardPreviousTournamentData(OnboardPlayerDataCommand command, int volumeLimit = 100);
+    Task<int> OnboardPreviousTournamentData(OnboardPlayerDataCommand command, int volumeLimit, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return OnboardPreviousTournamentData(command, volumeLimit);
+    }
     Task<PlayerOnboardResult> OnboardBracketPathByBracketSlug(string bracketSlug, int playerId);
     Task<PlayerOnboardResult?> RetryBracketProcessing(Guid operationId, int? ownerPlayerId = null);
     Task<PlayerOnboardResult?> ResumeBracketProcessing(Guid operationId);

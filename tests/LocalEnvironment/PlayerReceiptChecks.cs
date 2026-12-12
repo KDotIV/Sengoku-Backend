@@ -4,9 +4,11 @@ using Dapper;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using Sengoku.Observability;
+using SengokuDispatcher.Library.Factories;
 using SengokuDispatcher.Library.Handlers;
 using SengokuDispatcher.Library.Workflows.Players;
 using SengokuProvider.Library.Models.Common;
+using SengokuProvider.Library.Services.Common;
 
 namespace LocalEnvironment;
 
@@ -30,11 +32,15 @@ static class PlayerReceiptChecks
         var calls = 0;
         Func<Task<int>> handle = () => Task.FromResult(0);
         var handler = BoundaryProxy.For<IPlayerOperations>(() => { calls++; return handle(); });
-        using var services = new ServiceCollection().AddSingleton(handler).BuildServiceProvider();
+        using var services = new ServiceCollection().AddSingleton(handler).AddSingleton(store)
+            .AddScoped<IPlayerHandlerFactory, PlayerHandlerFactory>().BuildServiceProvider(validateScopes: true);
         await using var client = new Client();
         await using var receiver = new Receiver();
-        using var worker = new PlayerReceivedWorker(NullLogger<PlayerReceivedWorker>.Instance, new ConfigurationBuilder().Build(),
-            client, new PlayerHandlerFactory(services), new OperationLogger(new Sink(), new OperationDataPolicy()), store);
+        var sink = new Sink();
+        var config = new ConfigurationBuilder().AddInMemoryCollection().Build();
+        config["ServiceBusSettings:PlayerReceivedQueue"] = "player-receipt-checks";
+        using var worker = new PlayerReceivedWorker(NullLogger<PlayerReceivedWorker>.Instance, config,
+            client, services.GetRequiredService<IServiceScopeFactory>(), new OperationLogger(sink, new OperationDataPolicy()));
         var ids = new List<Guid>();
         async Task<Guid> Seed(int child)
         {
@@ -60,6 +66,8 @@ static class PlayerReceiptChecks
 
         try
         {
+            await worker.StartAsync(default);
+            await client.Processor.Ready.Task.WaitAsync(TimeSpan.FromSeconds(5));
             var id = await Seed(Parent + 1);
             foreach (var (key, child, topic) in new[]
             {
@@ -80,9 +88,10 @@ static class PlayerReceiptChecks
                     new { id }), "durable completion precedes settlement");
                 throw new TimeoutException("Synthetic ambiguous completion.");
             };
-            try { await Deliver(Key(id), Parent + 1); throw new Exception("Missing settlement failure."); }
-            catch (TimeoutException) { }
-            Check(calls == 1 && receiver.Settlements.SequenceEqual(["Completed"]), "no contradictory settlement");
+            // The SDK would auto-abandon an unsettled message if this callback threw.
+            await Deliver(Key(id), Parent + 1);
+            Check(calls == 1 && receiver.Settlements.SequenceEqual(["Completed"]) && sink.LastStatus == "Failed",
+                "a lost acknowledgement is recorded as failed without a contradictory settlement");
             receiver.Acknowledge = () => Task.CompletedTask;
             await Deliver(Key(id), Parent + 1);
             Check(calls == 1 && receiver.Settlements.SequenceEqual(["Completed"]), "completed duplicate");
@@ -120,29 +129,43 @@ static class PlayerReceiptChecks
             handle = () => Task.FromResult(1);
             await Deliver("legacy", Parent + 1);
             Check(calls == 5 && receiver.Settlements.SequenceEqual(["Completed"]), "legacy player commands still run without receipts");
+            var team = await Seed(Parent + 6);
+            handle = () => throw new UnsupportedTeamIntakeException();
+            await Deliver(Key(team), Parent + 6);
+            Check(calls == 6 && receiver.Settlements.SequenceEqual(["TeamEntrantUnsupported"]) && sink.LastStatus == "Failed" &&
+                await db.ExecuteScalarAsync<bool>("""
+                    SELECT completed_at IS NULL AND blocked_at IS NOT NULL AND last_error='TeamEntrantUnsupported'
+                    FROM public.player_intake_outbox WHERE id=@team
+                    """, new { team }), "team entrants leave a blocked receipt for review");
             Console.WriteLine("PASS player receipt ownership, duplicate suppression, ambiguous completion, terminal failures and cancellation");
         }
         finally
         {
+            await worker.StopAsync(default);
             await db.ExecuteAsync("DELETE FROM public.player_intake_outbox WHERE id=ANY(@ids)", new { ids = ids.ToArray() });
         }
     }
 
     private sealed class Sink : IOperationSink
     {
-        public void Write(OperationPackage package) { }
+        public string? LastStatus { get; private set; }
+        public void Write(OperationPackage package) { if (package.IsFinal) LastStatus = package.Status; }
     }
 
     private sealed class Client : ServiceBusClient
     {
         public Callback Processor { get; } = new();
         public override ServiceBusProcessor CreateProcessor(string queueName, ServiceBusProcessorOptions options) => Processor;
-        public override ValueTask DisposeAsync() => Processor.DisposeAsync();
+        public override ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
     private sealed class Callback : ServiceBusProcessor
     {
+        public TaskCompletionSource Ready { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public Task Deliver(ProcessMessageEventArgs args) => OnProcessMessageAsync(args);
+        public override Task StartProcessingAsync(CancellationToken cancellationToken = default)
+        { Ready.SetResult(); return Task.CompletedTask; }
+        public override Task StopProcessingAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
         public override Task CloseAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
     }
 

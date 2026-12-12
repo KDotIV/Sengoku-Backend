@@ -113,20 +113,30 @@ then run `Sync-PrivateDatabaseTools.ps1` and `Sync-LocalDatabaseArtifact.ps1` fr
 
 Database publication belongs in the existing post-deployment library release workflow,
 after both QA deployments and readiness checks pass for the same source revision. The
-source connection is available only to the trusted publisher job. It takes a logical dump,
+trusted snapshot job uses a dedicated identity for capture. It takes a logical dump,
 restores it into a private Docker scratch database, executes the private sanitizer, dumps
 the sanitized result, restores that dump again, and runs the private validator. The local
 consumer never reads App Service settings or connects to the source database.
 
 ### QA snapshot reader and Key Vault
 
-The capture step in [the release workflow](../.github/workflows/publish-libraries.yml)
-uses its existing deployment identity after checking the deployed revision. The
-[exporter](../scripts/Export-QaDatabaseSnapshot.ps1) reads only the value of
-`sengoku-qa-snapshot-reader-password` in `bl-junes-qa-kv`. It fixes the PostgreSQL
-server, port, QA database and `sengoku_qa_snapshot_reader` login in code. It never
-falls back to Provider or Dispatcher credentials. The package publisher identity
-does not need the database secret.
+The [release workflow](../.github/workflows/publish-libraries.yml) uses the package
+Publisher to prepare the pinned private assets, signs in as `sengoku-gh-snapshot-qa`
+only for a new capture, then restores the Publisher before upload. The reader uses
+[GitHub OIDC](https://learn.microsoft.com/en-us/azure/developer/github/connect-from-azure-openid-connect)
+with issuer `https://token.actions.githubusercontent.com`, audience
+`api://AzureADTokenExchange` and subject
+`repo:KDotIV/Sengoku-Backend:ref:refs/heads/master`. This trust covers the master
+branch. Review every workflow that can request an ID token there. No client secret,
+App Service settings, subscription role or package access is required for the reader.
+
+The [exporter](../scripts/Export-QaDatabaseSnapshot.ps1) checks the fixed QA
+Provider readiness endpoint over HTTPS and rejects redirects, unready responses and
+revision mismatches. Provider checks the Dispatcher revision too. Each deployment
+still runs its own Azure configuration and readiness checks. The exporter reads
+only `sengoku-qa-snapshot-reader-password` in `bl-sengoku-backend-qa-kv`. It fixes the
+PostgreSQL server, port, QA database and `sengoku_qa_snapshot_reader` login in code.
+Keep Junes and production credentials out of this vault.
 
 Before the next automatic capture, complete these operator steps.
 
@@ -134,21 +144,32 @@ Before the next automatic capture, complete these operator steps.
    non-owner reader and verify the required table and sequence reads, denied
    writes, denied recovery functions and absence of elevated memberships. Keep
    it disabled until the protected credential and grants are ready.
-2. Provision a new reader password through the protected operator path and
-   store only that password as the named secret. Give the deployment service
-   principal **Key Vault Secrets User** on the [individual secret](https://learn.microsoft.com/en-us/azure/key-vault/general/rbac-guide#secret-scope-role-assignment).
+2. Review vault administrators and inherited rights, including anyone able to
+   retrieve the password. Check other databases on the server for inherited
+   `PUBLIC` access before enabling a cluster-wide login. Give only the QA snapshot
+   service principal **Key Vault Secrets User** on the [individual secret](https://learn.microsoft.com/en-us/azure/key-vault/general/rbac-guide#secret-scope-role-assignment).
    Use the vault resource ID followed by
-   `/secrets/sengoku-qa-snapshot-reader-password` as the scope. Check inherited
-   access separately. Do not grant vault-wide access, secret listing or access
-   to other Junes secrets. Keep passwords out of arguments, logs and repo variables.
+   `/secrets/sengoku-qa-snapshot-reader-password` as the scope. Verify the assignment
+   by principal object ID. Provision a unique reader password through the protected
+   operator path and store only that password in the vault. Keep passwords out of
+   arguments, logs and repo variables.
 3. Enable the login and verify access under the actual reader and workflow
    identities. A missing, inaccessible or malformed value stops capture before
    Docker starts the dump. The existing verified TLS, read-only session,
    sanitization, second restore, validation and cleanup checks still apply.
 
+On December 12, 2026 the QA reader passed staging, activation and a separate TLS
+login with read-only defaults. The operator verified the secret-scoped assignment
+and used the vault password in memory. The existing database-wide `PUBLIC CONNECT`
+grant on `cade-archives` remains in place by owner decision. No other database was
+used for capture. A hosted workflow login still needs verification.
+
 These prerequisites are independent of the [host role cutover](service-bus-ingestion-audit.md#runtime-role-separation).
-This change does not provision live identities, rotate a password or approve
-the different QA migration 005 fingerprint. The December 12 QA metadata inventory
+The pinned policy `qa-schema-20261212-player-outbox-v3` lacks replay coverage.
+New captures with this policy stop before reading credentials or starting a dump.
+Existing verified packages remain usable. Restoring automatic capture requires a
+reviewed private policy, including the different QA migration 005 fingerprint, and
+a new verified artifact pin. The December 12 QA metadata inventory
 matched 66 tables, 14 sequences and three views. The reader rehearsal included
 the three new Junes replay tables. Review private sanitization and validation
 for replay schedules, verification and withdrawal data before approving a new
@@ -222,8 +243,8 @@ must be reviewed and available on `master` before dispatching it.
 
 The workflow is `.github/workflows/publish-libraries.yml`, job `database-snapshot`, after
 successful library publication. Set `LOCAL_DATABASE_SNAPSHOTS_ENABLED=true` only after
-the policies and initial assets are available. It reuses the existing deployment identity
-to read the fixed QA source and the existing package Publisher identity to publish. It
+the policies and initial assets are available. The dedicated QA identity reads the
+source and the package Publisher uploads the validated result. The workflow
 rechecks deployment evidence before privileged stages. Repeated completion events verify
 and reuse the already published version instead of capturing a different database under
 the same immutable version. Published packages are downloaded again and hash-checked.

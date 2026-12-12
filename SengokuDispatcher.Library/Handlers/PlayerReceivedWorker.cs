@@ -1,311 +1,130 @@
-using SengokuDispatcher.Library.Models.Messaging;
 using Azure.Messaging.ServiceBus;
-using Newtonsoft.Json;
+using Sengoku.Observability;
+using SengokuDispatcher.Library.Factories;
+using SengokuDispatcher.Library.Models.Messaging;
 using SengokuProvider.Library.Models.Common;
 using SengokuProvider.Library.Models.Players;
 using SengokuProvider.Library.Services.Common;
-using SengokuDispatcher.Library.Factories;
-using Sengoku.Observability;
 
-namespace SengokuDispatcher.Library.Handlers
+namespace SengokuDispatcher.Library.Handlers;
+
+public class PlayerReceivedWorker(ILogger<PlayerReceivedWorker> log, IConfiguration config, ServiceBusClient client,
+    IServiceScopeFactory scopes, OperationLogger operations) : BackgroundService
 {
-    public class PlayerReceivedWorker : BackgroundService
+    protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
+        MessageOperation.Listen(client, config["ServiceBusSettings:PlayerReceivedQueue"], log, MessageHandler, stoppingToken);
+
+    private Task MessageHandler(ProcessMessageEventArgs args)
     {
-        private readonly ILogger<PlayerReceivedWorker> _log;
-        private readonly IPlayerHandlerFactory _playerFactory;
-        private readonly IConfiguration _configuration;
-        private readonly OperationLogger _operations;
-        private readonly PlayerIntakeOutbox _outbox;
+        // Existing Admin and bracket-bootstrap messages have no catalog receipt.
+        var id = args.Message.MessageId;
+        if (id?.StartsWith(PlayerIntakeOutbox.MessagePrefix, StringComparison.Ordinal) == true)
+            return MessageOperation.Run<PlayerReceivedData>(operations, log, "PlayerReceived.Process", args, scopes,
+                (services, command, ct) => ProcessCatalogIntake(services, id, command, ct), hasReceipt: true);
 
-        private ServiceBusClient _client;
-        private ServiceBusProcessor _processor;
+        return MessageOperation.Run<PlayerReceivedData>(operations, log, "PlayerReceived.Process", args, scopes, ProcessMessage);
+    }
 
-        public PlayerReceivedWorker(ILogger<PlayerReceivedWorker> logger, IConfiguration config, ServiceBusClient serviceBus,
-            IPlayerHandlerFactory playerFactory, OperationLogger operations, PlayerIntakeOutbox outbox)
+    private static async Task<MessageOutcome> ProcessMessage(IServiceProvider services, ICommand command, CancellationToken ct)
+    {
+        var factory = services.GetRequiredService<IPlayerHandlerFactory>();
+        switch (command)
         {
-            _log = logger;
-            _operations = operations;
-            _outbox = outbox;
-            _playerFactory = playerFactory;
-            _configuration = config;
-            _client = serviceBus;
-            _processor = _client.CreateProcessor(_configuration["ServiceBusSettings:PlayerReceivedQueue"], new ServiceBusProcessorOptions { AutoCompleteMessages = false, MaxConcurrentCalls = 1, PrefetchCount = 2, });
-            _processor.ProcessMessageAsync += MessageHandler;
-            _processor.ProcessErrorAsync += Errorhandler;
+            case ResumeBracketProcessingCommand resume when resume.Validate():
+                var result = await factory.CreateIntakeHandler().ResumeBracketProcessing(resume.OperationId);
+                // A missing checkpoint is a late duplicate after retention cleanup.
+                if (result is { Status: "Failed" } or { Failures.Count: > 0 })
+                    return MessageOutcome.IntakeFailed;
+                break;
+            case OnboardPlayerDataCommand onboard when onboard.Validate():
+                if (await factory.CreateIntakeHandler().OnboardPreviousTournamentData(onboard, 100, ct) < 0)
+                    return MessageOutcome.IntakeFailed;
+                break;
+            case IntakePlayersByTournamentCommand intake when intake.Validate():
+                if (await factory.CreateIntakeHandler().IntakePlayerData(intake.TournamentLink, ct) < 0)
+                    return MessageOutcome.IntakeFailed;
+                break;
+            default:
+                return MessageOutcome.InvalidCommand;
         }
-        protected override async Task ExecuteAsync(CancellationToken stoppingToken)
-        {
-            await _processor.StartProcessingAsync(stoppingToken);
+        return MessageOutcome.Completed;
+    }
 
-            if (_log.IsEnabled(LogLevel.Information))
-            {
-                _log.LogInformation("Worker running at: {time}", DateTimeOffset.Now);
-            }
-            //await GroomLegendData();
-            try
-            {
-                await Task.Delay(Timeout.InfiniteTimeSpan, stoppingToken);
-            }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }
-            finally
-            {
-                await _processor.StopProcessingAsync(CancellationToken.None);
-                await _processor.DisposeAsync();
-            }
+    private async Task<MessageOutcome> ProcessCatalogIntake(IServiceProvider services, string messageId, ICommand command, CancellationToken ct)
+    {
+        var key = messageId[PlayerIntakeOutbox.MessagePrefix.Length..];
+        if (key.Length != 32 || !Guid.TryParseExact(key, "N", out var id) || id == Guid.Empty ||
+            command is not IntakePlayersByTournamentCommand { Topic: CommandRegistry.IntakePlayersByTournament } intake ||
+            !intake.Validate())
+            return MessageOutcome.InvalidPlayerIntake;
+
+        OperationLog.Identity(("WorkflowId", id), ("TournamentLink", intake.TournamentLink));
+        var token = Guid.NewGuid();
+        var outbox = services.GetRequiredService<PlayerIntakeOutbox>();
+        var claim = await outbox.TryStart(id, intake.TournamentLink, token, ct);
+        OperationLog.Event("PlayerIntake.Claim", ("Outcome", claim.ToString()));
+        switch (claim)
+        {
+            case PlayerIntakeClaim.Acquired:
+                return await RunCatalogIntake(services, outbox, id, token, intake.TournamentLink, ct);
+            case PlayerIntakeClaim.Completed:
+            case PlayerIntakeClaim.Busy:
+                // Another delivery owns this work. Expired processing leases are held for review.
+                return MessageOutcome.Completed;
+            default:
+                return MessageOutcome.InvalidPlayerIntake;
         }
+    }
 
-        private Task Errorhandler(ProcessErrorEventArgs args)
+    private async Task<MessageOutcome> RunCatalogIntake(IServiceProvider services, PlayerIntakeOutbox outbox, Guid id,
+        Guid token, int tournamentLink, CancellationToken ct)
+    {
+        using var renewal = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var receiptLease = RenewReceiptLease(outbox, id, token, renewal);
+        var result = MessageOutcome.Completed;
+        try
         {
-            _log.LogError($"Error Processing Message: {args.ErrorSource}: {args.FullyQualifiedNamespace} {args.EntityPath} {args.Exception}");
-            return Task.CompletedTask;
+            renewal.Token.ThrowIfCancellationRequested();
+            var handler = services.GetRequiredService<IPlayerHandlerFactory>().CreateIntakeHandler();
+            if (await handler.IntakePlayerData(tournamentLink, renewal.Token) < 0)
+                result = MessageOutcome.PlayerIntakeFailed;
         }
-        private async Task RenewMessageLockUntilComplete(ProcessMessageEventArgs args, CancellationToken cancellationToken)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            while (!cancellationToken.IsCancellationRequested)
-            {
-                try
-                {
-                    await Task.Delay(TimeSpan.FromSeconds(30), cancellationToken); // Renew lock every 30 seconds
-                    await args.RenewMessageLockAsync(args.Message, cancellationToken);
-                    Console.WriteLine("Message Lock was renewed");
-                }
-                catch (TaskCanceledException)
-                {
-                    // Task was cancelled, no action needed
-                }
-                catch (Exception ex)
-                {
-                    OperationLog.Failure(ex);
-                    _log.LogError($"Error renewing message lock: {ex.Message}", ex);
-                }
-            }
+            result = ex is UnsupportedTeamIntakeException ? MessageOutcome.TeamEntrantUnsupported : MessageOutcome.PlayerIntakeFailed;
+            OperationLog.Failure(ex);
+            log.LogError("Player intake {JobId} failed ({ErrorType})", id, ex.GetType().Name);
         }
-        private Task MessageHandler(ProcessMessageEventArgs args) => MessageOperation.Run(_operations, "PlayerReceived.Process", args, () => ProcessMessage(args));
-        private async Task ProcessMessage(ProcessMessageEventArgs args)
+        finally
         {
-            _log.LogWarning("Received Message...");
-
-            // Existing Admin and bracket-bootstrap messages have no catalog receipt.
-            if (args.Message.MessageId?.StartsWith(PlayerIntakeOutbox.MessagePrefix, StringComparison.Ordinal) == true)
-            {
-                await ProcessCatalogIntake(args);
-                return;
-            }
-
-            var currentMessage = await ParseMessage(args.Message);
-            if (currentMessage?.Command == null)
-            {
-                OperationLog.Current?.Reject("InvalidCommand");
-                await args.DeadLetterMessageAsync(args.Message, "InvalidCommand", cancellationToken: args.CancellationToken);
-                return;
-            }
-            CancellationTokenSource cts = new CancellationTokenSource();
-            var lockRenewalTask = RenewMessageLockUntilComplete(args, cts.Token);
-
-            try
-            {
-                switch (currentMessage.Command.Topic)
-                {
-                    case CommandRegistry.ResumeBracketProcessing:
-                        if (currentMessage.Command is not ResumeBracketProcessingCommand resume || !resume.Validate())
-                            throw new ArgumentException("Invalid resume command.");
-                        await _playerFactory.CreateIntakeHandler().ResumeBracketProcessing(resume.OperationId);
-                        break;
-                    case CommandRegistry.UpdatePlayer:
-                        break;
-                    case CommandRegistry.OnboardPlayerData:
-                        int onboardResult = await OnboardNewPlayer(currentMessage);
-                        Console.WriteLine($"{onboardResult}");
-                        break;
-                    case CommandRegistry.IntakePlayersByTournament:
-                        int result = await IntakeNewPlayers(currentMessage);
-                        Console.WriteLine($"{result}");
-                        break;
-                    case CommandRegistry.QueryPlayerStandingsCommand:
-                        List<PlayerStandingResult> playerResults = await QueryPlayerStandings(currentMessage);
-                        break;
-                    default:
-                        throw new NotSupportedException($"Unsupported player command: {currentMessage.Command.Topic}");
-                }
-                await args.CompleteMessageAsync(args.Message);
-                OperationLog.Event("Message.Settled", ("Settlement", "Completed"));
-                cts.Cancel();
-            }
-            catch (Exception ex)
-            {
-                OperationLog.Failure(ex);
-                _log.LogError("Command processing failed for message {MessageId} ({ErrorType})", args.Message.MessageId, ex.GetType().Name);
-                if (currentMessage.Command.Topic == CommandRegistry.ResumeBracketProcessing &&
-                    ex is not ArgumentException && ex is not NotSupportedException)
-                    await args.AbandonMessageAsync(args.Message);
-                else
-                    await args.DeadLetterMessageAsync(args.Message, ex.Message, ex.StackTrace?.ToString());
-                cts.Cancel();
-                throw;
-            }
-            finally
-            {
-                cts.Cancel();
-                await lockRenewalTask;
-                cts.Dispose();
-            }
+            await renewal.CancelAsync();
+            await receiptLease;
         }
 
-        private async Task ProcessCatalogIntake(ProcessMessageEventArgs args)
+        // Even a transient error can follow partial effects. Only a reviewed recovery
+        // may release blocked work. Never settle before confirming receipt ownership.
+        ct.ThrowIfCancellationRequested();
+        var recorded = result == MessageOutcome.Completed
+            ? await outbox.Complete(id, token, ct)
+            : await outbox.Block(id, token, result, ct);
+        if (!recorded) throw new InvalidOperationException("Player intake receipt lease was lost.");
+        return result;
+    }
+
+    private static async Task RenewReceiptLease(PlayerIntakeOutbox outbox, Guid id, Guid token, CancellationTokenSource renewal)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromMinutes(1));
+        try
         {
-            var ct = args.CancellationToken;
-            ct.ThrowIfCancellationRequested();
-            var key = args.Message.MessageId[PlayerIntakeOutbox.MessagePrefix.Length..];
-            PlayerReceivedData? message;
-            try { message = await ParseMessage(args.Message); }
-            catch (Exception ex) when (ex is NotSupportedException or NotImplementedException or OverflowException)
-            {
-                // CommandSerializer rejects unsupported and unimplemented topics before returning a command.
-                OperationLog.Failure(ex);
-                message = null;
-            }
-            if (key.Length != 32 || !Guid.TryParseExact(key, "N", out var id) || id == Guid.Empty ||
-                message?.Command is not IntakePlayersByTournamentCommand { Topic: CommandRegistry.IntakePlayersByTournament } intake ||
-                !intake.Validate())
-            {
-                await RejectCatalogIntake(args, "InvalidPlayerIntake");
-                return;
-            }
-
-            OperationLog.Identity(("WorkflowId", id), ("TournamentLink", intake.TournamentLink));
-            var token = Guid.NewGuid();
-            var claim = await _outbox.TryStart(id, intake.TournamentLink, token, ct);
-            OperationLog.Event("PlayerIntake.Claim", ("Outcome", claim.ToString()));
-            switch (claim)
-            {
-                case PlayerIntakeClaim.Acquired:
-                    if (!await RunCatalogIntake(args, id, token, intake.TournamentLink)) return;
-                    break;
-                case PlayerIntakeClaim.Completed:
-                case PlayerIntakeClaim.Busy:
-                    // Another delivery owns the work. Expired processing leases are held for review.
-                    break;
-                default:
-                    await RejectCatalogIntake(args, "InvalidPlayerIntake");
-                    return;
-            }
-
-            // The receipt is already durable. A lost acknowledgement must never trigger a second settlement.
-            ct.ThrowIfCancellationRequested();
-            await args.CompleteMessageAsync(args.Message, ct);
-            OperationLog.Event("Message.Settled", ("Settlement", "Completed"));
+            while (await timer.WaitForNextTickAsync(renewal.Token))
+                if (!await outbox.Renew(id, token, renewal.Token))
+                    throw new InvalidOperationException("Player intake receipt lease was lost.");
         }
-
-        private async Task<bool> RunCatalogIntake(ProcessMessageEventArgs args, Guid id, Guid token, int tournamentLink)
+        catch (OperationCanceledException) when (renewal.IsCancellationRequested) { }
+        catch
         {
-            var ct = args.CancellationToken;
-            using var renewal = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            var messageLock = RenewMessageLockUntilComplete(args, renewal.Token);
-            var receiptLease = RenewReceiptLease(id, token, renewal.Token);
-            var failed = false;
-            try
-            {
-                ct.ThrowIfCancellationRequested();
-                await _playerFactory.CreateIntakeHandler().IntakePlayerData(tournamentLink);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                failed = true;
-                OperationLog.Failure(ex);
-                _log.LogError("Player intake {JobId} failed ({ErrorType})", id, ex.GetType().Name);
-            }
-            finally
-            {
-                await renewal.CancelAsync();
-                await Task.WhenAll(messageLock, receiptLease);
-            }
-
-            ct.ThrowIfCancellationRequested();
-            var recorded = failed
-                ? await _outbox.Block(id, token, ct)
-                : await _outbox.Complete(id, token, ct);
-            if (!recorded) throw new InvalidOperationException("Player intake receipt lease was lost.");
-            if (failed) await RejectCatalogIntake(args, "PlayerIntakeFailed");
-            return !failed;
-        }
-
-        private async Task RenewReceiptLease(Guid id, Guid token, CancellationToken ct)
-        {
-            using var timer = new PeriodicTimer(TimeSpan.FromMinutes(1));
-            try
-            {
-                while (await timer.WaitForNextTickAsync(ct))
-                    if (!await _outbox.Renew(id, token, ct))
-                        throw new InvalidOperationException("Player intake receipt lease was lost.");
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
-        }
-
-        private static async Task RejectCatalogIntake(ProcessMessageEventArgs args, string reason)
-        {
-            OperationLog.Current?.Reject(reason);
-            await args.DeadLetterMessageAsync(args.Message, reason, cancellationToken: args.CancellationToken);
-            OperationLog.Event("Message.Settled", ("Settlement", "DeadLettered"));
-        }
-
-        private async Task<List<PlayerStandingResult>> QueryPlayerStandings(PlayerReceivedData currentMessage)
-        {
-            List<PlayerStandingResult> result = new List<PlayerStandingResult>();
-            if (currentMessage == null) { return result; }
-            var currentQuery = _playerFactory.CreateQueryHandler();
-            if (currentMessage.Command is GetPlayerStandingsCommand command)
-            {
-                result = await currentQuery.GetPlayerStandingResults(command);
-            }
-            return result;
-        }
-
-        private async Task<int> OnboardNewPlayer(PlayerReceivedData currentMessage)
-        {
-            if (currentMessage == null) { return 0; }
-            var currentIntake = _playerFactory.CreateIntakeHandler();
-            if (currentMessage.Command is OnboardPlayerDataCommand command)
-            {
-                return await currentIntake.OnboardPreviousTournamentData(command);
-            }
-            return 0;
-        }
-        private async Task<int> IntakeNewPlayers(PlayerReceivedData currentMessage)
-        {
-            if (currentMessage == null) { return 0; }
-
-            var currentIntake = _playerFactory.CreateIntakeHandler();
-            if (currentMessage.Command is IntakePlayersByTournamentCommand intakeCommand)
-            {
-                var successfulPlayers = await currentIntake.IntakePlayerData(intakeCommand.TournamentLink);
-
-                return successfulPlayers;
-            }
-            return 0;
-        }
-
-        private async Task<PlayerReceivedData?> ParseMessage(ServiceBusReceivedMessage message)
-        {
-            using Stream bodyStream = message.Body.ToStream();
-            using var reader = new StreamReader(bodyStream);
-
-            var data = await reader.ReadToEndAsync();
-
-            try
-            {
-
-                var settings = new JsonSerializerSettings
-                {
-                    Converters = new List<JsonConverter> { new CommandSerializer() }
-                };
-                return JsonConvert.DeserializeObject<PlayerReceivedData>(data, settings);
-            }
-            catch (JsonException ex)
-            {
-                OperationLog.Failure(ex);
-                _log.LogError("Invalid player command ({ErrorType})", ex.GetType().Name);
-            }
-            return null;
+            await renewal.CancelAsync();
+            throw;
         }
     }
 }

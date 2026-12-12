@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text;
+using System.Text.Json;
 using GraphQL.Client.Http;
 using GraphQL.Client.Serializer.Newtonsoft;
 using Microsoft.Extensions.Configuration;
@@ -30,11 +31,12 @@ static class PlayerQueryRetryChecks
         Assert(result!.TournamentLink.Entrants.Nodes.Select(x => x.Id).SequenceEqual([1, 2]), "successful pages must not duplicate entrants");
         Console.WriteLine("PASS player query recovery and successful pagination");
 
-        using var emptyHandler = new Responses((_, _) => Reply("{\"data\":{\"event\":{\"entrants\":{\"nodes\":[],\"pageInfo\":{\"totalPages\":0}}}}}"));
+        using var emptyHandler = new Responses((_, _) => Reply(Page(1, 0)));
         using var emptyClient = Client(emptyHandler);
         var empty = await Service(emptyClient).QueryPlayerDataFromStartgg(1723525);
         Assert(empty!.TournamentLink.Entrants.Nodes.Count == 0 && emptyHandler.Pages.Count == 1, "empty event terminates");
         Console.WriteLine("PASS player query empty event terminates");
+        await IntakeIntegrity();
         await RateLimits();
         Console.WriteLine("10 player query retry regression checks passed (mock HTTP; no start.gg requests).");
     }
@@ -268,6 +270,57 @@ static class PlayerQueryRetryChecks
         Console.WriteLine("PASS bracket download resumes the failed page and returns a complete snapshot");
     }
 
+    private static async Task IntakeIntegrity()
+    {
+        using var rejected = new Responses((_, _) => Reply("{}", HttpStatusCode.Forbidden));
+        using var rejectedClient = Client(rejected);
+        try
+        {
+            await Service(rejectedClient).QueryPlayerDataFromStartgg(1723525);
+            throw new Exception("Forbidden intake was treated as a valid capture");
+        }
+        catch (GraphQLHttpRequestException ex) when (ex.StatusCode == HttpStatusCode.Forbidden) { }
+        Assert(rejected.Pages.Count == 1, "A permanent authorization error must not retry");
+
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        try
+        {
+            await Service(rejectedClient).QueryPlayerDataFromStartgg(1723525, cancelled.Token);
+            throw new Exception("Cancelled intake started");
+        }
+        catch (OperationCanceledException) { }
+        Assert(rejected.Pages.Count == 1, "Cancellation must reach the permit wait before a request");
+
+        using var repeated = new Responses((page, _) => Reply(Page(1, 2)));
+        using var repeatedClient = Client(repeated);
+        try
+        {
+            await Service(repeatedClient).QueryPlayerDataFromStartgg(1723525);
+            throw new Exception("Repeated page returned a partial capture");
+        }
+        catch (ApplicationException ex) when (ex.InnerException is IncompleteIntakeException) { }
+        Assert(repeated.Pages.SequenceEqual([1,2,2,2]), "A repeated page must not advance the player capture");
+
+        using var history = new Responses((page, _) => Reply(JsonHistory(page)));
+        using var historyClient = Client(history);
+        var result = await Service(historyClient).QueryStartggPreviousEventData(42, "Sample", 0);
+        Assert(result.PlayerQuery.User!.Events.Nodes.Select(item => item.Id).SequenceEqual([11, 12]) &&
+            history.Pages.SequenceEqual([1,2]), "Historical intake must load both pages exactly once");
+        Assert(history.Queries.All(query => query.Contains("events(query: {page: $pageNum", StringComparison.Ordinal)),
+            "History must pass the page variable to Start.gg");
+        Console.WriteLine("PASS player history pagination, repeated page, cancellation and terminal authorization");
+
+        static string JsonHistory(int page) => JsonSerializer.Serialize(new
+        {
+            data = new { player = new { id = 42, user = new { id = 43, events = new {
+                nodes = new[] { new { id = 10 + page, entrants = new { nodes = Array.Empty<object>(),
+                    pageInfo = new { page = 1, perPage = 10, total = 0, totalPages = 0 } } } },
+                pageInfo = new { page, perPage = 1, total = 2, totalPages = 2 }
+            } } } }
+        });
+    }
+
     private static async Task RateLimits()
     {
         string[] original;
@@ -372,19 +425,22 @@ static class PlayerQueryRetryChecks
         { Content = new StringContent(json, Encoding.UTF8, "application/json") };
     private static string Page(int page, int totalPages) =>
         new JObject { ["data"] = new JObject { ["event"] = new JObject { ["id"] = 1723525,
-            ["entrants"] = new JObject { ["nodes"] = new JArray(new JObject { ["id"] = page }),
-                ["pageInfo"] = new JObject { ["totalPages"] = totalPages } } } } }.ToString();
+            ["tournament"] = new JObject { ["id"] = 17 },
+            ["entrants"] = new JObject { ["nodes"] = totalPages == 0 ? new JArray() : new JArray(new JObject { ["id"] = page }),
+                ["pageInfo"] = new JObject { ["totalPages"] = totalPages, ["page"] = page, ["perPage"] = 1, ["total"] = totalPages } } } } }.ToString();
     private static void Assert(bool condition, string message) { if (!condition) throw new Exception(message); }
 
     private sealed class Responses(Func<int, int, HttpResponseMessage> respond) : HttpMessageHandler
     {
         public List<int> Pages { get; } = [];
+        public List<string> Queries { get; } = [];
         public List<string?> Bearers { get; } = [];
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var body = JObject.Parse(await request.Content!.ReadAsStringAsync(cancellationToken));
             var page = (body["variables"]!["pageNum"] ?? body["variables"]!["page"])!.Value<int>();
             Pages.Add(page);
+            Queries.Add(body["query"]!.Value<string>()!);
             Bearers.Add(request.Headers.Authorization?.Parameter);
             if (Pages.Count > 12) throw new OperationCanceledException("Test guard: query failed to terminate.");
             return respond(page, Pages.Count);

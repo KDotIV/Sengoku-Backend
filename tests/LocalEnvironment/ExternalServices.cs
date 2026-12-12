@@ -128,11 +128,17 @@ public sealed class ExternalServices
                 {
                     var child = queryVariables.GetProperty("eventId").GetInt32();
                     state.PlayerIntakes.Enqueue(child);
+                    object[] players = child == 900002
+                        ? [new { id = 1950700011, participants = new[] { new { id = 1950700012,
+                            player = new { id = 1950700013, gamerTag = "Capture entrant" }, user = new { id = 1950700014 } } },
+                            standing = new { id = 1950700015, placement = 1, isFinal = true } }]
+                        : [];
                     payload = new { data = new { @event = new { id = child, name = "Local bracket",
-                        tournament = new { id = 900001, name = "Local Anime Tournament" }, numEntrants = 0,
-                        entrants = new { nodes = Array.Empty<object>(), pageInfo = new { total = 0, totalPages = 0, page = 1, perPage = 50 } } } } };
+                        tournament = new { id = 900001, name = "Local Anime Tournament" }, numEntrants = players.Length,
+                        entrants = new { nodes = players, pageInfo = new { total = players.Length, totalPages = players.Length,
+                            page = 1, perPage = queryVariables.GetProperty("perPage").GetInt32() } } } } };
                 }
-                else payload = new { data = new { tournaments = new { pageInfo = new { totalPages = 1, page = 1 }, nodes = new[] {
+                else payload = new { data = new { tournaments = new { pageInfo = new { total = 1, totalPages = 1, page = 1, perPage = 10 }, nodes = new[] {
                     new { id = 900001, name = "Local Anime Tournament", countryCode = "US", addrState = "GA", city = "Atlanta",
                         lat = 33.75, lng = -84.39, venueAddress = "1 Test Street, Atlanta, GA 30301", isOnline = false,
                         startAt = now.AddDays(3).ToUnixTimeSeconds(), endAt = now.AddDays(3).AddHours(6).ToUnixTimeSeconds(),

@@ -36,14 +36,6 @@ namespace SengokuProvider.Library.Services.Common
                 {
                     command = DeserializeCommand(topic, commandContainer, serializer);
                 }
-                else
-                {
-                    Console.WriteLine($"Invalid or unrecognized topic value: {topicToken}");
-                }
-            }
-            else
-            {
-                Console.WriteLine("Topic token is missing or null in the received data.");
             }
 
             return command;
@@ -105,7 +97,6 @@ namespace SengokuProvider.Library.Services.Common
             catch (JsonSerializationException ex)
             {
                 OperationLog.Failure(ex);
-                Console.WriteLine($"Error during command deserialization: {ex.Message}");
                 return null;
             }
         }

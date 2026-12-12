@@ -14,8 +14,7 @@ public sealed class BracketTournamentBootstrap(string connectionString, GraphQLH
 {
     public async Task<int> Ensure(string eventSlug, int phaseId, int bracketId)
     {
-        await throttler.WaitIfPaused();
-        var response = await client.SendQueryAsync<JObject>(new GraphQLRequest
+        var response = await throttler.CreateSession(client).SendQueryAsync<JObject>(new GraphQLRequest
         {
             Query = "query BracketEvent($id: ID!) { phaseGroup(id: $id) { id phase { id event { id slug startAt state tournament { id } } } } }",
             Variables = new { id = bracketId }
