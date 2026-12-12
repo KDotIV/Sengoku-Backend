@@ -118,6 +118,42 @@ restores it into a private Docker scratch database, executes the private sanitiz
 the sanitized result, restores that dump again, and runs the private validator. The local
 consumer never reads App Service settings or connects to the source database.
 
+### QA snapshot reader and Key Vault
+
+The capture step in [the release workflow](../.github/workflows/publish-libraries.yml)
+uses its existing deployment identity after checking the deployed revision. The
+[exporter](../scripts/Export-QaDatabaseSnapshot.ps1) reads only the value of
+`sengoku-qa-snapshot-reader-password` in `bl-junes-qa-kv`. It fixes the PostgreSQL
+server, port, QA database and `sengoku_qa_snapshot_reader` login in code. It never
+falls back to Provider or Dispatcher credentials. The package publisher identity
+does not need the database secret.
+
+Before the next automatic capture, complete these operator steps.
+
+1. Review the private reader policy against both QA schemas. Stage a separate
+   non-owner reader and verify the required table and sequence reads, denied
+   writes, denied recovery functions and absence of elevated memberships. Keep
+   it disabled until the protected credential and grants are ready.
+2. Provision a new reader password through the protected operator path and
+   store only that password as the named secret. Give the deployment service
+   principal **Key Vault Secrets User** on the [individual secret](https://learn.microsoft.com/en-us/azure/key-vault/general/rbac-guide#secret-scope-role-assignment).
+   Use the vault resource ID followed by
+   `/secrets/sengoku-qa-snapshot-reader-password` as the scope. Check inherited
+   access separately. Do not grant vault-wide access, secret listing or access
+   to other Junes secrets. Keep passwords out of arguments, logs and repo variables.
+3. Enable the login and verify access under the actual reader and workflow
+   identities. A missing, inaccessible or malformed value stops capture before
+   Docker starts the dump. The existing verified TLS, read-only session,
+   sanitization, second restore, validation and cleanup checks still apply.
+
+These prerequisites are independent of the [host role cutover](service-bus-ingestion-audit.md#runtime-role-separation).
+This change does not provision live identities, rotate a password or approve
+the different QA migration 005 fingerprint. The December 12 QA metadata inventory
+matched 66 tables, 14 sequences and three views. The reader rehearsal included
+the three new Junes replay tables. Review private sanitization and validation
+for replay schedules, verification and withdrawal data before approving a new
+fingerprint. A failed capture leaves the verified package pin intact.
+
 The private policies must cover the complete current schema and reject unexpected schema
 drift. In particular, replace account identities/password hashes with synthetic test
 identities; remove sessions, OAuth states and provider tokens; clear or replace encrypted

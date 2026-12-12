@@ -119,8 +119,8 @@ The [TNS handoff](catalog-integrity-repair.md#tns-online-intake-and-junes-handof
 records eight upcoming QA tournaments, 16 verified brackets and exact game IDs.
 Junes QA returned all six eligible editions with matching times. BlazBlue and 2XKO
 have no enabled channels. [PR #20](https://github.com/KDotIV/Sengoku-Backend/pull/20)
-added the four missing games on master. Verify the deployed revision before assuming
-automatic coverage. Keep broadcast polling disabled.
+added the four missing games on master. The December 12 QA startup scans on
+`e2036ba` captured all eight parents. Keep broadcast polling disabled.
 
 The [player outbox and recovery procedure](service-bus-ingestion-audit.md#rollout-and-reconciliation)
 requires private migration 006 before either new writer runs. On `afef8ef`,
@@ -133,8 +133,17 @@ private package](local-database-artifacts.md#player-intake-outbox-release-prereq
 includes 006 and the previously sanitized dataset. A fresh download matched the
 reviewed manifest and all files. The new pin passed the private bootstrap and release
 checks, all six regression suites and Docker PostgreSQL 18/HTTPS integration in a
-clean local copy. QA migration, coordinated host deployment and the two 2XKO player
-receipts remain separate acceptance steps.
+clean local copy. QA migration 006 matched the private package. On December 12,
+[Provider](https://github.com/KDotIV/Sengoku-Backend/actions/runs/49010027174) and
+[Dispatcher](https://github.com/KDotIV/Sengoku-Backend/actions/runs/49010027172)
+passed readiness on `e2036ba`. The outbox recorded all 16 TNS receipts including
+both 2XKO brackets. See [state search failures](catalog-integrity-repair.md#state-searches-and-repeated-venues)
+and [runtime role separation](service-bus-ingestion-audit.md#runtime-role-separation)
+for the remaining rollout work. The separate [library release](https://github.com/KDotIV/Sengoku-Backend/actions/runs/49010719811)
+stopped on the exact 10.0.404 SDK check when the runner selected 10.0.405.
+Library and snapshot publication were skipped. The follow-up honors the configured
+servicing policy. The [snapshot reader and Key Vault](local-database-artifacts.md#qa-snapshot-reader-and-key-vault)
+require provisioning before the next capture. The database package pin remains unchanged.
 
 The [Discord delivery follow-up](event-feeds.md#delivery) matches all current candidate
 IDs before limiting parent editions. A never-attempted OnInsert message refreshes
@@ -169,8 +178,8 @@ Read-only QA fingerprint differences were explained by historical physical metad
 reproduced locally before deriving the post-005 guard. No live cleanup has occurred.
 The owner approved removing invalid feed-candidate work only for otherwise
 unreferenced strict placeholders; referenced addresses/history remain protected for repair
-or review. Child/outbox atomicity and queue reliability remain
-later priorities; intake concurrency and disabled Junes polling are unchanged.
+or review. The child/outbox transaction is live on `e2036ba`. Broader settlement
+and replay policy are still pending. Intake concurrency and disabled Junes polling are unchanged.
 The location-worker PR finding was reproduced on `af21ce9` and corrected: incomplete
 pages and exhausted 429 retries propagate their original failure instead of completing
 as empty intake. The original message reaches the existing dead-letter path; valid empty

@@ -3,6 +3,7 @@ $ErrorActionPreference = 'Stop'
 $repositoryRoot = Split-Path $PSScriptRoot -Parent
 . (Join-Path $repositoryRoot 'scripts/Resolve-LibraryRelease.ps1')
 . (Join-Path $repositoryRoot 'scripts/Publish-LibraryPackages.ps1')
+. (Join-Path $repositoryRoot 'scripts/Build-LibraryPackages.ps1') -Version '0.0.0-test' -OutputDirectory $repositoryRoot
 $script:checks = 0
 
 function Assert-True([bool] $Condition, [string] $Message) {
@@ -54,6 +55,20 @@ $read = {
     throw "Unexpected test request: $Path"
 }
 function Resolve-TestPlan { Get-LibraryReleasePlan $script:context '' $false $read }
+
+$sdk = @{version='10.0.404'; rollForward='latestPatch'; allowPrerelease=$false}
+foreach ($selected in @('10.0.404','10.0.405','10.0.499')) {
+    Assert-LibraryPackageSdk $sdk $selected
+    $script:checks++
+}
+foreach ($selected in @('10.0.403','10.0.399','10.0.500','10.1.405','11.0.405','10.0.405-preview.1','10.0.405.0','invalid','')) {
+    Assert-Rejected { Assert-LibraryPackageSdk $sdk $selected } "Reject incompatible package SDK '$selected'."
+}
+$sdk.rollForward = 'disable'
+Assert-LibraryPackageSdk $sdk '10.0.404'
+$script:checks++
+Assert-Rejected { Assert-LibraryPackageSdk $sdk '10.0.405' } 'Disabling roll-forward requires the exact SDK.'
+Assert-Rejected { Assert-LibraryPackageSdk @{} '10.0.405' } 'Missing SDK configuration must fail closed.'
 
 Reset-Evidence
 $first=Resolve-TestPlan

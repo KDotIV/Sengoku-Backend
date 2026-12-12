@@ -193,7 +193,7 @@ jobs:
         env:
           PRIVATE_DATABASE_FIXTURES_B64: ${{ secrets.PRIVATE_DATABASE_FIXTURES_B64 }}
         run: ./scripts/Invoke-PrivateDatabaseTool.ps1 -Tool PublishSnapshot -Phase Prepare -Version $env:PACKAGE_VERSION -SourceRevision $env:RELEASE_SOURCE
-      - name: Read QA using the existing deployment identity
+      - name: Sign in with the deployment identity for readiness and the QA snapshot secret
         if: steps.snapshot.outputs.snapshot_required == 'true'
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:

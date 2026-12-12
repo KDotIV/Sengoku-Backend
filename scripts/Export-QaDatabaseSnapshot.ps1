@@ -6,6 +6,7 @@ $ErrorActionPreference='Stop'
 $qaPrivateTools=& (Join-Path $PSScriptRoot 'Sync-PrivateDatabaseTools.ps1')
 . $qaPrivateTools.PublisherPath -Version $Version -SourceRevision $SourceRevision -WorkDirectory $WorkDirectory
 
+# Used only by existing operator diagnostics. The capture job never reads app credentials.
 function Get-QaSnapshotConnection($Settings, $ConnectionStrings) {
     $candidates=@($Settings | Where-Object { $_.name.Replace('__',':') -ceq 'ConnectionStrings:AlexandriaConnectionString' } | ForEach-Object value)
     # The explicit application setting is the canonical QA source. Legacy App Service
@@ -28,6 +29,29 @@ function Get-QaSnapshotConnection($Settings, $ConnectionStrings) {
         throw 'QA snapshot credentials cannot be represented safely in libpq credential files.'
     }
     return $parsed
+}
+
+function Get-QaSnapshotReader {
+    # The vault supplies only the password. Neither the runner nor the secret can
+    # redirect the database target or select a privileged application identity.
+    $document=$null
+    try {
+        $json=Invoke-SnapshotProcess az @('keyvault','secret','show','--vault-name','bl-junes-qa-kv',
+            '--name','sengoku-qa-snapshot-reader-password','--query','value','--output','json','--only-show-errors') -TimeoutSeconds 60
+        $document=[System.Text.Json.JsonDocument]::Parse([string]$json, [System.Text.Json.JsonDocumentOptions]::new())
+        $password=$document.RootElement.GetString()
+        if ([string]::IsNullOrWhiteSpace($password) -or $password.IndexOfAny([char[]]@(0,10,13)) -ge 0) {
+            throw 'Invalid snapshot password.'
+        }
+        return @{host='alexandia-qa.postgres.database.azure.com';port='5432';database='qa';
+            username='sengoku_qa_snapshot_reader';password=$password}
+    } catch {
+        throw 'Unable to load the QA snapshot reader password. Check the dedicated Key Vault secret and its read permission.'
+    } finally {
+        if ($document) { $document.Dispose() }
+        $json=$null
+        $password=$null
+    }
 }
 
 function Get-QaSnapshotCaptureArguments([string] $CredentialDirectory, [string] $ContainerName, [string] $Owner) {
@@ -123,10 +147,7 @@ function Invoke-QaSnapshotCapture([string] $ReleaseVersion, [string] $Revision, 
     $endpoint=if ($context) { (Invoke-SnapshotProcess docker @('context','inspect',$context,'--format','{{.Endpoints.docker.Host}}')).Trim() } else { $env:DOCKER_HOST }
     Assert-QaSnapshotLocalDockerEndpoint $endpoint
     Assert-QaSnapshotLiveRevision $Revision
-    $settingsJson=Invoke-SnapshotProcess az @('webapp','config','appsettings','list','--resource-group','Alexandria','--name','sengoku-alexandria-qa','--output','json','--only-show-errors')
-    $connectionsJson=Invoke-SnapshotProcess az @('webapp','config','connection-string','list','--resource-group','Alexandria','--name','sengoku-alexandria-qa','--output','json','--only-show-errors')
-    $connection=Get-QaSnapshotConnection ($settingsJson | ConvertFrom-Json) ($connectionsJson | ConvertFrom-Json)
-    $settingsJson=$null; $connectionsJson=$null
+    $connection=Get-QaSnapshotReader
     $credentials=Join-Path $work ('credentials-'+[Guid]::NewGuid().ToString('N'))
     $rawDump=Join-Path $work ('qa-'+[Guid]::NewGuid().ToString('N')+'.dump')
     $captureOwner=[Guid]::NewGuid().ToString('N')

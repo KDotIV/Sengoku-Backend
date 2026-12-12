@@ -58,7 +58,7 @@ To repeat the check, page through `GET /api/tv/channels/{gameId}/editions` with 
 bounded UTC window. Compare `startggTournamentId`, `startsAt`, `monitoringEndsAt`
 and `hasConfirmedEnd` with the Start.gg parent for each edition.
 
-The deployed scheduler at `5414e39` searches 20 games. The follow-up adds four
+The scheduler at `5414e39` searched 20 games. The `e2036ba` deployment added four
 verified game IDs (37, 64423, 107706 and 114292) to the online search. Two complete
 15-page read-only scans found all eight upcoming parents and 16 brackets. The
 search remains independent of state and organizer. QA's `public.games` still lacks
@@ -70,13 +70,16 @@ that each edition retains both its main and redemption brackets.
 
 The 2XKO request returned HTTP 500 after the parent and child transactions committed.
 Provider telemetry showed an HTTP 503 while publishing player work during deployment.
-The catalog was verified independently. Player processing for that edition remains
-unconfirmed. Do not replay the tournament to diagnose an ambiguous downstream send.
-Use the [targeted reconciliation procedure](service-bus-ingestion-audit.md#rollout-and-reconciliation)
-after private migration 006. At 12:31:07 PM Eastern on December 12 the first publish
+The catalog was verified independently. At 12:31:07 PM Eastern on December 12 the first publish
 overlapped the Dispatcher instance change. The previous five tournaments each had
 two successful sends and two completed player operations. No correlated Dispatcher
 publication or player operation was found for 2XKO in the incident review.
+Following migration 006 and the `e2036ba` QA deployment, scheduled intake recorded
+completed receipts for all 16 TNS brackets. The 2XKO brackets 1773625 and 1773624
+completed at 1:35:54 PM and 1:35:59 PM Eastern, respectively, with one publication
+each. Application Insights confirmed 16 successful player operations with zero failed
+stages. No manual replay was needed. Use the [reconciliation procedure](service-bus-ingestion-audit.md#rollout-and-reconciliation)
+only for unresolved work.
 The [QA handoff guide](qa-session-handoff.md) describes session and CSRF handling.
 
 The Provider Application Insights query below joins all operation parts. Stages 8
@@ -156,6 +159,42 @@ Unknown description, region, end time and optional location metadata preserve kn
 An unresolved city does not replace a known region with an invented ID. Partial GraphQL
 responses containing errors fail before persistence. Validation/cancellation errors retain
 their classification. Existing deliberate validation errors are not retried as outages.
+
+### State searches and repeated venues
+
+On December 12, two startup runs on `e2036ba` completed both online searches and
+74 of 100 state searches. Of 26 dead-lettered messages, 21 involved coordinates
+that disagreed for the same normalized street address, three hit HTTP 429 and
+two Connecticut downloads lacked child-event lists. These counts are messages.
+Each failed batch can affect multiple tournaments.
+
+At 2:07 PM Eastern, before this local fix was deployed, the event dead-letter
+count had increased from the pre-deployment 220 to 306. A bounded metadata peek
+accounted for all 86 additions since deployment, including the original 26.
+There were 74 repeated-venue conflicts, five rate-limit failures and seven
+missing child lists. The seven incomplete operations all involved Connecticut.
+Both active queues were empty. All 1,486 player jobs had completed receipts.
+No message was replayed by this verification.
+
+The follow-up in `EventOperations` validates every venue and coordinate before
+grouping by trimmed, case-insensitive address with whitespace collapsed. If distinct
+non-null values disagree on either axis, it omits both incoming coordinates for
+that venue across all pages before splitting the write into batches. Migration 005
+preserves stored values and leaves new coordinates null. The operation records the
+number of affected venues under `Catalog.CoordinatesOmitted`. Out-of-range values,
+missing offline addresses and invalid child identities still fail validation.
+
+The two paginated searches make at most three attempts per page. Missing data,
+page metadata or required child lists, transient transport failures and HTTP
+408, 429, 500, 502, 503 and 504 can retry. An HTTP retry hint over one minute
+ends the attempt loop without an early retry. Without a usable hint, 429 waits
+five then ten seconds. Other transient failures wait half a second then one second.
+Explicit GraphQL errors, inconsistent pagination, validation and authorization
+failures propagate immediately. Cancellation during the download leaves settlement
+to the broker. No earlier page is committed while a later page is missing.
+Repeatedly absent child lists still fail the whole capture. Recheck current
+coverage and superseding scans before considering targeted recovery. Do not
+assume each dead letter needs a separate replay.
 
 The PR's location-capture finding was reproduced against `af21ce9`: a later page with
 GraphQL data plus errors was swallowed and the worker completed the original message.

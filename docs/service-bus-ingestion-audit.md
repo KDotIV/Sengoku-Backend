@@ -45,12 +45,55 @@ consumers. Older workers accept this wire command without writing a receipt. App
 the same revision. Never roll old consumers back onto a queue with new receipt keys.
 
 The invoker functions require their normal underlying table access. Catalog writers
-need SELECT, INSERT and UPDATE on `public.player_intake_outbox` and EXECUTE on
-`player_intake_enqueue`. Dispatcher also needs EXECUTE on `player_intake_claim`,
+need the column permissions used by the upsert in `player_intake_enqueue` and
+EXECUTE on that function. Dispatcher needs SELECT, INSERT and UPDATE on
+`public.player_intake_outbox` and EXECUTE on `player_intake_claim`,
 `player_intake_start` and `player_intake_complete`. Keep `player_intake_reconcile` and
 `player_intake_resume` restricted to operators. Check the actual runtime roles, including
 Provider if different. Verify Dispatcher readiness checks `playerIntakeAccess` and
 `playerIntakeOutboxWorker` before reopening intake. Keep polling off and concurrency at one.
+
+### Runtime role separation
+
+December 12 QA read-back found that both applications connect as the database
+owner. The login owns the recovery functions, can create roles, belongs to
+`azure_pg_admin` and bypasses row security. Migration 006 already revokes PUBLIC
+execution. A grant change alone cannot isolate the applications while they use
+the owner. Treat a green readiness report as evidence of required access only.
+
+Use the private DBA scripts separately from repeatable migration 006. No login
+or credential changes are part of the application deployment.
+
+1. Inventory effective permissions, dependencies and existing role names for the
+   target database. Review differences against the private policy before staging.
+   Use a migration identity to create two disabled app principals, each with a
+   dedicated non-login access role. Abort on unexpected inherited permissions,
+   ownership, elevated flags, schema creation rights or unsafe executable functions.
+   Never revoke a shared PUBLIC grant as an unreviewed side effect.
+2. Verify each role independently. Provider can enqueue and update a pending
+   refresh. It cannot write a completion timestamp or claim work. Dispatcher can
+   enqueue, claim, start and complete. Both must receive SQLSTATE `42501` for
+   recovery preview, apply and resume, with no work changed. Confirm the separate
+   operator can perform recovery in a disposable test database. Do not run a
+   mutating recovery probe on QA.
+3. Provision separate login credentials through the existing secret-management
+   path. Verify the privileges again after login activation. Pause manual imports
+   and let current work drain. Switch one host at a time, starting with Provider.
+   Check session and ownership boundaries, catalog intake and both readiness
+   endpoints on the same revision. Check receipts, queue depths, permission
+   failures and Data Protection continuity after the Dispatcher restart.
+4. If a host loses required access, restore that host's prior protected setting,
+   verify readiness and investigate the specific missing grant. Keep prior
+   credentials available only for the coordinated transition. Remove owner
+   credentials from app configuration after acceptance, rotate them through
+   the operator process and check any other consumers before retirement.
+
+The prior QA snapshot exporter read the Provider setting. The follow-up uses
+[a separate reader and Key Vault secret](local-database-artifacts.md#qa-snapshot-reader-and-key-vault).
+Verify the dedicated capture identity before switching runtime connections.
+Keep database-owner privileges out of the application.
+
+### Investigating unconfirmed sends
 
 Inspect blocked work and old unconfirmed sends separately. The time window below is
 an investigation threshold. A delayed queue can still contain the original message.

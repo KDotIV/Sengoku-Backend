@@ -26,9 +26,11 @@ namespace SengokuProvider.Library.Services.Common
             }
         }
 
-        public async Task WaitIfPaused()
+        public Task WaitIfPaused() => WaitIfPaused(CancellationToken.None);
+
+        public async Task WaitIfPaused(CancellationToken cancellationToken)
         {
-            await _pauseSemaphore.WaitAsync();
+            await _pauseSemaphore.WaitAsync(cancellationToken);
             _pauseSemaphore.Release();
         }
 

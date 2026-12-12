@@ -163,6 +163,7 @@ try {
     @{version='1.2.3';sourceRevision=('a'*40);policyVersion='qa-local-v1';databaseRoot=(Join-Path $captureWork 'database')} | ConvertTo-Json | Set-Content (Join-Path $captureWork 'prepared.json')
     $script:captureCommands=@(); $script:producerFails=$false; $script:captureFailure=$null
     $script:captureRecord=$null; $script:captureRemovals=0; $script:wrongCaptureOwner=$false; $script:cleanupFails=$false
+    $script:vaultResponse=ConvertTo-Json -InputObject $marker -Compress
     function Assert-QaSnapshotLiveRevision { param($Revision) Assert ($Revision -ceq ('a'*40)) 'Live readiness must use the release revision.' }
     function Invoke-QaSnapshotProducer { param($RawDump,$Assets,$ReleaseVersion,$PolicyVersion,$Revision,$Output)
         Assert (Test-Path $RawDump) 'Raw capture must exist only while the isolated sanitizer runs.'
@@ -173,8 +174,10 @@ try {
         $script:captureCommands+=,@{Command=$Command;Arguments=$Arguments}
         if ($Command -eq 'docker' -and $Arguments[0] -eq 'context') { if ($Arguments[1] -eq 'show') { return 'default' }; return 'unix:///var/run/docker.sock' }
         if ($Command -eq 'az') {
-            Assert ('sengoku-alexandria-qa' -in $Arguments -and 'Alexandria' -in $Arguments) 'QA config reads must target only the reviewed App Service.'
-            if ('appsettings' -in $Arguments) { return ConvertTo-Json -InputObject $settings }; return ConvertTo-Json -InputObject $legacy
+            Assert (($Arguments -join ' ') -ceq 'keyvault secret show --vault-name bl-junes-qa-kv --name sengoku-qa-snapshot-reader-password --query value --output json --only-show-errors') 'Read only the dedicated vault secret.'
+            Assert ($TimeoutSeconds -eq 60) 'Bound the vault lookup.'
+            if ($null -eq $script:vaultResponse) { throw "Synthetic denied access $marker" }
+            return $script:vaultResponse
         }
         if ($Command -eq 'docker' -and $Arguments[0] -eq 'run') {
             $name=$Arguments[[Array]::IndexOf($Arguments,'--name')+1]
@@ -200,6 +203,18 @@ try {
         }
         throw 'Unexpected external command in capture test.'
     }
+    $reader=Get-QaSnapshotReader
+    Assert ($reader.host -ceq 'alexandia-qa.postgres.database.azure.com' -and $reader.port -ceq '5432' -and
+        $reader.database -ceq 'qa' -and $reader.username -ceq 'sengoku_qa_snapshot_reader' -and $reader.password -ceq $marker) 'Only a password may come from the vault.'
+    foreach ($bad in @($null,'null','""','"   "','["secret"]','{"value":"other"}','"bad\nvalue"','"bad\rvalue"','"bad\u0000value"','not-json')) {
+        $script:vaultResponse=$bad
+        $start=$captureCommands.Count
+        Rejected { Invoke-QaSnapshotCapture '1.2.3' ('a'*40) $captureWork } 'Unable to load the QA snapshot reader password'
+        $calls=@($captureCommands | Select-Object -Skip $start)
+        Assert (@($calls|Where-Object Command -eq 'az').Count -eq 1 -and
+            @($calls|Where-Object { $_.Command -eq 'docker' -and $_.Arguments[0] -eq 'run' }).Count -eq 0) 'Invalid secrets cannot start a dump or fall back to app settings.'
+    }
+    $script:vaultResponse=ConvertTo-Json -InputObject $marker -Compress
     Invoke-QaSnapshotCapture '1.2.3' ('a'*40) $captureWork
     Assert (@(Get-ChildItem $captureWork -Filter 'qa-*.dump').Count -eq 0 -and @(Get-ChildItem $captureWork -Filter 'credentials-*').Count -eq 0) 'Successful capture must remove raw dumps and credential files.'
     $script:producerFails=$true

@@ -6,6 +6,16 @@ public interface IEventOperations
 {
     Task<List<int>> IntakeTournamentData(IntakeEventsByLocationCommand command);
     Task<List<int>> IntakeOnlineTournamentData(IntakeOnlineEventsCommand command);
+    Task<List<int>> IntakeTournamentData(IntakeEventsByLocationCommand command, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return IntakeTournamentData(command);
+    }
+    Task<List<int>> IntakeOnlineTournamentData(IntakeOnlineEventsCommand command, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return IntakeOnlineTournamentData(command);
+    }
     Task<int> IntakeTournamentIdData(LinkTournamentByEventIdCommand command);
     Task<int> IntakeEventsByGameId(IntakeEventsByGameIdCommand command);
     Task<int> IntakeTournamentsByLinkId(int[] tournamentLinks);

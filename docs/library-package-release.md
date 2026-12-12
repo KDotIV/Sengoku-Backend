@@ -65,9 +65,17 @@ events and all retries derive the same version; different commits remain distinc
 even when their timestamps match. These are development prereleases, not stable
 releases or automatic upgrades of the existing `1.0.0-rc.1` consumer pins.
 
+Both packaging jobs resolve and log the SDK from the deployed revision's repository
+root. With the current [global.json](../global.json), `latestPatch` permits stable
+10.0.4xx SDKs starting at 10.0.404, including 10.0.405. Earlier patches, other
+feature bands and previews fail before packing. Disabling roll-forward requires
+the exact configured SDK.
+
 The pack step explicitly sets NuGet `DeterministicTimestamp` to the source commit's
-Unix timestamp and validates every ZIP entry timestamp. The pinned .NET 10 SDK
-otherwise retains variable ZIP timestamps even with deterministic assemblies.
+Unix timestamp and validates every ZIP entry timestamp. The .NET 10 SDK otherwise
+retains variable ZIP timestamps even with deterministic assemblies. When diagnosing a
+checksum conflict on retry, compare the logged SDK versions from the original and
+retry builds before investigating other inputs.
 
 Publication is serialized per commit and per package version. The feed's immutable
 versions are the final collision boundary. Before uploading any package, the script

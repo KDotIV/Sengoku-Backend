@@ -131,7 +131,7 @@ namespace SengokuDispatcher.Library.Handlers
                     case CommandRegistry.IntakeEventsByLocation:
                         if (currentMessage.Command is not IntakeEventsByLocationCommand location || !location.Validate())
                             throw new InvalidOperationException("Invalid location intake command.");
-                        var locationResult = await _eventFactory.CreateIntakeHandler().IntakeTournamentData(location);
+                        var locationResult = await _eventFactory.CreateIntakeHandler().IntakeTournamentData(location, args.CancellationToken);
                         if (locationResult is not [var addresses, var parents, var children])
                             throw new InvalidOperationException("Incomplete location intake result.");
                         _log.LogInformation("Location intake saved {Addresses} addresses, {Parents} tournaments and {Children} events.",
@@ -145,7 +145,7 @@ namespace SengokuDispatcher.Library.Handlers
                     case CommandRegistry.IntakeOnlineEvents:
                         if (currentMessage.Command is not IntakeOnlineEventsCommand online || !online.Validate())
                             throw new InvalidOperationException("Invalid online intake command.");
-                        var onlineResult = await _eventFactory.CreateIntakeHandler().IntakeOnlineTournamentData(online);
+                        var onlineResult = await _eventFactory.CreateIntakeHandler().IntakeOnlineTournamentData(online, args.CancellationToken);
                         if (onlineResult is not [var onlineParents, var onlineChildren])
                             throw new InvalidOperationException("Incomplete online intake result.");
                         _log.LogInformation("Online intake saved {Parents} tournaments and {Children} events.", onlineParents, onlineChildren);
@@ -153,16 +153,15 @@ namespace SengokuDispatcher.Library.Handlers
                     default:
                         throw new NotSupportedException("Unsupported event command.");
                 }
-                await args.CompleteMessageAsync(args.Message);
+                await args.CompleteMessageAsync(args.Message, args.CancellationToken);
                 OperationLog.Event("Message.Settled", ("Settlement", "Completed"));
-                cts.Cancel();
             }
+            catch (OperationCanceledException) { throw; }
             catch (Exception ex)
             {
                 OperationLog.Failure(ex);
                 _log.LogError("Command processing failed for message {MessageId} ({ErrorType})", args.Message.MessageId, ex.GetType().Name);
                 await args.DeadLetterMessageAsync(args.Message, ex.Message, ex.StackTrace?.ToString());
-                cts.Cancel();
                 throw;
             }
             finally

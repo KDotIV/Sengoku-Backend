@@ -100,20 +100,23 @@ static class CatalogIntakeChecks
 
         // Enter the real worker callback: an incomplete later page must reach its
         // existing dead-letter path, never Complete or persist the earlier page.
-        foreach (var incomplete in new[] { "errors", "missingData", "missingPageInfo" })
+        foreach (var incomplete in new[] { "errors", "missingData", "missingPageInfo", "missingChildren" })
         {
             var before = await Snapshot(db);
             var queue = new RecordingBus();
+            var second = Node(FirstId + 6, FirstId + 7, "4 Catalog Queue Regression Road", region.Name);
+            if (incomplete == "missingChildren") second["events"] = null;
             using var location = new WorkflowFixture(connection, queue)
             {
                 Pages = [new([Node(FirstId + 4, FirstId + 5, "2 Catalog Queue Regression Road", region.Name)]),
-                    new([Node(FirstId + 6, FirstId + 7, "4 Catalog Queue Regression Road", region.Name)],
+                    new([second],
                         Errors: incomplete == "errors", MissingData: incomplete == "missingData", MissingPageInfo: incomplete == "missingPageInfo")]
             };
             var expectedMessage = incomplete switch
             {
                 "errors" => "Start.gg returned an incomplete tournament response.",
                 "missingData" => "Start.gg returned no tournament data.",
+                "missingChildren" => "Start.gg returned incomplete child tournament data.",
                 _ => "Start.gg returned incomplete tournament page metadata."
             };
             var result = await location.ProcessLocationMessage();
@@ -123,8 +126,9 @@ static class CatalogIntakeChecks
             Check(result.Receiver.Completed.Count == 0 && result.Receiver.DeadLetters.Count == 1 &&
                 ReferenceEquals(result.Receiver.DeadLetters[0].Message, result.Message) && result.Receiver.DeadLetters[0].Reason == expectedMessage,
                 "incomplete location capture never completes and preserves the original work in the existing dead-letter path");
-            Check(location.QueryCount == 2 && location.RequestedPages.SequenceEqual([1, 2]),
-                "incomplete later location page is not silently retried or skipped");
+            int[] attempts = incomplete == "errors" ? [1, 2] : [1, 2, 2, 2];
+            Check(location.QueryCount == attempts.Length && location.RequestedPages.SequenceEqual(attempts),
+                "incomplete downloads retry only the failed page, explicit GraphQL errors propagate immediately");
             Check(await Snapshot(db) == before && queue.Children.Count == 0,
                 "incomplete later location page writes no addresses, parents or children and sends no player work");
         }
@@ -135,7 +139,7 @@ static class CatalogIntakeChecks
             using var location = new WorkflowFixture(connection, queue)
             {
                 Pages = [new([Node(FirstId + 4, FirstId + 5, "2 Catalog Queue Regression Road", region.Name)]),
-                    new([Node(FirstId + 6, FirstId + 7, "4 Catalog Queue Regression Road", region.Name)], Status: HttpStatusCode.TooManyRequests),
+                    new([Node(FirstId + 6, FirstId + 7, "4 Catalog Queue Regression Road", region.Name)], Status: HttpStatusCode.TooManyRequests, RetryAfter: 1),
                     new([Node(FirstId + 8, FirstId + 9, "8 Catalog Queue Regression Road", region.Name)])]
             };
             var result = await location.ProcessLocationMessage();
@@ -180,6 +184,8 @@ static class CatalogIntakeChecks
             Check(await Snapshot(db) == before && queue.Children.Count == 0, "valid empty scan has no catalog or downstream effects");
         }
 
+        await CheckPageRecovery(connection, db, region.Name, Check);
+        await CheckVenueConflicts(connection, db, region.Name, Check);
         await CheckScheduledOnlineIntake(connection, db, Check);
 
         // A real child may legitimately share an integer with an unrelated parent.
@@ -509,7 +515,8 @@ static class CatalogIntakeChecks
             var queue = new RecordingBus();
             using var worker = new WorkflowFixture(connection, queue) { Pages = [firstPage, page], ExpectedOnline = command };
             var result = await worker.ProcessMessage(message);
-            check(worker.RequestedPages.SequenceEqual([1, 2]), $"online {scenario} reaches the second page exactly once");
+            int[] attempts = page.MissingData || page.MissingPageInfo ? [1, 2, 2, 2] : [1, 2];
+            check(worker.RequestedPages.SequenceEqual(attempts), $"online {scenario} retries only incomplete downloads");
             check(result.Failure is InvalidOperationException or ArgumentException && result.Receiver.Completed.Count == 0
                 && result.Receiver.DeadLetters.Count == 1 && ReferenceEquals(result.Receiver.DeadLetters[0].Message, result.Message)
                 && result.Receiver.DeadLetters[0].Reason == result.Failure.Message, $"online {scenario} preserves failed work");
@@ -587,6 +594,106 @@ static class CatalogIntakeChecks
         UrlSlug = "tournament/catalog-regression-" + id, LastUpdate = Start
     };
 
+    private static async Task CheckPageRecovery(string connection, NpgsqlConnection db, string city, Action<bool, string> check)
+    {
+        const int first = FirstId + 150;
+        const string venue = "150 Test Street, Savannah, GA";
+        var partial = Node(first + 2, first + 3, venue, city);
+        partial["events"] = null;
+        var second = new GraphQlPage([Node(first + 2, first + 3, venue, city)]);
+        using var worker = new WorkflowFixture(connection, new RecordingBus())
+        {
+            Pages = [new([Node(first, first + 1, venue, city)]), second],
+            PageResponse = (page, index, attempt) => (index, attempt) switch
+            {
+                (2, 1) => page with { Status = HttpStatusCode.TooManyRequests, RetryAfter = 1 },
+                (2, 2) => new GraphQlPage([partial]),
+                _ => page
+            }
+        };
+        var result = await worker.ProcessLocationMessage();
+        check(result.Failure is null && worker.RequestedPages.SequenceEqual([1, 2, 2, 2]) &&
+            result.Receiver.Completed.SequenceEqual([result.Message]) && result.Receiver.DeadLetters.Count == 0,
+            "recovering from rate limiting then missing children reuses earlier pages and completes once");
+        check(await HasPendingWork(db, (first, first + 1), (first + 2, first + 3)),
+            "both pages commit their player jobs once after successful recovery");
+
+        var before = await Snapshot(db);
+        foreach (var status in new[] { HttpStatusCode.BadRequest, HttpStatusCode.Unauthorized, HttpStatusCode.Forbidden,
+            HttpStatusCode.TooManyRequests, HttpStatusCode.ServiceUnavailable })
+        {
+            using var rejected = new WorkflowFixture(connection, new RecordingBus())
+            {
+                Pages = [second with { Status = status, RetryAfter = status == HttpStatusCode.TooManyRequests ? 300 : null }]
+            };
+            var failed = await rejected.ProcessLocationMessage();
+            var attempts = status == HttpStatusCode.ServiceUnavailable ? 3 : 1;
+            check(failed.Failure is GraphQLHttpRequestException error && error.StatusCode == status &&
+                rejected.QueryCount == attempts && failed.Receiver.Completed.Count == 0 && failed.Receiver.DeadLetters.Count == 1 &&
+                await Snapshot(db) == before, $"HTTP {(int)status} retains its status, attempt limit and original work");
+        }
+
+        using var cancel = new CancellationTokenSource();
+        using var cancelled = new WorkflowFixture(connection, new RecordingBus())
+        {
+            Pages = [second],
+            PageResponse = (page, _, _) =>
+            {
+                cancel.Cancel();
+                return page with { Status = HttpStatusCode.TooManyRequests, RetryAfter = 30 };
+            }
+        };
+        var interrupted = await cancelled.ProcessLocationMessage(cancel.Token);
+        check(interrupted.Failure is OperationCanceledException && cancelled.QueryCount == 1 &&
+            interrupted.Receiver.Completed.Count == 0 && interrupted.Receiver.DeadLetters.Count == 0 && await Snapshot(db) == before,
+            "shutdown interrupts retries without settling the message or writing a partial capture");
+    }
+
+    private static async Task CheckVenueConflicts(string connection, NpgsqlConnection db, string city, Action<bool, string> check)
+    {
+        const int first = FirstId + 130;
+        const string street = "130 Test Street, Savannah, GA";
+        const string existing = "134 Test Street, Savannah, GA";
+        var known = new AddressData { Address = existing, Latitude = 31.5, Longitude = -81.0 };
+        await new EventIntakeService(connection).InsertNewAddressData([known]);
+
+        GraphQlPage Page(int offset, string address, double lat, double lng)
+        {
+            var node = Node(first + offset, first + offset + 1, address, city);
+            node["lat"] = lat;
+            node["lng"] = lng;
+            return new([node]);
+        }
+
+        using var worker = new WorkflowFixture(connection, new RecordingBus())
+        {
+            Pages = [Page(0, street, 32, -81), Page(2, " 130 TEST \t Street, Savannah, GA ", 32.01, -81),
+                Page(4, existing, 32, -81), Page(6, existing, 32, -81.2),
+                Page(8, "138 Test Street, Savannah, GA", 0, -82)]
+        };
+        var result = await worker.ProcessLocationMessage();
+        check(result.Failure is null && result.Receiver.Completed.SequenceEqual([result.Message]) && result.Receiver.DeadLetters.Count == 0,
+            "multiple pages with disputed coordinates still complete once");
+        check(await db.ExecuteScalarAsync<bool>("""
+            SELECT count(*)=2 AND count(DISTINCT a.id)=1 AND bool_and(a.address=@street AND a.latitude IS NULL AND a.longitude IS NULL)
+            FROM events e JOIN addresses a ON e.address_id=a.id WHERE e.link_id IN (@first,@first+2)
+            """, new { first, street }), "a new normalized venue keeps its address without guessing either coordinate");
+        check(await db.ExecuteScalarAsync<bool>("""
+            SELECT count(*)=2 AND bool_and(a.id=@id AND a.latitude=31.5 AND a.longitude=-81)
+            FROM events e JOIN addresses a ON e.address_id=a.id WHERE e.link_id IN (@first+4,@first+6)
+            """, new { first, id = known.Id }), "a repeated venue retains existing coordinates on conflict");
+        check(await db.ExecuteScalarAsync<bool>("""
+            SELECT a.latitude=0 AND a.longitude=-82 FROM events e JOIN addresses a ON e.address_id=a.id WHERE e.link_id=@first+8
+            """, new { first }), "a conflict cannot strip valid coordinates from an unrelated venue");
+        check(await HasPendingWork(db, (first, first + 1), (first + 2, first + 3), (first + 4, first + 5),
+            (first + 6, first + 7), (first + 8, first + 9)), "every child of a disputed venue retains its player job");
+        var before = await Snapshot(db);
+        worker.Pages = [Page(0, street, 32, -81), Page(2, street, 91, -81)];
+        result = await worker.ProcessLocationMessage();
+        check(result.Failure is ArgumentException && result.Receiver.Completed.Count == 0 && await Snapshot(db) == before,
+            "out-of-range coordinates cannot be hidden by conflict resolution");
+    }
+
     private static Dictionary<string, object?> Node(int parent, int child, string? venue, string? city, bool? online = false, bool? offline = true) => new()
     {
         ["id"] = parent, ["name"] = "Synthetic catalog " + parent, ["countryCode"] = "US", ["addrState"] = "GA",
@@ -652,7 +759,7 @@ static class CatalogIntakeChecks
     }
 
     private sealed record GraphQlPage(Dictionary<string, object?>[] Nodes, bool Errors = false, bool MissingData = false,
-        bool MissingPageInfo = false, HttpStatusCode Status = HttpStatusCode.OK, int? ReportedPage = null);
+        bool MissingPageInfo = false, HttpStatusCode Status = HttpStatusCode.OK, int? ReportedPage = null, int? RetryAfter = null);
     private sealed record WorkerResult(ServiceBusReceivedMessage Message, SettlementReceiver Receiver, Exception? Failure);
 
     private sealed class SettlementReceiver : ServiceBusReceiver
@@ -681,6 +788,7 @@ static class CatalogIntakeChecks
         private readonly EventQueryService _query;
         public Dictionary<string, object?>[] Nodes { get; set; } = [];
         public GraphQlPage[]? Pages { get; set; }
+        public Func<GraphQlPage, int, int, GraphQlPage>? PageResponse { get; init; }
         public IntakeOnlineEventsCommand? ExpectedOnline { get; init; }
         public bool GraphQlErrors { get; set; }
         public int QueryCount { get; private set; }
@@ -709,16 +817,16 @@ static class CatalogIntakeChecks
         public Task<AddressData> ReadAddress(int id) => _query.GetAddressById(id);
         public Task DispatchScheduled() => new ScheduledIntakeService(_operations, _query, null!, null!, null!)
             .RunEventIntakeScheduler(CancellationToken.None);
-        public Task<WorkerResult> ProcessLocationMessage()
+        public Task<WorkerResult> ProcessLocationMessage(CancellationToken cancellationToken = default)
         {
             var command = new IntakeEventsByLocationCommand
             {
                 PerPage = 1, StateCode = "GA", StartDate = (int)new DateTimeOffset(Start.AddDays(-1)).ToUnixTimeSeconds(),
                 EndDate = (int)new DateTimeOffset(Start.AddDays(1)).ToUnixTimeSeconds(), Topic = CommandRegistry.IntakeEventsByLocation
             };
-            return ProcessMessage(JsonSerializer.Serialize(new { MessagePriority = 0, Command = command }));
+            return ProcessMessage(JsonSerializer.Serialize(new { MessagePriority = 0, Command = command }), cancellationToken);
         }
-        public async Task<WorkerResult> ProcessMessage(string body)
+        public async Task<WorkerResult> ProcessMessage(string body, CancellationToken cancellationToken = default)
         {
             using var services = new ServiceCollection().AddSingleton<IEventOperations>(_operations).BuildServiceProvider();
             await using var client = new MemoryBus();
@@ -731,7 +839,7 @@ static class CatalogIntakeChecks
             var handler = typeof(EventReceivedWorker).GetMethod("MessageHandler", BindingFlags.Instance | BindingFlags.NonPublic)
                 ?? throw new InvalidOperationException("Event worker callback was not found.");
             Exception? failure = null;
-            try { await (Task)handler.Invoke(worker, [new ProcessMessageEventArgs(message, receiver, CancellationToken.None)])!; }
+            try { await (Task)handler.Invoke(worker, [new ProcessMessageEventArgs(message, receiver, cancellationToken)])!; }
             catch (Exception ex) { failure = ex; }
             return new WorkerResult(message, receiver, failure);
         }
@@ -774,8 +882,14 @@ static class CatalogIntakeChecks
                 if (fixture.Pages is { } pages && (pageNumber < 1 || pageNumber > pages.Length))
                     throw new Exception("Unexpected catalog page request.");
                 var page = fixture.Pages?[pageNumber - 1];
+                if (page != null && fixture.PageResponse != null)
+                    page = fixture.PageResponse(page, pageNumber, fixture.RequestedPages.Count(p => p == pageNumber));
                 if (page is { Status: not HttpStatusCode.OK })
-                    return new HttpResponseMessage(page.Status) { Content = new StringContent("Synthetic location rate limit", Encoding.UTF8, "text/plain") };
+                {
+                    var error = new HttpResponseMessage(page.Status) { Content = new StringContent("Synthetic location error", Encoding.UTF8, "text/plain") };
+                    if (page.RetryAfter is int seconds) error.Headers.RetryAfter = new(TimeSpan.FromSeconds(seconds));
+                    return error;
+                }
                 var nodes = page?.Nodes ?? fixture.Nodes;
                 var total = fixture.Pages?.Sum(item => item.Nodes.Length) ?? nodes.Length;
                 var perPage = variables.TryGetProperty("perPage", out var sizeValue) ? sizeValue.GetInt32() : 10;
