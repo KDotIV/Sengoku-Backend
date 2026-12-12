@@ -86,19 +86,28 @@ The next backend start reapplies migrations 004 through 006. Deployment migratio
 
 ### Player intake outbox release prerequisites
 
-`database/migrations/006_PlayerIntakeOutbox.sql` is a required private asset for the
-current backend. The December 7 package `1.0.0-qa.20261207.2` predates it. A clean
-checkout with that pin cannot run the database integrations. Keep 006 in the private
-asset process. Historical bootstrap imports may lack 006, but the launcher must fail
-before starting the hosts without it.
+The [repository lock](../dev/local-database.lock.json) selects the private Universal
+Package `sengoku-local-database` version `1.0.0-qa.20261212.2`. Azure DevOps publication
+and a fresh download were verified on December 12, 2026. The manifest SHA-256 is
+`d77d5474c4c06a25a7101eb3c66e82cfe08b3478c09e1a6b7be0bdf5439d9544`.
+All 23 files matched the reviewed package. A clean import installed 18 SQL assets,
+including `database/migrations/006_PlayerIntakeOutbox.sql`, and both private tools.
+The exporter and publisher now include 006 in their inventories. The launcher requires
+006 before starting either host.
 
-Before shipping the outbox, review the updated private exporter and publisher inventory
-and the policy fingerprints for the deployed schema restored on PostgreSQL 18. The
-sanitizer must clear `public.player_intake_outbox`, including completed work and trace
-metadata. The independent validator must reject any surviving rows. Verify a restore,
-publish a new immutable private package, download and verify it, then update the lock.
-Run the trusted release checks and fresh database integrations from that pin. Applying
-006 to QA and reconciling legacy work are separate rollout steps.
+The package reuses the previously sanitized snapshot from `4002d57` and preserves
+the original migration 005. Policy `qa-schema-20261212-player-outbox-v3` clears all
+player jobs, receipts and trace metadata when that table exists. The independent
+validator rejects any surviving rows. The reviewed fingerprints cover the packaged
+schema and its tested upgrade. The live QA variant of 005 still needs separate
+fingerprint review before a new snapshot capture. See the [006 rollout and
+reconciliation guide](service-bus-ingestion-audit.md#rollout-and-reconciliation).
+
+On an existing checkout, compare the two installed private scripts and the two
+`database/local` policies with the prior verified package before refreshing them.
+Preserve any edits. Set aside verified old copies outside the asset directories,
+then run `Sync-PrivateDatabaseTools.ps1` and `Sync-LocalDatabaseArtifact.ps1` from
+`scripts`. A divergent executable blocks loading. SQL sync preserves local overrides.
 
 ## Producing a dataset
 
@@ -149,7 +158,7 @@ reviewed policy and trusted publisher are essential.
 ## Published dataset and release setup
 
 The initial sanitized QA dataset is published privately as `1.0.0-qa.20261206.1`, from QA
-source revision `4002d5725d4c4279e427ee01acc670b095c5fe1b`. The repository pins manifest
+source revision `4002d5725d4c4279e427ee01acc670b095c5fe1b`. The initial manifest had
 SHA-256 `c4f64ce2f688f9b59a08a12b51972609bc9ee56737e9ce65cf837af712bdcfc5`.
 It includes the complete historical SQL assets and reviewed private policies
 (`qa-schema-20261206-v1`), so subsequent releases do not require replacement fixture ZIPs.
@@ -237,7 +246,7 @@ Its manifest SHA-256 is
 That recurring publication did not replace the repository's then-current pin
 `1.0.0-qa.20261206.1` or developers' existing volumes.
 
-The catalog repair and private tooling update pins `1.0.0-qa.20261207.2`, manifest SHA-256
+The earlier catalog repair and private tooling update pinned `1.0.0-qa.20261207.2`, manifest SHA-256
 `a503790e828b99b6714d491e1775e8ab001bc3f0f9946c7ca138525500eed367`.
 This is a private SQL/policy refresh over the identical sanitized snapshot from `4002d57`,
 not a fresh QA capture. It includes migration 005 and policy `qa-schema-20261207-catalog-v2`;

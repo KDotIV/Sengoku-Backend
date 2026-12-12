@@ -198,7 +198,8 @@ the migration as that same role needs no broader privilege grant.
 Application and database changes must be coordinated: old writers can fail the new guards,
 and new writers require the functions. Do not deploy either side alone and leave intake on.
 
-1. Use pinned private package `1.0.0-qa.20261207.2`, containing 005, reviewed policies and
+1. For current releases, use the [private package with 005 and 006](local-database-artifacts.md#player-intake-outbox-release-prerequisites).
+   The original 005 rehearsal used `1.0.0-qa.20261207.2`, containing 005, reviewed policies and
    the two private producer/export scripts. Publication and a fresh download were verified
    at `2026-12-07T05:33:24Z`; the manifest SHA-256 is
    `a503790e828b99b6714d491e1775e8ab001bc3f0f9946c7ca138525500eed367`.

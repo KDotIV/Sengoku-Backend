@@ -83,7 +83,7 @@ passed hosted regression, synthetic session-handoff and CodeQL checks. The priva
 database job was skipped for the PR; isolated Docker/PostgreSQL/HTTPS passed locally.
 
 Local database scaffolding uses a persistent PostgreSQL 18 Docker volume backed by the
-pinned private Azure artifact `1.0.0-qa.20261207.2`. Tests use fresh databases and the same
+pinned private Azure artifact `1.0.0-qa.20261212.2`. Tests use fresh databases and the same
 artifact's SQL assets. Scaffold commit `69323d4` and scoring commit `99e7e06` are on
 master; both revisions passed hosted checks and matching QA deployments. The
 [one-time bootstrap](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47724015248)
@@ -128,9 +128,13 @@ requires private migration 006 before either new writer runs. On `afef8ef`,
 [Dispatcher](https://github.com/KDotIV/Sengoku-Backend/actions/runs/49007736173)
 skipped deployment after hosted integration failed on the missing migration and a
 missing JSON Accept header in the restored QA helper. The follow-up restores the
-header and checks TNS jobs at the database transaction boundary. Local verification
-uses staged artifact `1.0.0-qa.20261212.2` with the previously sanitized dataset.
-Publication, QA rollout and the two 2XKO player receipts remain separate acceptance steps.
+header and checks TNS jobs at the database transaction boundary. The [published
+private package](local-database-artifacts.md#player-intake-outbox-release-prerequisites)
+includes 006 and the previously sanitized dataset. A fresh download matched the
+reviewed manifest and all files. The new pin passed the private bootstrap and release
+checks, all six regression suites and Docker PostgreSQL 18/HTTPS integration in a
+clean local copy. QA migration, coordinated host deployment and the two 2XKO player
+receipts remain separate acceptance steps.
 
 The [Discord delivery follow-up](event-feeds.md#delivery) matches all current candidate
 IDs before limiting parent editions. A never-attempted OnInsert message refreshes
