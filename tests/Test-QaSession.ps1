@@ -38,7 +38,7 @@ public sealed class QaSessionTestContent : StringContent {
     protected override void Dispose(bool disposing) { WasDisposed = true; base.Dispose(disposing); }
 }
 public sealed class QaSessionTestRequest {
-    public string Method, Uri, Body, Csrf, Cookie, Authorization;
+    public string Method, Uri, Body, Csrf, Cookie, Authorization, Accept;
 }
 public sealed class QaSessionTestHandler : HttpMessageHandler {
     public CookieContainer Cookies;
@@ -52,6 +52,7 @@ public sealed class QaSessionTestHandler : HttpMessageHandler {
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) {
         Requests.Add(new QaSessionTestRequest {
             Method = request.Method.Method, Uri = request.RequestUri.AbsoluteUri,
+            Accept = request.Headers.Accept.ToString(),
             Body = request.Content == null ? null : await request.Content.ReadAsStringAsync(ct),
             Csrf = request.Headers.TryGetValues("X-CSRF-TOKEN", out var csrf) ? string.Join(",", csrf) : null,
             Cookie = Cookies?.GetCookieHeader(request.RequestUri),
@@ -120,6 +121,7 @@ function Assert-Cleaned($Case, [bool] $HandlerCreated = $true) {
         $uri = [uri]$request.Uri
         Assert-That ($uri.Scheme -ceq 'https' -and $uri.Host -ceq 'sengoku-alexandria-qa.azurewebsites.net' -and $uri.Port -eq 443) 'All HTTP requests must remain on fixed HTTPS QA.'
         Assert-That ($null -eq $request.Authorization -and $request.Uri -notmatch '(?i)/(login|logout|revoke|register|password)(/|$)') 'Requests must not create/revoke credentials or add authorization headers.'
+        Assert-That ($request.Accept -ceq 'application/json') 'Request JSON for every response, including string-valued intake results.'
     }
 }
 try {
