@@ -1,5 +1,93 @@
 # Service Bus intake reliability and concurrency audit
 
+## December 12 follow-up on catalog player jobs
+
+The incident and remaining priorities below describe the earlier implementation.
+The P1 repair covers the handoff from committed child brackets to player processing.
+It leaves polling, queue configuration, worker concurrency and unrelated commands unchanged.
+
+### What the receipt proves
+
+1. [EventOperations](../SengokuDispatcher.Library/Workflows/Events/EventOperations.cs)
+   routes catalog batches and direct link imports through the same writer.
+   [EventIntakeService](../SengokuProvider.Library/Services/Events/EventIntakeService.cs)
+   upserts the children in ID order and calls `player_intake_enqueue` in the same
+   PostgreSQL transaction. Any missing child or outbox failure rolls back both.
+   Parent and address transactions remain separate. The HTTP count reports stored
+   children with durable work. A successful response does not promise finished standings.
+2. [Dispatcher](../SengokuDispatcher.Library/Handlers/PlayerIntakeOutbox.cs) claims one
+   due row at a time, releases the database connection, and sends the existing player
+   command directly to the configured queue. A two-minute lease fences stale publishers.
+   The send deadline is 45 seconds. Transient failures back off from five seconds
+   to five minutes with at most eight claims. Timeout or crash recovery keeps the
+   same `player-intake:<uuid in N format>` message ID. Permanent rejection and
+   exhausted attempts remain visible for review.
+3. [PlayerReceivedWorker](../SengokuDispatcher.Library/Handlers/PlayerReceivedWorker.cs)
+   verifies the receipt ID, command and child before calling the handler. An active
+   five-minute claim is renewed every minute. Concurrent and completed duplicates
+   settle without running the handler again. A successful handler return, including a
+   valid empty entrant list, records completion before broker settlement. A handler
+   failure or expired claim requires review because partial effects are possible.
+   A receipt is evidence of handler completion, not a guarantee of positive standings
+   or exactly-once external effects. Legacy messages follow the original path.
+4. Repeated captures coalesce while work is waiting. A capture arriving during processing
+   requests one follow-up when the current receipt completes. A capture while blocked
+   records a deferred refresh. Reviewed recovery runs it against current upstream data.
+   Completed receipts remain available for late redelivery and historical reconciliation.
+
+### Rollout and reconciliation
+
+Use private migration `database/migrations/006_PlayerIntakeOutbox.sql`. Follow the
+[artifact release steps](local-database-artifacts.md#player-intake-outbox-release-prerequisites)
+before pushing a release. Pause catalog writes and drain or stop all old Dispatcher
+consumers. Older workers accept this wire command without writing a receipt. Apply
+006 with the migration identity and verify grants before deploying both hosts from
+the same revision. Never roll old consumers back onto a queue with new receipt keys.
+
+The invoker functions require their normal underlying table access. Catalog writers
+need SELECT, INSERT and UPDATE on `public.player_intake_outbox` and EXECUTE on
+`player_intake_enqueue`. Dispatcher also needs EXECUTE on `player_intake_claim`,
+`player_intake_start` and `player_intake_complete`. Keep `player_intake_reconcile` and
+`player_intake_resume` restricted to operators. Check the actual runtime roles, including
+Provider if different. Verify Dispatcher readiness checks `playerIntakeAccess` and
+`playerIntakeOutboxWorker` before reopening intake. Keep polling off and concurrency at one.
+
+Inspect blocked work and old unconfirmed sends separately. The time window below is
+an investigation threshold. A delayed queue can still contain the original message.
+
+```sql
+SELECT id, event_link, tournament_link, attempts, sent_at, processing_until,
+       blocked_at, last_error, refresh_requested, coalesce(blocked_at,sent_at) AS observed_at
+FROM public.player_intake_outbox
+WHERE completed_at IS NULL AND
+    (blocked_at IS NOT NULL OR processing_until <= now()
+     OR (sent_at < now() - interval '1 hour' AND processing_token IS NULL))
+ORDER BY created_at, id LIMIT 100;
+```
+
+Match the original trace or message ID in Application Insights, verify the broker,
+dead letters, active processors and any standing writes. If an operator confirms a
+retry is safe, `player_intake_resume(job_id, child_id, observed_at)` requires the exact
+observed timestamp and preserves the receipt key. It returns false for a changed,
+completed or actively leased row. Re-read state after any uncertain result.
+
+For the [2XKO incident](catalog-integrity-repair.md#tns-online-intake-and-junes-handoff),
+the targeted preview after migration is read-only and uses the actual Start.gg IDs.
+
+```sql
+SELECT * FROM public.player_intake_reconcile(983344, 64423, ARRAY[1773624,1773625]);
+```
+
+The function accepts 1–100 distinct child IDs for one verified parent and game.
+Wrong identities or incomplete metadata reject the batch. Existing jobs, completed
+receipts and standing evidence suppress insertion. `MissingReceipt` alone cannot
+establish whether a pre-006 message was delivered. Only after review and QA authorization,
+pass the approved subset and a fourth argument of `true` to enqueue missing work.
+Read the results again and follow each returned job ID through receipt completion.
+No blanket backfill or tournament re-import is required.
+
+## December 6 audit
+
 Reviewed December 6, 2026 (America/New_York), against Backend `fbdbb62` and the
 deployed intake implementation from `06afbb7`. The concurrent Admin-only delivery-history
 change does not change these workers. The owner selected completion of that authorization

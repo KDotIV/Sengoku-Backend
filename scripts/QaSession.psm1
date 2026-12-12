@@ -94,6 +94,8 @@ function Send-QaHttpRequest {
     $raw = $null
     try {
         $request = [Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::new($Method), $Uri)
+        # Provider can otherwise format a successful string result as text/plain.
+        $request.Headers.Accept.ParseAdd('application/json')
         if ($Csrf) { [void]$request.Headers.TryAddWithoutValidation('X-CSRF-TOKEN', $Csrf) }
         if ($Method -cne 'GET' -and -not [string]::IsNullOrEmpty($Body)) {
             $request.Content = [Net.Http.StringContent]::new($Body, [Text.Encoding]::UTF8, 'application/json')

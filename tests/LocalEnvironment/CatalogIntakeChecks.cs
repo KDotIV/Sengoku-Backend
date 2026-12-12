@@ -564,9 +564,10 @@ static class CatalogIntakeChecks
         using var weeklyWorker = new WorkflowFixture(connection, weeklyQueue) { Nodes = week, ExpectedOnline = command };
         var intake = await weeklyWorker.ProcessMessage(message);
         var weeklyParents = Enumerable.Range(0, week.Length).Select(i => start + 3 * i).ToArray();
+        var weeklyJobs = weeklyParents.SelectMany(id => new[] { (id, id + 1), (id, id + 2) }).ToArray();
         check(intake.Failure is null && intake.Receiver.Completed.SequenceEqual([intake.Message])
-            && weeklyQueue.Children.Order().SequenceEqual(weeklyParents.SelectMany(id => new[] { id + 1, id + 2 })),
-            "the TNS lineup publishes each main and redemption bracket once");
+            && weeklyQueue.Children.Count == 0 && await HasPendingWork(db, weeklyJobs),
+            "the TNS lineup records one durable job per main and redemption bracket without sending inline");
         var editions = await db.QueryAsync<(int Parent, int Game, int Brackets)>("""
             SELECT e.link_id, l.game_id, count(*)::int
             FROM event_feed_editions e JOIN tournament_links l ON l.event_link=e.link_id

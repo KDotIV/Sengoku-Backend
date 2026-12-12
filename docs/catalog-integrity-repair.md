@@ -72,6 +72,11 @@ The 2XKO request returned HTTP 500 after the parent and child transactions commi
 Provider telemetry showed an HTTP 503 while publishing player work during deployment.
 The catalog was verified independently. Player processing for that edition remains
 unconfirmed. Do not replay the tournament to diagnose an ambiguous downstream send.
+Use the [targeted reconciliation procedure](service-bus-ingestion-audit.md#rollout-and-reconciliation)
+after private migration 006. At 12:31:07 PM Eastern on December 12 the first publish
+overlapped the Dispatcher instance change. The previous five tournaments each had
+two successful sends and two completed player operations. No correlated Dispatcher
+publication or player operation was found for 2XKO in the incident review.
 The [QA handoff guide](qa-session-handoff.md) describes session and CSRF handling.
 
 The Provider Application Insights query below joins all operation parts. Stages 8
@@ -330,7 +335,8 @@ empty scan. Failures retain their original exception, dead-letter the original m
 once, never complete it, and leave addresses/parents/children and downstream sends unchanged.
 These checks do not establish live AMQP lock behavior or deployed QA acceptance.
 
-Further work includes atomic parent/child persistence with durable downstream
-publication, child-only missing-parent repair, stale-capture handling, retry and
-settlement rules, and referenced-address reconciliation. A failed downstream send
-can still follow committed catalog rows. No automatic replay was introduced.
+Migration 006 couples child persistence with durable player work. See the
+[publication and receipt contract](service-bus-ingestion-audit.md#what-the-receipt-proves).
+Further work includes atomic parent/child persistence, child-only missing-parent
+repair, stale-capture handling, broader retry and settlement rules, and
+referenced-address reconciliation.

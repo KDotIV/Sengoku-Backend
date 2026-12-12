@@ -118,8 +118,19 @@ The new writer uses the existing shared catalog function on QA and in the pinned
 The [TNS handoff](catalog-integrity-repair.md#tns-online-intake-and-junes-handoff)
 records eight upcoming QA tournaments, 16 verified brackets and exact game IDs.
 Junes QA returned all six eligible editions with matching times. BlazBlue and 2XKO
-have no enabled channels. The scheduled search in `5414e39` still needs the four-game
-follow-up for recurring coverage. Keep broadcast polling disabled.
+have no enabled channels. [PR #20](https://github.com/KDotIV/Sengoku-Backend/pull/20)
+added the four missing games on master. Verify the deployed revision before assuming
+automatic coverage. Keep broadcast polling disabled.
+
+The [player outbox and recovery procedure](service-bus-ingestion-audit.md#rollout-and-reconciliation)
+requires private migration 006 before either new writer runs. On `afef8ef`,
+[Provider](https://github.com/KDotIV/Sengoku-Backend/actions/runs/49007736109) and
+[Dispatcher](https://github.com/KDotIV/Sengoku-Backend/actions/runs/49007736173)
+skipped deployment after hosted integration failed on the missing migration and a
+missing JSON Accept header in the restored QA helper. The follow-up restores the
+header and checks TNS jobs at the database transaction boundary. Local verification
+uses staged artifact `1.0.0-qa.20261212.2` with the previously sanitized dataset.
+Publication, QA rollout and the two 2XKO player receipts remain separate acceptance steps.
 
 The [Discord delivery follow-up](event-feeds.md#delivery) matches all current candidate
 IDs before limiting parent editions. A never-attempted OnInsert message refreshes
