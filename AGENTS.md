@@ -2,7 +2,7 @@
 
 Apply these standards to every change; the user does not need to repeat “best practices.”
 Use the existing feature branch. Keep changes off `master` unless explicitly requested.
-The user resumed the PR workflow for the Admin-history/catalog audit (draft PR #18);
+The user resumed the PR workflow for the Admin-history/catalog audit (merged PR #18);
 do not carry the earlier direct-to-master preference across that change in scope.
 Complete authorized work through verification. Ask early about product ambiguity or
 compatibility decisions; continue independent work while waiting. Do not add repeated
@@ -83,6 +83,13 @@ passwords, tokens or keys in chat; use local sign-in or the existing secret-mana
   for review. The owner permits removing invalid feed-candidate work only with otherwise
   unreferenced strict placeholders. Recheck dependencies and retain rollback preimages.
   Keep polling disabled and intake concurrency unchanged until separately addressed.
+- Online and location intake share pagination, validation and catalog persistence.
+  Keep the real scheduler-to-worker tests for topic 105 and location topic 103.
+  QA has a variant of migration 005. Reconcile its fingerprint and dependencies
+  before any cleanup. Do not replay the original cutover or relax its guard.
+- For Discord OnInsert, apply MaxEvents after eligibility and history filtering.
+  Refresh a pending digest only on its first eligible attempt. Preserve retries,
+  ambiguous reservations, whole tournaments and the per-subscription cooldown.
 
 ## Architecture and contracts
 

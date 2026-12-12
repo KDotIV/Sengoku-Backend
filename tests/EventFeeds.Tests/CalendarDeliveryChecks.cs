@@ -5,6 +5,7 @@ using SengokuDispatcher.Library.Models.Feeds;
 using SengokuDispatcher.Library.Services.Feeds;
 using SengokuProvider.Library.Models.Feeds;
 using SengokuProvider.Library.Services.Events;
+using System.Text.Json;
 
 internal static class CalendarDeliveryChecks
 {
@@ -113,6 +114,7 @@ internal static class CalendarDeliveryChecks
         await store.Delete(1,feed.Id,default);
         Console.WriteLine("PASS calendar authorization, pre-bracket matching, reconnect, edition deduplication, rolling horizon, five-hour delivery throttling and expiry");
         await CheckConfiguredCooldowns(store,query,db,webhook);
+        await CheckOnInsertCooldownWindow(store, query, db, webhook);
     }
 
     private static async Task CheckConfiguredCooldowns(EventFeedStore store, EventQueryService query, NpgsqlConnection db, string webhook)
@@ -165,11 +167,15 @@ internal static class CalendarDeliveryChecks
                             FROM event_feed_deliveries WHERE subscription_id=@id AND status='Sent')
                     FROM event_feed_deliveries WHERE subscription_id=@id AND status='Pending'
                     """,new{sub.Id,hours}),$"{mode}/{hours}: exact remaining delay preserves attempt and snapshot");
+                if (mode != "OnInsert") await InsertEvent();
                 await db.ExecuteAsync("""
                     UPDATE event_feed_deliveries SET completed_at=completed_at-interval '30 minutes' WHERE subscription_id=@id AND status='Sent';
                     UPDATE event_feed_deliveries SET next_attempt_at=next_attempt_at-interval '30 minutes' WHERE subscription_id=@id AND status='Pending';
                     """,new{sub.Id});
                 Check(await store.DispatchNext(outlet,default) && outlet.Digests.Count==2,$"{mode}/{hours}: digest sends once configured hours elapse");
+                if (mode != "OnInsert")
+                    Check(outlet.Digests.Last().Events.Count == 2 && outlet.Digests.Last().Events.All(e => e.Name != $"Cooldown event {eventId-1}"),
+                        $"{mode}/{hours}: later arrivals do not change scheduled snapshots");
             }
             if(mode=="Interval" && hours==8)
             {
@@ -191,16 +197,133 @@ internal static class CalendarDeliveryChecks
         Console.WriteLine("PASS configurable cooldowns (0, 2, 8 hours) across all schedules, concurrent workers, edits and reconnect history");
     }
 
+    private static async Task CheckOnInsertCooldownWindow(EventFeedStore store, EventQueryService query, NpgsqlConnection db, string webhook)
+    {
+        const string city = "DigestWindowTown";
+        async Task AddEdition(int id, int hours, string location = city)
+        {
+            await db.ExecuteAsync("""
+                INSERT INTO events(id,link_id,event_name,start_time,online_tournament,country_code,addr_state,city,registration_open)
+                VALUES(@id,@id,@name,timezone('UTC',now())+make_interval(hours=>@hours),false,'US','GA',@location,true);
+                INSERT INTO tournament_links(id,event_link,game_id,url_slug) VALUES(@id+100000,@id,1,@slug);
+                SELECT event_feed_accept_change(@id,clock_timestamp());
+                """, new { id, hours, location, name = $"Edition {id}", slug = $"tournament/window-{id}/event/singles" });
+        }
+
+        await AddEdition(9100, 6);
+        var feed = (await store.Save(1, null, new SaveEventFeedRequest
+        {
+            Name = "Three-day insert window", Enabled = true, CooldownHours = 72,
+            Filter = new() { GameIds = [1], RegionIds = ["southeast"], City = city, MaxEvents = 3 },
+            Schedule = new() { Mode = "OnInsert" }
+        }, default))!;
+        var sub = (await store.Subscribe(2, feed.Id, "Discord", default))!;
+        await store.ConnectDiscord(2, sub.Id, sub.Version, webhook, "guild", "channel", default);
+        var outlet = new Outlet();
+        Check(await store.PrepareNext(query, default) && await store.DispatchNext(outlet, default)
+            && outlet.Digests.Single().Events.Single().Name == "Edition 9100", "initial insert digest establishes confirmed history");
+
+        // Move only the delivery clocks. All fixture tournaments remain upcoming.
+        Task ElapseCooldown() => db.ExecuteAsync("""
+            UPDATE event_feed_deliveries SET completed_at=completed_at-interval '72 hours'
+                WHERE subscription_id=@id AND status='Sent';
+            UPDATE event_feed_deliveries SET next_attempt_at=clock_timestamp()-interval '1 second'
+                WHERE subscription_id=@id AND status='Pending';
+            """, new { sub.Id });
+
+        for (var id = 9101; id <= 9104; id++) await AddEdition(id, 4, "Elsewhere");
+        await AddEdition(9110, 48);
+        Check(await store.PrepareNext(query, default), "one pass reaches the qualifying parent after more than MaxEvents nonmatches");
+        var pending = await db.QuerySingleOrDefaultAsync<Guid>("""
+            SELECT id FROM event_feed_deliveries WHERE subscription_id=@id AND status='Pending'
+                AND jsonb_array_length(payload->'Events')=1 AND payload->'Events'->0->>'Name'='Edition 9110'
+            """, new { sub.Id });
+        Check(pending != Guid.Empty, "MaxEvents applies to eligible parents rather than raw work rows on initial preparation");
+        Check(!await store.DispatchNext(outlet, default), "72-hour cooldown holds the initial one-parent snapshot");
+        // The previous Dispatcher consumed the original work when it reserved a pending message.
+        await db.ExecuteAsync("DELETE FROM event_feed_edition_work WHERE subscription_id=@id", new { sub.Id });
+        await db.ExecuteAsync("SELECT event_feed_accept_change(9100,clock_timestamp())");
+        for (var id = 9120; id <= 9123; id++) await AddEdition(id, 4, "Elsewhere");
+        await AddEdition(9130, 96);
+        await AddEdition(9131, 24);
+        await AddEdition(9132, 72);
+        Check(!await store.DispatchNext(outlet, default) && outlet.Digests.Count == 1 && await db.ExecuteScalarAsync<bool>("""
+            SELECT attempts=0 AND sending_at IS NULL AND status='Pending' AND next_attempt_at=(
+                SELECT max(completed_at)+interval '72 hours' FROM event_feed_deliveries WHERE subscription_id=@id AND status='Sent')
+            FROM event_feed_deliveries WHERE id=@pending AND subscription_id=@id
+            """, new { sub.Id, pending }), "new arrivals preserve the held job, its due time and zero attempts");
+
+        await ElapseCooldown();
+        outlet.Result = new("Retry", RetryAfterSeconds: 90);
+        var workers = await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => store.DispatchNext(outlet, default)));
+        Check(workers.Count(sent => sent) == 1 && outlet.Digests.Count == 2, "one concurrent worker claims the held job without another preparation");
+        var refreshed = outlet.Digests.Last();
+        Check(refreshed.Events.Select(e => e.Name).SequenceEqual(["Edition 9131", "Edition 9110", "Edition 9132"]) && refreshed.HasMore,
+            "first attempt combines eligible arrivals and the reserved parent in start order, excluding previously sent editions");
+        Check((await db.QueryAsync<int>("SELECT edition_id FROM event_feed_edition_history WHERE delivery_id=@pending ORDER BY edition_id",
+            new { pending })).SequenceEqual([9110, 9131, 9132]), "reservations cover exactly the refreshed digest");
+
+        await AddEdition(9133, 12);
+        Check(!await store.DispatchNext(outlet, default), "new arrivals cannot shorten the Discord retry delay");
+        await db.ExecuteAsync("""
+            UPDATE event_feed_deliveries SET next_attempt_at=clock_timestamp()-interval '1 second'
+            WHERE id=@pending AND attempts=1 AND status='Pending'
+            """, new { pending });
+        outlet.Result = new("Sent", "mock");
+        Check(await store.DispatchNext(outlet, default) && outlet.Digests.Count == 3
+            && JsonSerializer.Serialize(outlet.Digests.Last()) == JsonSerializer.Serialize(refreshed)
+            && await db.ExecuteScalarAsync<bool>("SELECT attempts=2 AND status='Sent' FROM event_feed_deliveries WHERE id=@pending", new { pending }),
+            "a retry sends the frozen first-attempt content on the same delivery despite newer eligible work");
+
+        Check(await store.PrepareNext(query, default) && !await store.DispatchNext(outlet, default),
+            "overflow and the new candidate wait for the next cooldown");
+        Check(await db.ExecuteScalarAsync<int>("""
+            SELECT count(*) FROM event_feed_edition_history h JOIN event_feed_deliveries d ON d.id=h.delivery_id
+            WHERE d.subscription_id=@id AND d.status='Pending' AND h.edition_id IN (9130,9133)
+            """, new { sub.Id }) == 2, "both the overflow and the new candidate have reservations");
+        await db.ExecuteAsync("UPDATE events SET registration_open=false WHERE link_id=9133");
+        await ElapseCooldown();
+        Check(await store.DispatchNext(outlet, default) && outlet.Digests.Last().Events.Single().Name == "Edition 9130",
+            "refresh drops a closed registration and carries the outstanding parent forward exactly once");
+        Check((await db.QueryAsync<int>("SELECT edition_id FROM event_feed_edition_history WHERE subscription_id=@id ORDER BY edition_id",
+            new { sub.Id })).SequenceEqual([9100, 9110, 9130, 9131, 9132]), "closed registration releases its reservation without losing sent history");
+
+        var sent = outlet.Digests.Count;
+        await AddEdition(9140, 48);
+        Check(await store.PrepareNext(query, default) && !await store.DispatchNext(outlet, default), "one new match waits for cooldown");
+        await db.ExecuteAsync("UPDATE events SET registration_open=false WHERE link_id=9140");
+        await ElapseCooldown();
+        Check(!await store.DispatchNext(outlet, default) && outlet.Digests.Count == sent && await db.ExecuteScalarAsync<bool>("""
+            SELECT status='Skipped' AND attempts=0 AND outcome='NoMatches' AND payload IS NULL AND destination_protected IS NULL
+            FROM event_feed_deliveries WHERE subscription_id=@id ORDER BY scheduled_for DESC LIMIT 1
+            """, new { sub.Id }), "a wholly stale digest retires without a send, attempt or retained secret");
+
+        await AddEdition(9150, 72);
+        await AddEdition(9151, 96);
+        Check(await store.PrepareNext(query, default), "old and fresh work share an initial snapshot");
+        await db.ExecuteAsync("""
+            UPDATE event_feed_edition_work SET created_at=now()-interval '8 days' WHERE subscription_id=@id AND edition_id=9150;
+            UPDATE event_feed_deliveries SET expires_at=now()-interval '1 second' WHERE subscription_id=@id AND status='Pending';
+            """, new { sub.Id });
+        await store.DiscoverNewTournaments(default);
+        Check(await store.PrepareNext(query, default) && await store.DispatchNext(outlet, default)
+            && outlet.Digests.Last().Events.Single().Name == "Edition 9151",
+            "expiry of an unattempted digest preserves its younger candidate without replaying the old one");
+        await store.Delete(1, feed.Id, default);
+        Console.WriteLine("PASS 72-hour OnInsert digest refresh, concurrent claims, frozen retries, overflow and registration closure");
+    }
+
     private static void Check(bool ok, string message) { if (!ok) throw new Exception(message); }
 
     private sealed class Outlet : IEventFeedOutlet
     {
         public string Provider => "Discord";
         public List<EventDigest> Digests { get; } = [];
+        public DeliveryResult Result { get; set; } = new("Sent", "mock");
         public Task<DeliveryResult> Send(string destination, EventDigest digest, CancellationToken ct)
         {
-            Digests.Add(digest);
-            return Task.FromResult(new DeliveryResult("Sent","mock"));
+            lock (Digests) Digests.Add(digest);
+            return Task.FromResult(Result);
         }
     }
 }

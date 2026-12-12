@@ -59,17 +59,20 @@ public sealed class EventIntakeService : IEventIntakeService
 
                             valueCount++;
                         }
-                        insertQuery.Append(" ON CONFLICT (id) DO UPDATE SET url_slug = EXCLUDED.url_slug,game_id = EXCLUDED.game_id,event_link = EXCLUDED.event_link,last_updated = EXCLUDED.last_updated,entrants_num = EXCLUDED.entrants_num,start_time = EXCLUDED.start_time;");
+                        insertQuery.Append("""
+                             ON CONFLICT (id) DO UPDATE SET url_slug = EXCLUDED.url_slug, game_id = EXCLUDED.game_id,
+                                event_link = EXCLUDED.event_link, last_updated = EXCLUDED.last_updated,
+                                entrants_num = EXCLUDED.entrants_num, start_time = EXCLUDED.start_time
+                             WHERE tournament_links.event_link IS NULL OR tournament_links.event_link = EXCLUDED.event_link
+                            """);
 
                         using (var cmd = new NpgsqlCommand(insertQuery.ToString(), conn))
                         {
                             cmd.Parameters.AddRange(queryParams.ToArray());
                             var result = await cmd.ExecuteNonQueryAsync();
-                            if (result > 0)
-                            {
-                                totalSuccess = result;
-                                Console.WriteLine($"Current Success: {result}");
-                            }
+                            if (result != currentBatch.Count)
+                                throw new ArgumentException("A child tournament already belongs to another parent.", nameof(currentBatch));
+                            totalSuccess = result;
                         }
                         await transaction.CommitAsync();
                         OperationLog.Event("Database.Committed", ("Committed", true));
@@ -117,41 +120,16 @@ public sealed class EventIntakeService : IEventIntakeService
     }
     public async Task<OnlineEventCatalogIntakeResult> InsertOnlineEventCatalogData(IReadOnlyList<EventCatalogEntry> data, CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(data, nameof(data));
-        if (data.Count == 0) return new OnlineEventCatalogIntakeResult(0);
-        if (data.Count > 1000) throw new ArgumentException("Catalog batches cannot exceed 1000 records.", nameof(data));
-
-        foreach (var captured in data) { ArgumentNullException.ThrowIfNull(captured); captured.ValidateOnline(); }
-
-        var payload = JsonSerializer.Serialize(data.Select(capture => new
+        ArgumentNullException.ThrowIfNull(data);
+        foreach (var capture in data)
         {
-            link_id = capture.Event.LinkID, event_name = capture.Event.EventName, event_description = capture.Event.EventDescription,
-            region = capture.Event.Region, start_time = JsonUtcClock(capture.Event.StartTime), end_time = JsonUtcClock(capture.Event.EndTime),
-            closing_registration_date = JsonUtcClock(capture.Event.ClosingRegistration), registration_open = capture.Event.IsRegistrationOpen,
-            online_tournament = capture.Event.IsOnline, has_offline_events = capture.Event.HasOfflineEvents,
-            url_slug = capture.Event.UrlSlug, last_updated = JsonUtcClock(capture.Event.LastUpdate),
-        }));
-        await using var connection = new NpgsqlConnection(_connectionString);
-        await connection.OpenAsync(cancellationToken);
-
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-
-        await using var command = new NpgsqlCommand(
-            "SELECT events_written FROM public.online_event_catalog_intake(@records)", connection, transaction);
-        command.Parameters.AddWithValue("records", NpgsqlTypes.NpgsqlDbType.Jsonb, payload);
-        OnlineEventCatalogIntakeResult result;
-
-        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
-        {
-            if (!await reader.ReadAsync(cancellationToken))
-                throw new InvalidOperationException("Catalog persistence returned no result.");
-            result = new OnlineEventCatalogIntakeResult(reader.GetInt32(0));
-            if (result.Events != data.Count || await reader.ReadAsync(cancellationToken))
-                throw new InvalidOperationException("Catalog persistence returned an incomplete result.");
+            ArgumentNullException.ThrowIfNull(capture);
+            capture.ValidateOnline();
         }
-        await transaction.CommitAsync(cancellationToken);
-        OperationLog.Event("Database.Committed", ("Committed", true));
-        return result;
+
+        // Migration 005 resolves venues only when supplied and supports online-only rows.
+        var result = await InsertEventCatalogData(data, cancellationToken);
+        return new OnlineEventCatalogIntakeResult(result.Events);
     }
     public async Task<EventCatalogIntakeResult> InsertEventCatalogData(
         IReadOnlyList<EventCatalogEntry> data, CancellationToken cancellationToken = default)
@@ -208,19 +186,27 @@ public sealed class EventIntakeService : IEventIntakeService
         ArgumentNullException.ThrowIfNull(data);
         if (data.Count == 0) return 0;
         foreach (var row in data)
-            if (row is null || row.AddressID is not > 0)
-                throw new ArgumentException("Legacy parent intake requires an existing venue address; use catalog intake for online-only tournaments.");
-        Dictionary<int, AddressData> addresses;
-        await using (var connection = new NpgsqlConnection(_connectionString))
         {
-            var rows = await connection.QueryAsync<AddressData>(
-                "SELECT id, address, latitude, longitude FROM public.addresses WHERE id=ANY(@Ids)",
-                new { Ids = data.Select(x => x.AddressID!.Value).Distinct().ToArray() });
-            addresses = rows.ToDictionary(x => x.Id);
+            ArgumentNullException.ThrowIfNull(row);
+            if (row.AddressID is <= 0 || (row.AddressID is null && !EventCatalogEntry.IsOnlineOnly(row.IsOnline, row.HasOfflineEvents)))
+                throw new ArgumentException("An existing venue address is required for in-person or unknown attendance.", nameof(data));
         }
+
+        var ids = data.Where(row => row.AddressID.HasValue).Select(row => row.AddressID!.Value).Distinct().ToArray();
+        var addresses = new Dictionary<int, AddressData>();
+        if (ids.Length > 0)
+        {
+            await using var connection = new NpgsqlConnection(_connectionString);
+            var rows = await connection.QueryAsync<AddressData>(
+                "SELECT id, address, latitude, longitude FROM public.addresses WHERE id=ANY(@Ids)", new { Ids = ids });
+            addresses = rows.ToDictionary(x => x.Id);
+            if (addresses.Count != ids.Length)
+                throw new ArgumentException("The supplied venue address does not exist.", nameof(data));
+        }
+
         var captures = data.Select(row => new EventCatalogEntry(row,
-            addresses.GetValueOrDefault(row.AddressID!.Value), !(row.IsOnline is true && row.HasOfflineEvents is false))).ToArray();
-        if (captures.Any(x => x.Address is null)) throw new ArgumentException("The supplied venue address does not exist.");
+            row.AddressID is int id ? addresses[id] : null,
+            !EventCatalogEntry.IsOnlineOnly(row.IsOnline, row.HasOfflineEvents))).ToArray();
         return (await InsertEventCatalogData(captures)).Events;
     }
     public async Task<int> InsertNewRegionData(RegionData newData)

@@ -32,14 +32,8 @@ namespace SengokuProvider.Library.Models.Events
         public CommandRegistry Topic { get; set; }
         public string? Response { get; set; }
 
-        public bool Validate()
-        {
-            if(PerPage > 0 &&
-                StartDate > 0 &&
-                EndDate > 0)
-                return true;
-            else return false;
-        }
+        public bool Validate() => PerPage > 0 && StartDate > 0 && EndDate > StartDate &&
+            GameIDs is { Length: > 0 } && GameIDs.All(id => id > 0);
     }
     public class IntakeNewRegionByIdCommand : ICommand
     {

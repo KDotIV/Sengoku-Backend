@@ -1,8 +1,10 @@
 using SengokuDispatcher.Library.Models.Feeds;
 using Dapper;
+using Npgsql;
 using Microsoft.AspNetCore.DataProtection;
 using SengokuProvider.Library.Services.Events;
 using SengokuProvider.Library.Models.Feeds;
+using System.Data;
 using System.Text.Json;
 using Sengoku.Observability;
 
@@ -23,19 +25,12 @@ public sealed partial class EventFeedStore
         if (feed == null) return false;
 
         var filter = JsonSerializer.Deserialize<EventFeedFilter>(feed.Filters)!;
-        var work = feed.ScheduleMode == "OnInsert"
-            ? (await conn.QueryAsync<EditionWork>(Cmd("""
-                SELECT edition_id AS EditionId, created_at AS CreatedAt FROM event_feed_edition_work
-                WHERE subscription_id=@id AND created_at>now()-interval '7 days'
-                ORDER BY (edition_id=0) DESC,created_at,edition_id LIMIT @limit FOR UPDATE
-                """, new { id = feed.Id, limit = filter.MaxEvents }))).ToArray()
-            : [];
+        var work = feed.ScheduleMode == "OnInsert" ? await LoadWork(tx, feed.Id, ct) : [];
         if (feed.ScheduleMode == "OnInsert" && work.Length == 0) return false;
         bool reconnect = work.Any(w => w.EditionId == 0);
         if (reconnect) work = work.Where(w => w.EditionId == 0).ToArray();
         var processed = work.Select(w => w.EditionId).ToArray();
         int[] announced = [];
-        bool retainWork = false;
         string? payload = null;
         var status = "Skipped";
         var outcome = "NoMatches";
@@ -58,23 +53,12 @@ public sealed partial class EventFeedStore
                 : deferred.Length > 0
                     ? await events.GetEditionFeedEvents(filter, DateTime.UtcNow, deferred, Guid.Empty, ct)
                     : await events.GetUpcomingFeedEvents(filter, DateTime.UtcNow, ct);
-            var digest = new EventDigest(feed.Name, preview.Events.Select(e => new DigestEvent(e.Name, e.UrlSlug, e.StartTimeUtc,
-                e.IsOnline ? "Online" : string.Join(", ", new[] { e.City, e.State }.Where(s => !string.IsNullOrWhiteSpace(s))), e.Entrants,
-                e.Brackets.Select(b => new DigestBracket(b.GameId, b.GameName, b.TournamentId, b.UrlSlug, b.StartTimeUtc, b.Entrants)).ToArray(), e.EndTimeUtc)).ToArray(),
-                preview.HasMore, GameOrder: filter.GameIds, SubscriptionVersion: feed.Version);
-            if (digest.Events.Count > 0)
+            var digest = BuildDigest(feed, filter, preview, deferred, out announced);
+            if (digest is not null)
             {
-                var take = DiscordTimelineTemplate.FittingEventCount(digest);
-                announced = preview.Events.Take(take).Select(e => e.EditionId).Distinct().ToArray();
-                var remaining = preview.Events.Skip(take).Select(e => e.EditionId).ToArray();
-                // A changed MaxEvents must not discard the tail of an existing scheduled cursor.
-                if (deferred.Length > 0 && preview.HasMore)
-                    remaining = remaining.Concat(deferred.Except(preview.Events.Select(e => e.EditionId))).Distinct().ToArray();
-                digest = digest with { Events = digest.Events.Take(take).ToArray(), HasMore = preview.HasMore || remaining.Length > 0,
-                    DeferredEditionIds = remaining };
-                retainWork = digest.HasMore;
-                _ = DiscordEventFeedOutlet.Payload(digest);
-                payload = JsonSerializer.Serialize(digest); status = "Pending"; outcome = "Queued";
+                payload = JsonSerializer.Serialize(digest);
+                status = "Pending";
+                outcome = "Queued";
             }
         }
         // An administrator can retire a selected catalogue entry. Pause this feed without blocking other owners.
@@ -85,31 +69,144 @@ public sealed partial class EventFeedStore
             new { deliveryId, id = feed.Id, scheduled = feed.NextRunAtUtc, status, payload, outcome, insertedIds = Array.Empty<int>() }));
         if (status == "Pending")
         {
-            var expires = (work.Length > 0 ? work.Min(w => w.CreatedAt) : DateTime.UtcNow).AddDays(7);
+            var expires = Expiration(work, announced);
             var updated = await conn.ExecuteAsync(Cmd("UPDATE event_feed_deliveries SET expires_at=@expires WHERE id=@deliveryId", new { expires, deliveryId }));
             if (updated != 1) throw new InvalidOperationException("Delivery snapshot was not reserved.");
             if (work.Length > 0)
-                await conn.ExecuteAsync(Cmd("""
-                    INSERT INTO event_feed_edition_history(subscription_id,edition_id,delivery_id)
-                    SELECT @id,edition,@deliveryId FROM unnest(@announced) edition
-                    """, new { id = feed.Id, deliveryId, announced }));
+                await ReserveEditions(tx, feed.Id, deliveryId, announced, ct);
         }
-        // Retain the wake-up (including reconnect's edition 0) until every complete parent
-        // fits. History excludes only announced editions, so the next page makes progress.
-        if (processed.Length > 0 && !retainWork)
+        // Keep the original change times through cooldown. If the oldest reservation
+        // expires before dispatch, maintenance can still prepare the younger changes.
+        if (processed.Length > 0 && status != "Pending")
             await conn.ExecuteAsync(Cmd("DELETE FROM event_feed_edition_work WHERE subscription_id=@id AND edition_id=ANY(@processed)", new { id = feed.Id, processed }));
         await tx.CommitAsync(ct);
         OperationLog.Event("Database.Committed", ("Committed", true));
         return true;
     }, ct);
 
-    private sealed record EditionWork(int EditionId, DateTime CreatedAt);
+    private sealed record EditionWork(int EditionId, int ParentId, DateTime CreatedAt);
 
-    private Task<DispatchRow?> ClaimNext(CancellationToken ct) => Database(async conn =>
+    // MaxEvents applies to matching parents, not to the first changes that reached the queue.
+    // The subscription lock serializes new work. Only consume the IDs read for this snapshot.
+    private static async Task<EditionWork[]> LoadWork(NpgsqlTransaction tx, Guid id, CancellationToken ct) =>
+        (await tx.Connection!.QueryAsync<EditionWork>(new CommandDefinition("""
+            SELECT w.edition_id AS EditionId, COALESCE(e.edition_id,w.edition_id) AS ParentId, w.created_at AS CreatedAt
+            FROM event_feed_edition_work w
+            LEFT JOIN event_feed_editions e ON e.edition_id<0 AND e.link_id=w.edition_id
+            WHERE w.subscription_id=@id AND w.created_at>now()-interval '7 days'
+            FOR UPDATE OF w
+            """, new { id }, tx, cancellationToken: ct))).ToArray();
+
+    private static DateTime Expiration(EditionWork[] work, int[] announced)
+    {
+        if (work.Length == 0) return DateTime.UtcNow.AddDays(7);
+        // A stale unrelated change must not shorten the lifetime of a new matching digest.
+        var included = work.Where(w => w.EditionId == 0 || announced.Contains(w.ParentId));
+        return included.Select(w => w.CreatedAt).DefaultIfEmpty(work.Min(w => w.CreatedAt)).Min().AddDays(7);
+    }
+
+    private static Task ReserveEditions(NpgsqlTransaction tx, Guid id, Guid deliveryId, int[] announced, CancellationToken ct) =>
+        tx.Connection!.ExecuteAsync(new CommandDefinition("""
+            INSERT INTO event_feed_edition_history(subscription_id,edition_id,delivery_id)
+            SELECT @id,edition,@deliveryId FROM unnest(@announced) edition
+            """, new { id, deliveryId, announced }, tx, cancellationToken: ct));
+
+    private static EventDigest? BuildDigest(FeedRow feed, EventFeedFilter filter, EventFeedPreview preview,
+        int[] deferred, out int[] announced)
+    {
+        announced = [];
+        if (preview.Events.Count == 0) return null;
+        var digest = new EventDigest(feed.Name, preview.Events.Select(e => new DigestEvent(e.Name, e.UrlSlug, e.StartTimeUtc,
+            e.IsOnline ? "Online" : string.Join(", ", new[] { e.City, e.State }.Where(s => !string.IsNullOrWhiteSpace(s))), e.Entrants,
+            e.Brackets.Select(b => new DigestBracket(b.GameId, b.GameName, b.TournamentId, b.UrlSlug, b.StartTimeUtc, b.Entrants)).ToArray(), e.EndTimeUtc)).ToArray(),
+            preview.HasMore, GameOrder: filter.GameIds, SubscriptionVersion: feed.Version);
+        var take = DiscordTimelineTemplate.FittingEventCount(digest);
+        announced = preview.Events.Take(take).Select(e => e.EditionId).Distinct().ToArray();
+        var remaining = preview.Events.Skip(take).Select(e => e.EditionId).ToArray();
+        // A changed MaxEvents must not discard the tail of an existing scheduled cursor.
+        if (deferred.Length > 0 && preview.HasMore)
+            remaining = remaining.Concat(deferred.Except(preview.Events.Select(e => e.EditionId))).Distinct().ToArray();
+        digest = digest with { Events = digest.Events.Take(take).ToArray(), HasMore = preview.HasMore || remaining.Length > 0,
+            DeferredEditionIds = remaining };
+        _ = DiscordEventFeedOutlet.Payload(digest);
+        return digest;
+    }
+
+    private static async Task<bool> RefreshFirstAttempt(NpgsqlTransaction tx, DispatchRow job, CancellationToken ct)
+    {
+        var conn = tx.Connection!;
+        var subscriptionId = job.FeedId;
+        var key = new { subscriptionId, deliveryId = job.Id };
+        CommandDefinition Cmd(string sql, object? args = null) => new(sql, args ?? key, tx, cancellationToken: ct);
+        var feed = await conn.QuerySingleOrDefaultAsync<FeedRow>(Cmd($"""
+            SELECT {Columns} FROM event_feed_delivery_targets
+            WHERE id=@subscriptionId AND schedule_mode='OnInsert'
+            """));
+        if (feed is null) return true;
+
+        // Only this unattempted delivery's reservations can be reconsidered. Restore them
+        // with their original expiry so a displaced parent survives a full message.
+        await conn.ExecuteAsync(Cmd("""
+            WITH released AS (
+                DELETE FROM event_feed_edition_history
+                WHERE subscription_id=@subscriptionId AND delivery_id=@deliveryId
+                RETURNING edition_id
+            )
+            INSERT INTO event_feed_edition_work(subscription_id,edition_id,created_at)
+            SELECT @subscriptionId,r.edition_id,d.expires_at-interval '7 days'
+            FROM released r JOIN event_feed_deliveries d ON d.id=@deliveryId
+            ON CONFLICT DO NOTHING
+            """));
+        var work = await LoadWork(tx, subscriptionId, ct);
+        var processed = work.Select(w => w.EditionId).ToArray();
+        var filter = JsonSerializer.Deserialize<EventFeedFilter>(feed.Filters)!;
+        var preview = await EventQueryService.GetDeliveryEvents(tx, filter, DateTime.UtcNow,
+            processed.Contains(0) ? null : processed, subscriptionId, ct);
+        var digest = BuildDigest(feed, filter, preview, [], out var announced);
+        if (digest?.HasMore != true)
+            await conn.ExecuteAsync(Cmd("""
+                DELETE FROM event_feed_edition_work WHERE subscription_id=@subscriptionId AND edition_id=ANY(@processed)
+                """, new { subscriptionId, processed }));
+
+        if (digest is null)
+        {
+            await conn.ExecuteAsync(Cmd("""
+                UPDATE event_feed_deliveries SET status='Skipped',outcome='NoMatches',completed_at=clock_timestamp(),
+                    payload=NULL,destination_protected=NULL,attempts=0,sending_at=NULL
+                WHERE id=@deliveryId AND subscription_id=@subscriptionId AND status='Sending' AND attempts=1
+                """));
+            return false;
+        }
+
+        job.Payload = JsonSerializer.Serialize(digest);
+        var updated = await conn.ExecuteAsync(Cmd("""
+            UPDATE event_feed_deliveries SET payload=CAST(@payload AS jsonb),expires_at=@expires
+            WHERE id=@deliveryId AND subscription_id=@subscriptionId AND status='Sending' AND attempts=1
+            """, new { subscriptionId, deliveryId = job.Id, payload = job.Payload, expires = Expiration(work, announced) }));
+        if (updated != 1) throw new InvalidOperationException("The delivery claim changed during refresh.");
+        await ReserveEditions(tx, subscriptionId, job.Id, announced, ct);
+        return true;
+    }
+
+    private Task<DispatchRow?> ClaimNext(CancellationToken ct) => Database<DispatchRow?>(async conn =>
+    {
+        // Retry only a PostgreSQL serialization abort, before any network delivery.
+        for (var attempt = 1; ; attempt++)
+        {
+            try { return await ClaimAvailable(conn, ct); }
+            catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.SerializationFailure && attempt < 3)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(25 * attempt), ct);
+            }
+        }
+    }, ct);
+
+    private static async Task<DispatchRow?> ClaimAvailable(NpgsqlConnection conn, CancellationToken ct)
     {
         while (true)
         {
-            await using var tx = await conn.BeginTransactionAsync(ct);
+            // The parent matcher and bracket expansion must see the same catalog.
+            await using var tx = await conn.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
             // The existing claim locks the subscription and handles expiry. Undo the entire claim
             // before deferring so attempts, sending_at and the encrypted snapshot stay intact.
             await tx.SaveAsync("before_claim", ct);
@@ -136,11 +233,34 @@ public sealed partial class EventFeedStore
                     await tx.CommitAsync(ct);
                     continue; // Another subscription can be ready in the same worker cycle.
                 }
+                // The database increments attempts when claiming. Never change a retry or
+                // reopen an ambiguous delivery. Commit the refreshed payload before HTTP.
+                if (job.Attempts == 1)
+                {
+                    await tx.SaveAsync("before_refresh", ct);
+                    try
+                    {
+                        if (!await RefreshFirstAttempt(tx, job, ct))
+                        {
+                            await tx.CommitAsync(ct);
+                            continue;
+                        }
+                    }
+                    catch (Exception ex) when (ex is ArgumentException or JsonException or PostgresException { SqlState: "P4000" })
+                    {
+                        await tx.RollbackAsync("before_refresh", ct);
+                        await conn.ExecuteAsync(new CommandDefinition(
+                            "SELECT event_feed_complete(@id,'Rejected',NULL,1)", new { job.Id }, tx, cancellationToken: ct));
+                        await tx.CommitAsync(ct);
+                        OperationLog.Current?.Reject("InvalidFiltersOrEventData");
+                        continue;
+                    }
+                }
             }
             await tx.CommitAsync(ct);
             return job;
         }
-    }, ct);
+    }
 
     public async Task<bool> DispatchNext(IEventFeedOutlet outlet, CancellationToken ct)
     {

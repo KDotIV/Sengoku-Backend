@@ -127,6 +127,27 @@ Interval and Daily send current matching parent editions on their existing UTC s
 
 Dispatcher reads the feed's current `cooldown_hours` before dispatching a new digest, across all three cadences. Existing feeds default to five hours between confirmed sends per subscription. The connection acknowledgement does not start the timer. A new subscription can receive its first digest immediately. With a five-hour cooldown and the last digest sent four hours and 37 minutes ago, Dispatcher keeps the next digest pending for the remaining 23 minutes and sends it on an eligible worker poll. Deferral does not consume an attempt or discard the snapshot; Discord retry delays still apply when the cooldown is zero. Reconnecting preserves that subscription's delivery history. Other subscriptions, including those in the same Discord channel, can continue sending independently. Definition edits retain their existing behavior of cancelling pending snapshots and advancing subscription versions; the next deliverable uses the updated cooldown and the existing confirmed-send history.
 
+For Discord OnInsert, the first pending digest is provisional. Dispatcher checks the
+whole seven-day candidate set for the subscription. It applies game, attendance,
+registration, time and location filters and excludes announced editions before applying
+`MaxEvents`. Parents are ordered by upcoming start time, then edition ID. All matching
+brackets stay with their parent. Limits still apply to parent count and Discord message
+size. Overflow remains eligible for a later digest.
+
+At the first eligible claim, Dispatcher combines this delivery's reservations with
+later changes. It reads matching parents and brackets in a single database snapshot,
+updates the payload and reservations together, and commits before contacting Discord.
+This includes older pending deliveries with zero attempts. Closed or past events drop
+out. If no matches remain, the job is skipped without an outbound attempt.
+A retry reuses the first attempt's payload. Unknown outcomes keep their reservations.
+Daily and Interval digests keep their original scheduled snapshots.
+
+Review [preparation and first claim](../SengokuDispatcher.Library/Services/Feeds/EventFeedStore.Delivery.cs),
+[edition matching](../SengokuProvider.Library/Services/Events/EventQueryService.Feeds.cs)
+and the [72-hour regression](../tests/EventFeeds.Tests/CalendarDeliveryChecks.cs).
+The regression uses a synthetic outlet and simulated delivery clocks. A longer cooldown
+can still cause an upcoming tournament to start before the next permitted send.
+
 ### Major and circuit calendar
 
 Admin sessions can use `GET /api/event-feeds/major-calendar`, `POST /api/event-feeds/major-calendar`, and `PUT /api/event-feeds/major-calendar/{id}`. Writes use the existing CSRF header. PUT takes the current version from GET. Set `active` to false to withdraw the major designation. Partner permissions are reserved for future work.

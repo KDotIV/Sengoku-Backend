@@ -129,8 +129,13 @@ namespace SengokuDispatcher.Library.Handlers
                         await UpdateEvent(currentMessage);
                         break;
                     case CommandRegistry.IntakeEventsByLocation:
-                        List<int> locationResult = await IntakeLocationEvents(currentMessage);
-                        Console.WriteLine($"Successfully Added: {locationResult.Count} Events");
+                        if (currentMessage.Command is not IntakeEventsByLocationCommand location || !location.Validate())
+                            throw new InvalidOperationException("Invalid location intake command.");
+                        var locationResult = await _eventFactory.CreateIntakeHandler().IntakeTournamentData(location);
+                        if (locationResult is not [var addresses, var parents, var children])
+                            throw new InvalidOperationException("Incomplete location intake result.");
+                        _log.LogInformation("Location intake saved {Addresses} addresses, {Parents} tournaments and {Children} events.",
+                            addresses, parents, children);
                         break;
                     case CommandRegistry.LinkTournamentByEvent:
                         int tournamentResult = await IntakeEventByTournamentId(currentMessage);
@@ -138,11 +143,13 @@ namespace SengokuDispatcher.Library.Handlers
                         Console.WriteLine($"Successfully Added Tournament Data");
                         break;
                     case CommandRegistry.IntakeOnlineEvents:
-                        var onlineTournamentResult = await IntakeOnlineEventsByGameIDs(currentMessage);
-                        if(onlineTournamentResult.Count == 0) { Console.WriteLine($"Failed to Intake Online Tournaments"); }
-                        else
-                            Console.WriteLine($"Successfully Added: {onlineTournamentResult.Count} Online Events");
-                        break;  
+                        if (currentMessage.Command is not IntakeOnlineEventsCommand online || !online.Validate())
+                            throw new InvalidOperationException("Invalid online intake command.");
+                        var onlineResult = await _eventFactory.CreateIntakeHandler().IntakeOnlineTournamentData(online);
+                        if (onlineResult is not [var onlineParents, var onlineChildren])
+                            throw new InvalidOperationException("Incomplete online intake result.");
+                        _log.LogInformation("Online intake saved {Parents} tournaments and {Children} events.", onlineParents, onlineChildren);
+                        break;
                     default:
                         throw new NotSupportedException("Unsupported event command.");
                 }
@@ -166,17 +173,6 @@ namespace SengokuDispatcher.Library.Handlers
             }
         }
 
-        private async Task<List<int>> IntakeOnlineEventsByGameIDs(EventReceivedData currentMessage)
-        {
-            if(currentMessage == null) { return new List<int>(); }
-            if (currentMessage.Command is IntakeOnlineEventsCommand intakeCommand)
-            {
-                var currentIntakeHandler = _eventFactory.CreateIntakeHandler();
-                return await currentIntakeHandler.IntakeOnlineTournamentData(intakeCommand);
-            }
-            return new List<int>();
-        }
-
         private async Task<int> IntakeEventByTournamentId(EventReceivedData currentMessage)
         {
             if (currentMessage == null) { return 0; }
@@ -186,19 +182,6 @@ namespace SengokuDispatcher.Library.Handlers
                 return await currentIntakeHandler.IntakeTournamentIdData(intakeCommand);
             }
             return 0;
-        }
-        private async Task<List<int>> IntakeLocationEvents(EventReceivedData? currentMessage)
-        {
-            List<int> successList = new List<int>();
-            if (currentMessage == null) { return successList; }
-            if (currentMessage.Command is IntakeEventsByLocationCommand intakeCommand)
-            {
-                var currentIntakeHandler = _eventFactory.CreateIntakeHandler();
-                successList = await currentIntakeHandler.IntakeTournamentData(intakeCommand);
-                if (successList.Count == 0) new ApplicationException($"Failed to Intake Tournament Batch");
-                return successList;
-            }
-            else { throw new InvalidOperationException("Command is not of expected type IntakeLocationCommand"); }
         }
         private async Task UpdateEvent(EventReceivedData? currentMessage)
         {

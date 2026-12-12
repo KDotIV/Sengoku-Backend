@@ -127,20 +127,19 @@ namespace SengokuDispatcher.Library.Services.Events
 
             var firstNode = result.Events.Nodes.FirstOrDefault();
             if (firstNode == null) { Console.WriteLine("No Nodes were Retrieved. Check EventId"); return null; }
-            var tempDateTime = DateTimeOffset.FromUnixTimeSeconds(firstNode.RegistrationClosesAt).DateTime;
-
-            newCommand = await BuildUpdateCommand(eventToUpdate, newCommand, firstNode, tempDateTime);
-            return newCommand;
+            return await BuildUpdateCommand(eventToUpdate, newCommand, firstNode);
         }
-        private async Task<UpdateEventCommand> BuildUpdateCommand(EventData eventToUpdate, UpdateEventCommand newCommand, EventNode firstNode, DateTime tempDateTime)
+        private async Task<UpdateEventCommand> BuildUpdateCommand(EventData eventToUpdate, UpdateEventCommand newCommand, EventNode firstNode)
         {
-            if (!eventToUpdate.ClosingRegistration.HasValue || eventToUpdate.ClosingRegistration != tempDateTime)
+            if (firstNode.RegistrationClosesAt is > 0)
             {
-                newCommand.UpdateParameters.Add(new Tuple<string, string>("closing_registration_date", tempDateTime.ToString("yyyy-MM-dd")));
+                var closing = DateTimeOffset.FromUnixTimeSeconds(firstNode.RegistrationClosesAt.Value).UtcDateTime;
+                if (eventToUpdate.ClosingRegistration != closing)
+                    newCommand.UpdateParameters.Add(new Tuple<string, string>("closing_registration_date", closing.ToString("yyyy-MM-dd")));
             }
-            if (!eventToUpdate.IsRegistrationOpen.HasValue || eventToUpdate.IsRegistrationOpen != firstNode.IsRegistrationOpen)
+            if (firstNode.IsRegistrationOpen is bool open && eventToUpdate.IsRegistrationOpen != open)
             {
-                newCommand.UpdateParameters.Add(new Tuple<string, string>("registration_open", firstNode.IsRegistrationOpen.ToString()));
+                newCommand.UpdateParameters.Add(new Tuple<string, string>("registration_open", open.ToString()));
             }
             if (firstNode.IsOnline.HasValue && (!eventToUpdate.IsOnline.HasValue || eventToUpdate.IsOnline != firstNode.IsOnline))
             {

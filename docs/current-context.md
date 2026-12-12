@@ -56,7 +56,8 @@ takes effect on the next request, malformed identity fails closed, and no databa
 is required. See the [history contract and response codes](event-feeds.md#admin-only-delivery-history).
 The full six-harness Docker/PostgreSQL/HTTPS run and 48 release automation checks passed
 locally, including real-session role revocation and history ordering. Hosted verification
-for its code commit is recorded below; this change has not been deployed to QA.
+for its code commit is recorded below. The December 12 read-only check verified the host
+revision without repeating the authenticated QA history tests.
 
 The December 6 [Service Bus intake audit](service-bus-ingestion-audit.md) confirmed live QA
 consumption and a draining player backlog, but found false-success, commit/publication,
@@ -71,13 +72,13 @@ The follow-up [catalog integrity and online-event audit](catalog-integrity-audit
 measured 6,500 ID-only child rows whose IDs all match parent tournament IDs, consistent
 with `EnsureLinkIdExists` mixing the two identity domains. QA has 78 parents without game
 associations, 1,007,482 blank address rows and no nonnull-parent orphans; the TNS pilot
-`980392` is absent from Backend and Junes catalog records. Online discovery remains incomplete because automatic intake
-uses state filters. The audit separates these blockers from historical missing child starts
+`980392` was absent from Backend and Junes catalog records. At audit time automatic
+discovery used state filters. The audit separates these blockers from historical missing child starts
 and unused `player_ids`, which Junes does not require. Stop creating incomplete rows and
 repair validated parent/child persistence before historical reconciliation or concurrency.
 The assessment is read-only; no cleanup, migration, intake, polling or source activation
-was performed. The Admin-history fix is proposed in
-[draft PR #18](https://github.com/KDotIV/Sengoku-Backend/pull/18); its code commit `a74cf1c`
+was performed. The Admin-history fix merged in
+[PR #18](https://github.com/KDotIV/Sengoku-Backend/pull/18). Its code commit `a74cf1c`
 passed hosted regression, synthetic session-handoff and CodeQL checks. The private hosted
 database job was skipped for the PR; isolated Docker/PostgreSQL/HTTPS passed locally.
 
@@ -97,14 +98,42 @@ recurring snapshot release acceptance are tracked separately in
 post-deployment library workflow; no separate private repository or pipeline is required.
 Local consumers never connect to QA.
 
-The first [catalog integrity repair](catalog-integrity-repair.md) is implemented on the
-existing PR branch: no parent-ID child reservations, validated child metadata, atomic
-parent/address batches, shared venue resolution and explicit online-only null addresses.
-Offline, hybrid and unknown attendance require a venue/street field. Private migration
-005 is required; it has passed local PostgreSQL 16/18 application and repeatability checks.
-The P2 follow-up full Docker regression/PostgreSQL/HTTPS run passed, including 87 catalog checks
-and 48 release automation checks. This is local evidence: the repair is not deployed and
-QA migration/cleanup have not run. Private artifact `1.0.0-qa.20261207.2` was published and
+### December 12 intake and Discord follow-up
+
+Both QA hosts report `bee458a`. The hosted [Provider](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47916460952/job/146967581627)
+and [Dispatcher](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47916461042/job/146967582372)
+runs failed the same duplicate-child integration test and skipped deployment. QA has
+a variant of private migration 005. Its fingerprint differs from the rehearsed cleanup.
+Keep historical cleanup separate until the schema differences and dependencies are reconciled.
+
+The [catalog follow-up](catalog-integrity-repair.md) on the feature branch restores
+duplicate-child rejection, connects scheduled online topic 105 to the worker and
+checks pagination before writing. A proven online-only tournament can omit its
+venue. Local, hybrid and unknown attendance still require a venue or street address.
+The new writer uses the existing shared catalog function on QA and in the pinned package.
+
+The [Discord delivery follow-up](event-feeds.md#delivery) matches all current candidate
+IDs before limiting parent editions. A never-attempted OnInsert message refreshes
+when its cooldown ends. Prior sends, ambiguous reservations, retries and scheduled
+snapshots stay protected. Both inspected QA feeds are in-person only. No feed settings,
+polling, concurrency or delivery history were changed during the read-only review.
+
+On December 12, all four QA deliveries marked sent in the previous week contained one
+parent each. The two pending messages had zero attempts and contained one and two parents.
+Another two and four parents respectively matched at inspection time, well beyond the
+first five or ten raw changes. One per feed would start before the scheduled send.
+Counts can change before dispatch. Each feed still enforces its existing limits.
+
+The branch passed all six regression harnesses, 48 release automation checks, 116
+catalog assertions and the local HTTPS workflow on disposable PostgreSQL 18 and
+16.15 with the pinned SQL. `CalendarDeliveryChecks` covers an old pending job, four
+concurrent claimants, overflow, frozen retries, closed registrations and expiry.
+Discord and broker I/O were simulated. This is local evidence only.
+
+### Earlier catalog evidence
+
+The original P2 Docker regression/PostgreSQL/HTTPS run passed, including 87 catalog checks
+and 48 release automation checks. Private artifact `1.0.0-qa.20261207.2` was published and
 verified by a fresh download: it adds 005 and reviewed policies over byte-identical prior
 sanitized data, with fresh restore/validation evidence and original provenance retained.
 It also distributes the fixture exporter/snapshot publisher privately, as requested;
@@ -116,7 +145,7 @@ Read-only QA fingerprint differences were explained by historical physical metad
 reproduced locally before deriving the post-005 guard. No live cleanup has occurred.
 The owner approved removing invalid feed-candidate work only for otherwise
 unreferenced strict placeholders; referenced addresses/history remain protected for repair
-or review. Broader online discovery, child/outbox atomicity and queue reliability remain
+or review. Child/outbox atomicity and queue reliability remain
 later priorities; intake concurrency and disabled Junes polling are unchanged.
 The location-worker PR finding was reproduced on `af21ce9` and corrected: incomplete
 pages and exhausted 429 retries propagate their original failure instead of completing
@@ -131,7 +160,7 @@ and [CodeQL](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47757460010)
 public artifact/Docker/package checks. Private integration was skipped on the PR; the
 full private workflow passed locally. CodeQL reported no new alerts in the changed code.
 Read-only QA inspection confirmed the prerequisites for Dispatcher-only maintenance while
-keeping Provider artwork and SCM available. Maintenance, migration and cleanup have not run.
+keeping Provider artwork and SCM available. That preflight predates the changed QA schema.
 
 | Change / evidence | Current meaning |
 | --- | --- |

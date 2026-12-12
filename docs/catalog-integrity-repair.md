@@ -1,10 +1,27 @@
 # Catalog integrity: first priority repair
 
-Status: implemented and verified locally on `codex/admin-history-catalog-audit`.
-Private artifact `1.0.0-qa.20261207.2` is published and verified; QA rollout/cleanup preparation
-is in progress. No QA
-migration, deployment, deletion, repair intake or polling change has been performed for
-this repair. The original evidence and remaining priorities are in
+## December 12, 2026 status
+
+[PR #18](https://github.com/KDotIV/Sengoku-Backend/pull/18) merged on December 7.
+Both QA hosts report `bee458a`. The hosted [Provider](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47916460952)
+and [Dispatcher](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47916461042)
+jobs for that commit failed during private integration before deployment. The failing
+location case reused one child ID across two parents. Skipping that duplicate allowed
+both parents to be written. The test helper's old error about addresses was misleading.
+
+Read-only QA inspection found PostgreSQL 16.15 with a variant of migration 005. The
+online-only address exemption is present. Compared with the private artifact
+`1.0.0-qa.20261207.2`, QA has an additional online writer and lacks the address-value
+check and the common writer's repeated-parent guard. The reviewed cleanup fingerprint
+no longer matches. The 6,516 strict placeholders and 3,157 associated candidate rows
+remain. Reconcile the differences, recheck dependencies and rehearse against the current
+schema before cleanup. No data was deleted during this review.
+
+The follow-up on `codex/admin-history-catalog-audit` uses the common 005 writer
+available in both environments. A proven online-only refresh with no venue sets the
+parent's address reference to null. The previous address row remains intact. The
+QA-only writer had left the previous link in place. No new migration is required for
+the common path. The original evidence and remaining priorities are in
 [the catalog audit](catalog-integrity-audit.md) and [Service Bus audit](service-bus-ingestion-audit.md).
 
 ## Scope and accepted rules
@@ -18,9 +35,10 @@ nonnegative entrant count. Child start time remains nullable when unknown.
 The owner requires a venue/street address for any in-person play. Only a capture with
 `isOnline: true` **and** `hasOfflineEvents: false` can have no address. Hybrid and unknown
 attendance require the source venue/street field. City/state alone is insufficient.
-Blank venue fields are treated as absent for proven online-only play and rejected otherwise.
-Explicit sentinels `online`, `default`, `unknown`, `n/a`, `null`, `none`, `tbd` are always rejected;
-coordinates are optional but, when supplied, must be finite and within geographic bounds.
+Blank venue fields and the markers `online`, `default`, `unknown`, `n/a`, `null`, `none`
+and `tbd` count as absent. Online-only intake discards these fields and their coordinates.
+Local, hybrid and unknown attendance fail validation without a real venue.
+Coordinates on a real venue are optional and must be finite and within geographic bounds.
 This validates the source venue field; it is not postal-address verification or geocoding.
 
 The documented Start.gg Query, Tournament and Event types were reviewed before changing
@@ -32,6 +50,22 @@ queries. Live introspection at `2026-12-07T04:55:14Z` confirmed nullable `isOnli
 [Event](https://smashgg-schema.netlify.app/reference/event.doc).
 
 ## Persistence and compatibility
+
+The scheduled job sends one online command (topic 105) for the configured game IDs
+and date range, independent of the state commands (topic 103). Start.gg's
+[`TournamentQuery`](https://smashgg-schema.netlify.app/reference/tournamentquery.doc.html)
+accepts a page and page size. The online filter selects `hasOnlineEvents`, which can
+also match hybrids. Only online-only parents and their children enter the online
+batch. Location and individual imports can still accept hybrids with a venue.
+In a December 12 read-only two-page sample, 19 of 20 online tournaments had no venue.
+
+Review `QueryTournamentPages` and `PersistCatalog` in
+[EventOperations.cs](../SengokuDispatcher.Library/Workflows/Events/EventOperations.cs).
+Both scans reject missing or inconsistent pages before writing. A parent can have
+many distinct children. Duplicate parents or duplicate child identities reject the
+capture. A later child batch cannot move a stored child to a different parent.
+The [worker integration checks](../tests/LocalEnvironment/CatalogIntakeChecks.cs)
+exercise the scheduler's actual JSON and the original location failure case.
 
 The complete capture is validated before any writes. Parent/address batches of at most
 1,000 use one transaction through private `public.event_catalog_intake(jsonb)`.
@@ -54,17 +88,22 @@ advance past it. The existing worker dead-letter path retains the original messa
 operator recovery; automatic replay and broader settlement policy are separate work.
 Valid empty captures still succeed. No earlier page is persisted on a download failure.
 
-HTTP routes, verbs, authorization and response models are unchanged. Failed location
+The follow-up keeps the existing Admin and CSRF requirements and response shapes.
+`POST /api/events/IntakeOnlineEvents` returns parent and child counts. The location
+route returns address, parent and child counts. Failed location
 captures now reach the existing safe HTTP 500 response instead of HTTP 200 with zero counts.
-The library's intake
-`EventData.AddressID` is now nullable and `IEventIntakeService` has an additional catalog
-method: consumers compiling directly against these public CLR types must rebuild/review
-their usage before upgrading package pins. Both Backend hosts must use matching libraries.
+The library's `EventData.AddressID` is nullable. `EventNode` permits absent end time,
+registration deadline and registration status. Consumers compiling directly against
+these public CLR types should review nullable usage and rebuild before upgrading
+package pins. Both Backend hosts must use matching libraries.
 Legacy geographic queries that join an address do not become online discovery routes.
 Junes' edition/game catalog does not require an address; this change does not replace its
 catalog API or populate missing parent/game associations automatically.
 
-## Private migration and deployment order
+## Original December 7 migration plan and preflight
+
+These preflight results predate the December 12 inspection. Do not replay this plan
+against the changed QA schema.
 
 Required asset: `database/migrations/005_CatalogIntegrity.sql`, distributed privately;
 do not commit SQL definitions, database dumps or operator backups. It adds attendance
@@ -106,12 +145,12 @@ and new writers require the functions. Do not deploy either side alone and leave
 
 Read-only QA hosting inspection confirmed Windows/.NET 10, writable non-package hosting,
 Always On, no local cache/auto-swap, authenticated regional SCM, ANCM in-process hosting,
-no existing maintenance marker and the required runtime flags. Entering maintenance,
-applying the migration, merging/deploying and deleting records remain unperformed. The
+no existing maintenance marker and the required runtime flags. At the time of the
+December 7 preflight, maintenance, migration, merge, deployment and cleanup were pending. The
 operator must recheck these facts immediately before cutover and verify actual shutdown;
 a configuration read is not evidence that a writer has stopped.
 Read-only database preflight at `2026-12-07T05:50:47Z` confirmed PostgreSQL 16.15 and the
-expected owner/runtime privileges. Migration 005 is absent: zero catalog functions/checks,
+expected owner/runtime privileges. At that point migration 005 was absent, with zero catalog functions/checks,
 no offline-evidence column, and address IDs still nonnullable. The prepared atomic source
 passed a disposable PostgreSQL 16 rollback rehearsal plus five negative cases: altered
 CHECK, index, function body, trigger state and PUBLIC EXECUTE. Each failed without retaining
@@ -218,8 +257,7 @@ empty scan. Failures retain their original exception, dead-letter the original m
 once, never complete it, and leave addresses/parents/children and downstream sends unchanged.
 These checks do not establish live AMQP lock behavior or deployed QA acceptance.
 
-The next priorities remain separate: common parent/child persistence with durable
-downstream publication; child-only missing-parent repair; pagination/completeness and
-stale-capture handling; bounded retry/settlement rules; expanded online discovery without
-US-state assumptions; and referenced-address/catalog reconciliation. No claim of complete
-end-to-end ingestion reliability or online tournament coverage is made by this first repair.
+Further work includes atomic parent/child persistence with durable downstream
+publication, child-only missing-parent repair, stale-capture handling, retry and
+settlement rules, and referenced-address reconciliation. A failed downstream send
+can still follow committed catalog rows. No automatic replay was introduced.
