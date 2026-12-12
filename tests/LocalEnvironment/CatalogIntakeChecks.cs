@@ -40,9 +40,26 @@ static class CatalogIntakeChecks
         await db.OpenAsync();
         if (await db.ExecuteScalarAsync<bool>("SELECT to_regclass('sengoku_local_control.snapshot_metadata') IS NOT NULL"))
             throw new InvalidOperationException("Catalog checks cannot modify a persistent snapshot.");
-        if (await db.ExecuteScalarAsync<bool>("SELECT EXISTS(SELECT FROM events WHERE link_id>=@first) OR EXISTS(SELECT FROM tournament_links WHERE id>=@first)", new { first = FirstId }))
+        if (await db.ExecuteScalarAsync<bool>("""
+            SELECT EXISTS(SELECT FROM events WHERE link_id>=@first)
+                OR EXISTS(SELECT FROM tournament_links WHERE id>=@first)
+                OR EXISTS(SELECT FROM public.player_intake_outbox WHERE event_link>=@first OR tournament_link>=@first)
+            """, new { first = FirstId }))
             throw new InvalidOperationException("Catalog synthetic identities are already occupied; use a fresh test database.");
 
+        try { await RunCatalogChecks(connection, db); }
+        finally
+        {
+            // Leave the subsequent hosted Dispatcher tests only their own work to publish.
+            await db.ExecuteAsync("""
+                DELETE FROM public.player_intake_outbox
+                WHERE event_link BETWEEN @first AND @last AND tournament_link BETWEEN @first AND @last
+                """, new { first = FirstId, last = FirstId + 999 });
+        }
+    }
+
+    private static async Task RunCatalogChecks(string connection, NpgsqlConnection db)
+    {
         var region = await db.QueryFirstAsync<Region>("SELECT id::text AS \"Id\", name AS \"Name\" FROM regions ORDER BY id LIMIT 1");
         var assertions = 0;
         void Check(bool valid, string message)
@@ -63,7 +80,8 @@ static class CatalogIntakeChecks
             new { parent = FirstId, child = FirstId + 1 }), "distinct parent and child identities persist");
         Check(!await db.ExecuteScalarAsync<bool>("SELECT EXISTS(SELECT FROM tournament_links WHERE id=@parent)", new { parent = FirstId }),
             "parent intake creates no ID-only child placeholder");
-        Check(bus.Children.SequenceEqual([FirstId + 1]), "only the actual child is enqueued");
+        Check(bus.Children.Count == 0 && await HasPendingWork(db, (FirstId, FirstId + 1)),
+            "parent intake records only the real child for durable publication without contacting the broker");
 
         // GraphQL can return data and errors together; a plausible partial node is not a capture.
         {
@@ -148,7 +166,8 @@ static class CatalogIntakeChecks
                 && await db.ExecuteScalarAsync<int>("SELECT count(*) FROM tournament_links WHERE id=ANY(@ids)", new { ids = new[] { FirstId + 121, FirstId + 123 } }) == 2
                 && await db.ExecuteScalarAsync<int>("SELECT count(*) FROM addresses WHERE address='6 Catalog Queue Regression Road'") == 1,
                 "valid multi-page location capture persists both pages and reuses their venue");
-            Check(queue.Children.SequenceEqual([FirstId + 121, FirstId + 123]), "valid multi-page work dispatches each real child once");
+            Check(queue.Children.Count == 0 && await HasPendingWork(db, (FirstId + 120, FirstId + 121), (FirstId + 122, FirstId + 123)),
+                "multi-page location work commits one job per child without inline publication");
         }
         {
             var before = await Snapshot(db);
@@ -219,10 +238,10 @@ static class CatalogIntakeChecks
             "hybrid and unknown attendance remain valid when a real venue is supplied");
         foreach (var sentinel in new[] { "online", "default", "unknown", "n/a" })
         {
-            var sends = bus.Children.Count;
             fixture.Nodes = [Node(FirstId + 48, FirstId + 49, sentinel, region.Name, online: true, offline: false)];
-            Check(await fixture.ImportParent(FirstId + 48) == 1 && bus.Children.Skip(sends).SequenceEqual([FirstId + 49]),
-                "online-only intake accepts venue markers and queues only the real child");
+            Check(await fixture.ImportParent(FirstId + 48) == 1 && bus.Children.Count == 0
+                && await HasPendingWork(db, (FirstId + 48, FirstId + 49)),
+                "repeated online-only imports with venue markers share one pending job for the real child");
             Check(await db.ExecuteScalarAsync<bool>("SELECT address_id IS NULL AND online_tournament FROM events WHERE link_id=@id",
                 new { id = FirstId + 48 }) && await db.ExecuteScalarAsync<int>("SELECT count(*) FROM addresses") == addressCount,
                 "online-only venue markers never create an address");
@@ -314,6 +333,7 @@ static class CatalogIntakeChecks
         await writer.InsertNewEventsData([Parent(FirstId + 81, region.Id, online: true)]);
         Check(await db.ExecuteScalarAsync<bool>("SELECT online_tournament AND address_id IS NULL FROM events WHERE link_id=@id",
             new { id = FirstId + 81 }), "legacy parent writer accepts an online-only parent without a venue");
+        await CheckAtomicPlayerWork(connection, db, FirstId + 81, Check);
         var beforeLegacyRejection = await Snapshot(db);
         await Reject(() => writer.InsertNewEventsData([Parent(FirstId + 82, region.Id, online: false)]));
         Check(await Snapshot(db) == beforeLegacyRejection,
@@ -380,8 +400,73 @@ static class CatalogIntakeChecks
             "explicit valid zero coordinates are preserved");
         Check(!await db.ExecuteScalarAsync<bool>("SELECT EXISTS(SELECT FROM tournament_links WHERE id>=@first AND id<@last)",
             new { first = FirstId + 100, last = FirstId + 100 + writers }), "concurrent parent writes create no child placeholders");
+        Check(bus.Children.Count == 0, "catalog persistence never sends player work inline");
         Check(fixture.QueryCount > 0, "workflow assertions traversed the GraphQL transport");
-        Console.WriteLine($"PASS catalog identity, venue validation, last-good preservation and concurrent address reuse ({assertions} assertions)");
+        Console.WriteLine($"PASS catalog identity, venue validation, last-good preservation, concurrent address reuse and atomic player work ({assertions} assertions)");
+    }
+
+    private static async Task<bool> HasPendingWork(NpgsqlConnection db, params (int Parent, int Child)[] expected)
+    {
+        var jobs = await db.QueryAsync<(int Parent, int Child, bool Pending)>("""
+            SELECT event_link, tournament_link, sent_at IS NULL AND completed_at IS NULL
+            FROM public.player_intake_outbox WHERE event_link=ANY(@parents) ORDER BY tournament_link
+            """, new { parents = expected.Select(row => row.Parent).Distinct().ToArray() });
+        return jobs.SequenceEqual(expected.OrderBy(row => row.Child).Select(row => (row.Parent, row.Child, true)));
+    }
+
+    private static async Task CheckAtomicPlayerWork(string connection, NpgsqlConnection db, int parent, Action<bool, string> check)
+    {
+        const int first = FirstId + 92;
+        TournamentData Bracket(int id) => new()
+        {
+            Id = id, EventId = parent, GameId = 33945, EntrantsNum = 16, StartTimeUtc = Start, LastUpdated = DateTime.UtcNow,
+            UrlSlug = $"tournament/catalog-regression-{parent}/event/{id}"
+        };
+
+        // Fail only once a sibling job is visible in this transaction, regardless of insert order.
+        var before = await Snapshot(db);
+        try
+        {
+            await db.ExecuteAsync("""
+                CREATE FUNCTION catalog_regression_reject_job() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN
+                    IF EXISTS (SELECT FROM public.player_intake_outbox WHERE event_link=NEW.event_link) THEN
+                        RAISE EXCEPTION 'Synthetic player job persistence failure' USING ERRCODE='P0001';
+                    END IF;
+                    RETURN NEW;
+                END $$;
+                CREATE TRIGGER catalog_regression_reject_job BEFORE INSERT ON public.player_intake_outbox
+                    FOR EACH ROW WHEN (NEW.tournament_link IN (1950000092, 1950000093))
+                    EXECUTE FUNCTION catalog_regression_reject_job();
+                """);
+            var writer = new EventIntakeService(connection);
+            await RejectDatabase(() => writer.InsertNewTournamentData(0, [Bracket(first), Bracket(first + 1)]));
+            check(await Snapshot(db) == before, "second job failure rolls back both child writes and the first job");
+        }
+        finally
+        {
+            await db.ExecuteAsync("""
+                DROP TRIGGER IF EXISTS catalog_regression_reject_job ON public.player_intake_outbox;
+                DROP FUNCTION IF EXISTS catalog_regression_reject_job();
+                """);
+        }
+
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var writers = Enumerable.Range(0, 8).Select(async _ =>
+        {
+            await gate.Task;
+            return await new EventIntakeService(connection).InsertNewTournamentData(0, [Bracket(first)]);
+        }).ToArray();
+        gate.SetResult();
+        var counts = await Task.WhenAll(writers);
+        check(counts.All(count => count == 1) && await HasPendingWork(db, (parent, first)),
+            "independent concurrent child writers preserve intake counts and share one pending job");
+
+        const string jobIdSql = "SELECT id FROM public.player_intake_outbox WHERE tournament_link=@first";
+        var original = await db.QuerySingleAsync<Guid>(jobIdSql, new { first });
+        await new EventIntakeService(connection).InsertNewTournamentData(0, [Bracket(first)]);
+        check(original != Guid.Empty && await db.QuerySingleAsync<Guid>(jobIdSql, new { first }) == original,
+            "a repeated capture preserves the pending job identity used for delivery deduplication");
     }
 
     private static async Task CheckScheduledOnlineIntake(string connection, NpgsqlConnection db, Action<bool, string> check)
@@ -455,8 +540,8 @@ static class CatalogIntakeChecks
                 "SELECT event_link, id FROM tournament_links WHERE event_link>=@first OR id>=@first ORDER BY id", new { first });
             check(children.SequenceEqual([(first, first + 1), (first, first + 2), (first + 10, first + 11)]),
                 "each accepted online child retains its own parent across pages");
-            check(queue.Children.Order().SequenceEqual([first + 1, first + 2, first + 11]),
-                "only children of accepted online parents are queued once each");
+            check(queue.Children.Count == 0 && await HasPendingWork(db, children.ToArray()),
+                "the online worker records exactly one job per accepted child without inline publication");
         }
     }
 
@@ -489,6 +574,7 @@ static class CatalogIntakeChecks
         SELECT jsonb_build_object(
             'events', (SELECT jsonb_agg(to_jsonb(e) ORDER BY id) FROM events e),
             'children', (SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM tournament_links t),
+            'playerJobs', (SELECT jsonb_agg(to_jsonb(j) ORDER BY id) FROM public.player_intake_outbox j),
             'addresses', (SELECT jsonb_agg(to_jsonb(a) ORDER BY id) FROM addresses a))::text
         """)!;
 

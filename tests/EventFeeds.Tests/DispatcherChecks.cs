@@ -62,11 +62,13 @@ static class DispatcherChecks
                 _ = services.GetRequiredService<EventReceivedWorker>();
                 _ = services.GetRequiredService<LegendReceivedWorker>();
                 _ = services.GetRequiredService<BracketOutboxWorker>();
+                _ = services.GetRequiredService<PlayerIntakeOutboxWorker>();
                 _ = services.GetRequiredService<PlayerReceivedWorker>();
             }
             else
             {
                 Check(services.GetRequiredService<IAzureBusApiService>() is DisabledBusApiService, "disabled publisher");
+                Check(services.GetService<PlayerIntakeOutboxWorker>() is null, "disabled Service Bus has no player publisher");
             }
         }
 

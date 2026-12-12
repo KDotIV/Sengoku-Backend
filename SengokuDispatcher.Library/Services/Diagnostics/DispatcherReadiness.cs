@@ -29,6 +29,7 @@ public sealed class DispatcherReadiness(IConfiguration config, IDataProtectionPr
             && config["Dispatcher:ApiKey"] is { Length: >= 32 };
         checks["feedWorker"] = workers.Healthy("feeds");
         checks["outboxWorker"] = workers.Healthy("comms");
+        checks["playerIntakeOutboxWorker"] = workers.Healthy("player-intake");
         checks["bracketSnapshotWorker"] = workers.Healthy("bracket-snapshots");
         if (config.GetValue("LeagueScoring:RefreshEnabled", true))
             checks["leagueScoringWorker"] = workers.Healthy("league-scoring");
@@ -44,6 +45,8 @@ public sealed class DispatcherReadiness(IConfiguration config, IDataProtectionPr
                 "event_feed_complete(uuid,text,text,integer)", "event_feed_recover()",
                 "bracket_runner_claim(uuid,integer)", "bracket_runner_complete(uuid,uuid,jsonb,integer,boolean)",
                 "bracket_runner_card_claim(integer,uuid,integer)",
+                "public.player_intake_enqueue(integer[],text)", "public.player_intake_claim(uuid)",
+                "public.player_intake_start(uuid,integer,uuid)", "public.player_intake_complete(uuid,uuid)",
                 "league_standings_get(integer)", "league_standings_publish(integer[])",
                 "league_scoring_results(integer[],integer)",
                 "league_standings_refresh(integer,bigint)",
@@ -51,12 +54,24 @@ public sealed class DispatcherReadiness(IConfiguration config, IDataProtectionPr
             checks["schema"] = await db.ExecuteScalarAsync<int>(new CommandDefinition(
                 "SELECT count(*) FROM unnest(@signatures) signature WHERE to_regprocedure(signature) IS NULL",
                 new { signatures }, cancellationToken: ct)) == 0;
+            checks["playerIntakeAccess"] = await db.ExecuteScalarAsync<bool>(new CommandDefinition("""
+                SELECT has_table_privilege('public.player_intake_outbox','SELECT')
+                    AND has_table_privilege('public.player_intake_outbox','INSERT')
+                    AND has_table_privilege('public.player_intake_outbox','UPDATE')
+                    AND has_function_privilege('public.player_intake_enqueue(integer[],text)','EXECUTE')
+                    AND has_function_privilege('public.player_intake_claim(uuid)','EXECUTE')
+                    AND has_function_privilege('public.player_intake_start(uuid,integer,uuid)','EXECUTE')
+                    AND has_function_privilege('public.player_intake_complete(uuid,uuid)','EXECUTE')
+                """, cancellationToken: ct));
             // Compile the columns used by the worker as well as checking its functions.
             await db.ExecuteAsync(new CommandDefinition("""
                 SELECT expires_at FROM event_feed_deliveries WHERE false;
                 SELECT edition_id,created_at FROM event_feed_edition_work WHERE false;
                 SELECT entity,edition_id,occurred_at FROM comms_change_outbox WHERE false;
                 SELECT start_time FROM tournament_links WHERE false;
+                SELECT id,tournament_link,event_link,publish_token,processing_token,processing_until,
+                       available_at,sent_at,completed_at,blocked_at,attempts,last_error
+                FROM public.player_intake_outbox WHERE false;
                 """, cancellationToken: ct));
             var destinations = await db.QueryAsync<string>(new CommandDefinition("""
                 SELECT destination_protected FROM event_feed_subscriptions WHERE destination_protected IS NOT NULL

@@ -95,14 +95,20 @@ if (validateDatabase)
     Console.WriteLine("Local database provenance validated; no setup or hosts were started.");
     return;
 }
+string[] localMigrations = ["004_league_scoring.sql", "005_CatalogIntegrity.sql", "006_PlayerIntakeOutbox.sql"];
+// Fail before applying any migrations if the artifact predates a required contract.
+foreach (var migration in localMigrations)
+{
+    var file = new FileInfo(Path.Combine("database/migrations", migration));
+    if (!file.Exists || file.Length == 0)
+        throw new FileNotFoundException($"The local migration {migration} is missing or empty. Sync the private database artifact before starting the current backend.");
+}
 if (snapshot)
 {
     // Apply repeatable contracts only to this verified local copy, never fixture seeds.
-    foreach (var migration in new[] { "004_league_scoring.sql", "005_CatalogIntegrity.sql" })
+    foreach (var migration in localMigrations)
     {
         var migrationPath = Path.Combine("database/migrations", migration);
-        if (!File.Exists(migrationPath))
-            throw new FileNotFoundException($"The local migration {migration} is missing. Sync the private database artifact before starting the current backend.");
         var migrationBytes = await File.ReadAllBytesAsync(migrationPath);
         var migrationSql = System.Text.Encoding.UTF8.GetString(migrationBytes).TrimStart('\uFEFF');
         await db.ExecuteAsync(migrationSql, commandTimeout: 90);
@@ -136,7 +142,13 @@ if (!snapshot)
     // Preserve deliberate legacy-null reader fixtures before the NOT VALID guards.
     // Every subsequent catalog write, including the new regression checks, is constrained.
     await db.ExecuteAsync(await File.ReadAllTextAsync("database/migrations/005_CatalogIntegrity.sql"), commandTimeout: 90);
-    if (!serve) await CatalogIntakeChecks.Run(connection);
+    await db.ExecuteAsync(await File.ReadAllTextAsync("database/migrations/006_PlayerIntakeOutbox.sql"), commandTimeout: 90);
+    if (!serve)
+    {
+        await CatalogIntakeChecks.Run(connection);
+        await PlayerIntakeOutboxChecks.Run(connection);
+        await PlayerReceiptChecks.Run(connection);
+    }
 }
 
 using var rsa = RSA.Create(2048);
@@ -298,6 +310,13 @@ try
     Check(external.Acknowledgements == 1, "Connection acknowledgement did not use the local Discord stub");
     using var intake = await client.PostAsJsonAsync("/api/events/LinkTournamentByEventIdCommand", new { eventLinkId = 900001, topic = 0 });
     intake.EnsureSuccessStatusCode();
+    await WaitFor(async () => await db.ExecuteScalarAsync<bool>("""
+        SELECT count(*)=3 AND count(DISTINCT tournament_link)=3 AND bool_and(
+            sent_at IS NOT NULL AND completed_at IS NOT NULL AND attempts=1 AND blocked_at IS NULL)
+        FROM public.player_intake_outbox WHERE event_link=900001
+        """), "Expected durable player receipts for all three catalog brackets");
+    Check(external.PlayerIntakes.Order().SequenceEqual([900002, 900003, 900004]),
+        "The hosted outbox must deliver each real player bracket once");
     await WaitFor(async () => await db.ExecuteScalarAsync<bool>("SELECT EXISTS(SELECT FROM event_feed_deliveries WHERE subscription_id=@subscriptionId AND status='Sent')", new { subscriptionId }), "No confirmed local delivery");
     Check(external.GraphQlCalls > 0 && external.Digests.Count == 1, "Real intake-to-digest workflow did not reach the mock external services exactly once");
     var message = external.Digests.Single();
@@ -345,6 +364,7 @@ try
     await WaitFor(async () => (await client.GetAsync("/health/ready")).IsSuccessStatusCode, "Keys or worker readiness did not survive restart");
     (await client.GetAsync("/api/user/Session")).EnsureSuccessStatusCode();
     Check(external.Digests.Count == 1, "Restart duplicated a previously delivered edition");
+    Check(external.PlayerIntakes.Count == 3, "Restart repeated completed player work");
     // BracketRunner: analyst identity, public reads, cooldown, and the real automatic worker.
     using (var publicClient=new HttpClient(new HttpClientHandler {
         ServerCertificateCustomValidationCallback=(_,presented,_,_)=>presented?.Thumbprint==certificate.Thumbprint

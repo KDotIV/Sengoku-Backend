@@ -13,6 +13,7 @@ public sealed class ExternalServices
     public int BracketPhase;
     public int BracketHistoryQueries;
     public ConcurrentDictionary<string, int> BracketValidationQueries { get; } = new();
+    public ConcurrentQueue<int> PlayerIntakes { get; } = new();
     public DateTimeOffset BracketStart { get; } = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.AddDays(3).AddHours(1).ToUnixTimeSeconds());
     public HttpMessageHandler Handler() => new Transport(this);
 
@@ -124,8 +125,13 @@ public sealed class ExternalServices
                 else if (query.Contains("UserQuery", StringComparison.Ordinal))
                     payload = new { data = new { user = new { id = 900501, name = "Local Newcomer", slug = "user/local-newcomer", player = new { id = 900502, gamerTag = "Local Newcomer" } } } };
                 else if (query.Contains("EventEntrants", StringComparison.Ordinal))
-                    payload = new { data = new { @event = new { id = 900002, name = "Local Strive", numEntrants = 0,
+                {
+                    var child = queryVariables.GetProperty("eventId").GetInt32();
+                    state.PlayerIntakes.Enqueue(child);
+                    payload = new { data = new { @event = new { id = child, name = "Local bracket",
+                        tournament = new { id = 900001, name = "Local Anime Tournament" }, numEntrants = 0,
                         entrants = new { nodes = Array.Empty<object>(), pageInfo = new { total = 0, totalPages = 0, page = 1, perPage = 50 } } } } };
+                }
                 else payload = new { data = new { tournaments = new { pageInfo = new { totalPages = 1, page = 1 }, nodes = new[] {
                     new { id = 900001, name = "Local Anime Tournament", countryCode = "US", addrState = "GA", city = "Atlanta",
                         lat = 33.75, lng = -84.39, venueAddress = "1 Test Street, Atlanta, GA 30301", isOnline = false,

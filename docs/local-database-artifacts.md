@@ -72,17 +72,33 @@ creates a fresh disposable database for deterministic regression and HTTP workfl
 does not run those workflows over the persistent QA-shaped snapshot. Snapshot serve mode
 checks its restore marker and settings, skips the fixed-ID fixture seed, and uses the
 synthetic account supplied by the private sanitization policy. Starting the current backend
-also applies its repeatable scoring migration 004 and catalog migration 005 to this verified local copy; the
-read-only provenance preflight does not apply migrations.
+applies repeatable migrations 004 (scoring), 005 (catalog) and 006 (player intake outbox)
+to the verified local copy. The read-only provenance preflight does not apply migrations.
 
 Hydration adds missing SQL files and preserves different existing local files, reporting
-them as overrides. This protects in-progress migrations, including migrations 004/005. A newer
+them as overrides. This protects in-progress migrations. A newer
 artifact does not overwrite those files: review the reported differences when upgrading.
 Database-only `LocalDatabase.ps1 -Action Up` restores the artifact schema. The backend
-launcher applies only the known scoring/catalog migrations needed by its current code, including
+launcher applies only the three migrations listed above, including
 preserved local overrides, and reports their hashes. Other migrations require an explicit local
-application and testing against fresh databases. Reset restores the artifact schema;
-the next backend start reapplies migrations 004/005. Deployment migrations remain separate.
+application and testing against fresh databases. Reset restores the artifact schema.
+The next backend start reapplies migrations 004 through 006. Deployment migrations remain separate.
+
+### Player intake outbox release prerequisites
+
+`database/migrations/006_PlayerIntakeOutbox.sql` is a required private asset for the
+current backend. The December 7 package `1.0.0-qa.20261207.2` predates it. A clean
+checkout with that pin cannot run the database integrations. Keep 006 in the private
+asset process. Historical bootstrap imports may lack 006, but the launcher must fail
+before starting the hosts without it.
+
+Before shipping the outbox, review the updated private exporter and publisher inventory
+and the policy fingerprints for the deployed schema restored on PostgreSQL 18. The
+sanitizer must clear `public.player_intake_outbox`, including completed work and trace
+metadata. The independent validator must reject any surviving rows. Verify a restore,
+publish a new immutable private package, download and verify it, then update the lock.
+Run the trusted release checks and fresh database integrations from that pin. Applying
+006 to QA and reconciling legacy work are separate rollout steps.
 
 ## Producing a dataset
 

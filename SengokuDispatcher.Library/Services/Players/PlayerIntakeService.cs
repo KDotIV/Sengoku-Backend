@@ -289,7 +289,7 @@ public sealed class PlayerIntakeService : IPlayerIntakeService
         catch (Exception ex)
         {
             OperationLog.Failure(ex);
-            Console.WriteLine($"Error While Processing: {ex.Message} - {ex.StackTrace}");
+            throw;
         }
 
         return totalSuccess;
@@ -324,7 +324,7 @@ public sealed class PlayerIntakeService : IPlayerIntakeService
         catch (Exception ex)
         {
             OperationLog.Failure(ex);
-            Console.WriteLine($"Error While Processing: {ex.Message} - {ex.StackTrace}");
+            throw;
         }
         return 0;
     }
@@ -374,9 +374,8 @@ public sealed class PlayerIntakeService : IPlayerIntakeService
         catch (Exception ex)
         {
             OperationLog.Failure(ex);
-            Console.WriteLine($"Error While Processing: {ex.Message} - {ex.StackTrace}");
+            throw;
         }
-        return 0;
     }
     private async Task<bool> SendTournamentLinkEventMessage(int eventLinkId)
     {

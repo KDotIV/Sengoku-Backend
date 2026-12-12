@@ -85,6 +85,7 @@ throw 'Synthetic historical fixture hydration requested.'
 '@ | Set-Content -LiteralPath (Join-Path $mockScripts 'Sync-LocalDatabaseArtifact.ps1')
 foreach ($asset in @('schema/local-baseline.sql','schema/local-seed.sql','schema/event-feed-calendar-current.sql','schema/event-feed-tables-before.sql',
     'migrations/001_bracket_processing.sql','migrations/002_bracket_matchup_keys.sql','migrations/003_bracket_runner_snapshots.sql','migrations/004_league_scoring.sql',
+    'migrations/005_CatalogIntegrity.sql','migrations/006_PlayerIntakeOutbox.sql',
     'migrations/20261006_user_startgg_profile.sql','migrations/20261009_user_authentication.sql','migrations/20261010_registration_bracket_e2e.sql','migrations/20261020_shared_event_feeds.sql')) {
     $path=Join-Path $testRoot ('database/'+$asset)
     New-Item -ItemType Directory -Path (Split-Path $path) -Force | Out-Null
@@ -93,6 +94,9 @@ foreach ($asset in @('schema/local-baseline.sql','schema/local-seed.sql','schema
 $historicalSettings=Save-Settings 'historical-hydration' @{ConnectionStrings=@{AlexandriaConnectionString='Host=never-connect.invalid;Database=sengoku_local'}}
 Rejected (Invoke-Child $pwsh @('-NoProfile','-File',(Join-Path $mockTests 'Run-LocalTests.ps1'),'-Serve','-NoBuild','-DatabaseSettings',$historicalSettings)) 'Synthetic historical fixture hydration requested'
 Assert (Test-Path -LiteralPath (Join-Path $testRoot 'hydration-requested.txt')) 'Missing historical function definitions trigger Sync even when the current baseline and migrations are present.'
+Set-Content -LiteralPath (Join-Path $testRoot 'database/schema/event-feed-functions-before.sql') -Value '-- Synthetic fixture preflight sentinel only.'
+Remove-Item -LiteralPath (Join-Path $testRoot 'database/migrations/006_PlayerIntakeOutbox.sql')
+Rejected (Invoke-Child $pwsh @('-NoProfile','-File',(Join-Path $mockTests 'Run-LocalTests.ps1'),'-Serve','-NoBuild','-DatabaseSettings',$historicalSettings)) 'Synthetic historical fixture hydration requested'
 
 $plain = @{ ConnectionStrings=@{ AlexandriaConnectionString='Host=127.0.0.1;Port=1;Database=sengoku_local;Username=unused;Password=unused;Timeout=1' } }
 $plainPath = Save-Settings 'plain' $plain

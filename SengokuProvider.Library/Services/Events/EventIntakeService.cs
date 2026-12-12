@@ -1,5 +1,7 @@
 using Dapper;
 using Npgsql;
+using NpgsqlTypes;
+using System.Diagnostics;
 using SengokuProvider.Library.Models.Events;
 using SengokuProvider.Library.Models.Common;
 using SengokuProvider.Library.Models.Regions;
@@ -15,82 +17,53 @@ public sealed class EventIntakeService : IEventIntakeService
     private readonly string _connectionString;
     public EventIntakeService(string connectionString) => _connectionString = connectionString;
     public async Task<int> InsertNewTournamentData(int totalSuccess, List<TournamentData> currentBatch)
+    {
+        ArgumentNullException.ThrowIfNull(currentBatch);
+        if (currentBatch.Count == 0) return 0;
+        var childIds = new HashSet<int>();
+        foreach (var tournament in currentBatch)
         {
-            ArgumentNullException.ThrowIfNull(currentBatch);
-            if (currentBatch.Count == 0) return 0;
-            var childIds = new HashSet<int>();
-            foreach (var tournament in currentBatch)
-            {
-                ArgumentNullException.ThrowIfNull(tournament);
-                tournament.ValidateForIntake();
-                if (!childIds.Add(tournament.Id))
-                    throw new ArgumentException("Tournament batches cannot contain duplicate child identities.", nameof(currentBatch));
-            }
-            Console.WriteLine($"Current Tournament Intake Batch:{currentBatch.Count}");
-            try
-            {
-                using (var conn = new NpgsqlConnection(_connectionString))
-                {
-                    await conn.OpenAsync();
-                    using (var transaction = await conn.BeginTransactionAsync())
-                    {
-                        var insertQuery = new StringBuilder(@"INSERT INTO tournament_links (id, url_slug, game_id, event_link, entrants_num, last_updated, start_time) VALUES ");
-                        var queryParams = new List<NpgsqlParameter>();
-                        var valueCount = 0;
-                        foreach (var tournament in currentBatch)
-                        {
-                            if (valueCount > 0)
-                            {
-                                insertQuery.Append(", ");
-                            }
-
-                            insertQuery.Append($"(@Input{valueCount}, @UrlSlug{valueCount}, @Game{valueCount}, @EventId{valueCount}, @EntrantsNum{valueCount}, @LastUpdated{valueCount}, @StartTime{valueCount})");
-
-                            queryParams.Add(new NpgsqlParameter($"@Input{valueCount}", tournament.Id));
-                            queryParams.Add(new NpgsqlParameter($"@UrlSlug{valueCount}", tournament.UrlSlug));
-                            queryParams.Add(new NpgsqlParameter($"@Game{valueCount}", tournament.GameId));
-                            queryParams.Add(new NpgsqlParameter($"@EventId{valueCount}", tournament.EventId));
-                            queryParams.Add(new NpgsqlParameter($"@EntrantsNum{valueCount}", tournament.EntrantsNum));
-                            queryParams.Add(new NpgsqlParameter($"@LastUpdated{valueCount}", tournament.LastUpdated));
-                            queryParams.Add(new NpgsqlParameter($"@StartTime{valueCount}", NpgsqlTypes.NpgsqlDbType.TimestampTz)
-                                { Value = (object?)tournament.StartTimeUtc ?? DBNull.Value });
-
-                            Console.WriteLine($"Event: {tournament.EventId} - Tournament: {tournament.Id} Added");
-
-                            valueCount++;
-                        }
-                        insertQuery.Append("""
-                             ON CONFLICT (id) DO UPDATE SET url_slug = EXCLUDED.url_slug, game_id = EXCLUDED.game_id,
-                                event_link = EXCLUDED.event_link, last_updated = EXCLUDED.last_updated,
-                                entrants_num = EXCLUDED.entrants_num, start_time = EXCLUDED.start_time
-                             WHERE tournament_links.event_link IS NULL OR tournament_links.event_link = EXCLUDED.event_link
-                            """);
-
-                        using (var cmd = new NpgsqlCommand(insertQuery.ToString(), conn))
-                        {
-                            cmd.Parameters.AddRange(queryParams.ToArray());
-                            var result = await cmd.ExecuteNonQueryAsync();
-                            if (result != currentBatch.Count)
-                                throw new ArgumentException("A child tournament already belongs to another parent.", nameof(currentBatch));
-                            totalSuccess = result;
-                        }
-                        await transaction.CommitAsync();
-                        OperationLog.Event("Database.Committed", ("Committed", true));
-                    }
-                }
-            }
-            catch (NpgsqlException ex)
-            {
-                OperationLog.Failure(ex);
-                throw new ApplicationException($"Database error occurred: {ex.StackTrace}", ex);
-            }
-            catch (Exception ex)
-            {
-                OperationLog.Failure(ex);
-                throw;
-            }
-            return totalSuccess;
+            ArgumentNullException.ThrowIfNull(tournament);
+            tournament.ValidateForIntake();
+            if (!childIds.Add(tournament.Id))
+                throw new ArgumentException("Tournament batches cannot contain duplicate child identities.", nameof(currentBatch));
         }
+
+        // Lock overlapping batches in a consistent order. Array binding also avoids the
+        // per-statement parameter limit on large multi-page captures.
+        var rows = currentBatch.OrderBy(t => t.Id).ToArray();
+        var ids = rows.Select(t => t.Id).ToArray();
+        await using var connection = new NpgsqlConnection(_connectionString);
+        await connection.OpenAsync();
+        await using var transaction = await connection.BeginTransactionAsync();
+        await using var command = new NpgsqlCommand("""
+            INSERT INTO public.tournament_links (id,url_slug,game_id,event_link,entrants_num,last_updated,start_time)
+            SELECT * FROM unnest(@ids,@slugs,@games,@parents,@entrants,@updates,@starts) ORDER BY 1
+            ON CONFLICT (id) DO UPDATE SET url_slug=EXCLUDED.url_slug, game_id=EXCLUDED.game_id,
+                event_link=EXCLUDED.event_link, last_updated=EXCLUDED.last_updated,
+                entrants_num=EXCLUDED.entrants_num, start_time=EXCLUDED.start_time
+            WHERE tournament_links.event_link IS NULL OR tournament_links.event_link=EXCLUDED.event_link
+            """, connection, transaction);
+        command.Parameters.AddWithValue("ids", ids);
+        command.Parameters.AddWithValue("slugs", rows.Select(t => t.UrlSlug).ToArray());
+        command.Parameters.AddWithValue("games", rows.Select(t => t.GameId).ToArray());
+        command.Parameters.AddWithValue("parents", rows.Select(t => t.EventId).ToArray());
+        command.Parameters.AddWithValue("entrants", rows.Select(t => t.EntrantsNum).ToArray());
+        command.Parameters.AddWithValue("updates", rows.Select(t => t.LastUpdated).ToArray());
+        command.Parameters.AddWithValue("starts", NpgsqlDbType.Array | NpgsqlDbType.TimestampTz,
+            rows.Select(t => t.StartTimeUtc).ToArray());
+        var written = await command.ExecuteNonQueryAsync();
+        if (written != rows.Length)
+            throw new ArgumentException("A child tournament already belongs to another parent.", nameof(currentBatch));
+
+        var jobs = await connection.ExecuteScalarAsync<int>(
+            "SELECT public.player_intake_enqueue(@ids, @parent)",
+            new { ids, parent = Activity.Current?.Id }, transaction);
+        if (jobs != written) throw new InvalidOperationException("Player work was not durably recorded for every child.");
+        await transaction.CommitAsync();
+        OperationLog.Event("Database.Committed", ("Committed", true), ("ItemCount", written));
+        return written;
+    }
     public async Task<int> InsertNewAddressData(List<AddressData> data)
     {
         ArgumentNullException.ThrowIfNull(data);
@@ -106,7 +79,7 @@ public sealed class EventIntakeService : IEventIntakeService
         await using var transaction = await connection.BeginTransactionAsync();
         await using var command = new NpgsqlCommand(
             "SELECT ordinal, address_id, created FROM public.event_catalog_resolve_addresses(@records)", connection, transaction);
-        command.Parameters.AddWithValue("records", NpgsqlTypes.NpgsqlDbType.Jsonb, payload);
+        command.Parameters.AddWithValue("records", NpgsqlDbType.Jsonb, payload);
         var resolved = new List<(int Ordinal, int Id, bool Created)>();
         await using (var reader = await command.ExecuteReaderAsync())
             while (await reader.ReadAsync()) resolved.Add((reader.GetInt32(0), reader.GetInt32(1), reader.GetBoolean(2)));
@@ -163,7 +136,7 @@ public sealed class EventIntakeService : IEventIntakeService
 
         await using var command = new NpgsqlCommand(
             "SELECT events_written, addresses_created FROM public.event_catalog_intake(@records)", connection, transaction);
-        command.Parameters.AddWithValue("records", NpgsqlTypes.NpgsqlDbType.Jsonb, payload);
+        command.Parameters.AddWithValue("records", NpgsqlDbType.Jsonb, payload);
         EventCatalogIntakeResult result;
 
         await using (var reader = await command.ExecuteReaderAsync(cancellationToken))

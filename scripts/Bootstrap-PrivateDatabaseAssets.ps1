@@ -16,7 +16,8 @@ $script:bootstrapRequired=@('database/schema/local-baseline.sql','database/schem
     'database/migrations/002_bracket_matchup_keys.sql','database/migrations/003_bracket_runner_snapshots.sql',
     'database/migrations/20261006_user_startgg_profile.sql','database/migrations/20261009_user_authentication.sql',
     'database/migrations/20261010_registration_bracket_e2e.sql','database/migrations/20261020_shared_event_feeds.sql')
-$script:bootstrapAllowed=$script:bootstrapRequired+@('database/migrations/004_league_scoring.sql','database/migrations/005_CatalogIntegrity.sql','database/local/sanitize.sql','database/local/validate.sql')
+$script:bootstrapAllowed=$script:bootstrapRequired+@('database/migrations/004_league_scoring.sql','database/migrations/005_CatalogIntegrity.sql',
+    'database/migrations/006_PlayerIntakeOutbox.sql','database/local/sanitize.sql','database/local/validate.sql')
 
 function Assert-PrivateBootstrapContext($Context,[string] $ReleaseVersion) {
     Assert-LocalArtifactVersion $ReleaseVersion

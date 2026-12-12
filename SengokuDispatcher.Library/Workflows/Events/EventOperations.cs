@@ -8,7 +8,6 @@ using Newtonsoft.Json.Linq;
 using Npgsql;
 using SengokuProvider.Library.Models.Common;
 using SengokuProvider.Library.Models.Events;
-using SengokuProvider.Library.Models.Players;
 using SengokuProvider.Library.Models.Regions;
 using SengokuProvider.Library.Services.Common;
 using SengokuProvider.Library.Services.Common.Interfaces;
@@ -73,39 +72,11 @@ namespace SengokuDispatcher.Library.Workflows.Events
         public async Task<int> IntakeTournamentsByLinkId(int[] tournamentLinks)
         {
             if (tournamentLinks == null || tournamentLinks.Length == 0) throw new ArgumentNullException("Tournament Links cannot be empty or null");
-            var intakeResult = new List<int>();
-            try
-            {
-                var tournamentBatch = new List<TournamentLinkGraphQLResult?>();
+            var tournamentBatch = new List<TournamentLinkGraphQLResult?>();
+            foreach (var link in tournamentLinks)
+                tournamentBatch.Add(await QueryStartggTournamentDataByLinkId(link));
 
-                foreach (var link in tournamentLinks)
-                {
-                    tournamentBatch.Add(await QueryStartggTournamentDataByLinkId(link));
-                }
-
-                var builtTournaments = BuildTournamentData(tournamentBatch);
-                var totalSuccess = await _intakeService.InsertNewTournamentData(0, builtTournaments);
-
-                Console.WriteLine($"Sending Tournament Links for Player Intake");
-                foreach (var tournamentLink in builtTournaments)
-                {
-                    await SendTournamentPlayerIntakeMessage(tournamentLink.Id);
-                }
-                return totalSuccess;
-            }
-            catch (NpgsqlException ex)
-            {
-                OperationLog.Failure(ex);
-                throw new ApplicationException($"Database error occurred: {ex.StackTrace}", ex);
-            }
-            catch (ArgumentException) { throw; }
-            catch (OperationCanceledException) { throw; }
-            catch (Exception ex)
-            {
-                OperationLog.Failure(ex);
-                Console.WriteLine($"Error While Processing: {ex.Message} - {ex.StackTrace}");
-                return 0;
-            }
+            return await ProcessTournamentData(BuildTournamentData(tournamentBatch));
         }
         public async Task<int> IntakeEventsByGameId(IntakeEventsByGameIdCommand intakeCommand)
         {
@@ -232,43 +203,6 @@ namespace SengokuDispatcher.Library.Workflows.Events
                 throw new ApplicationException($"Unexpected Error Occurred: {ex.StackTrace}", ex);
             }
         }
-        private async Task<bool> SendTournamentPlayerIntakeMessage(int tournamentLink)
-        {
-            return await OperationLog.RunAsync<bool>("EventOperations.SendTournamentPlayerIntakeMessage", async () =>
-            {
-                if (string.IsNullOrEmpty(_config["ServiceBusSettings:PlayerReceivedQueue"]) || _config == null)
-                {
-                    Console.WriteLine("Service Bus Settings Cannot be empty or null");
-                    return false;
-                }
-                try
-                {
-                    var newCommand = new PlayerReceivedData
-                    {
-                        Command = new IntakePlayersByTournamentCommand
-                        {
-                            Topic = CommandRegistry.IntakePlayersByTournament,
-                            TournamentLink = tournamentLink,
-                        },
-                        MessagePriority = MessagePriority.SystemIntake
-                    };
-                    var messageJson = JsonConvert.SerializeObject(newCommand, JsonSettings.DefaultSettings);
-                    var result = await _azureBusApiService.SendBatchAsync(_config["ServiceBusSettings:PlayerReceivedQueue"], messageJson);
-
-                    if (!result)
-                    {
-                        Console.WriteLine("Failed to Send Service Bus Message to Event Received Queue. Check Data");
-                        return false;
-                    }
-                    return true;
-                }
-                catch (Exception ex)
-                {
-                    OperationLog.Failure(ex);
-                    throw new ApplicationException($"Unexpected Error Occurred: {ex.StackTrace}", ex);
-                }
-            });
-        }
         private Task<int> ProcessTournamentData(List<TournamentData> children)
         {
             return OperationLog.RunAsync<int>("EventOperations.ProcessTournamentData", async () =>
@@ -277,10 +211,6 @@ namespace SengokuDispatcher.Library.Workflows.Events
                 var written = await _intakeService.InsertNewTournamentData(0, children);
                 if (written != children.Count)
                     throw new InvalidOperationException("Tournament persistence returned an incomplete result.");
-
-                foreach (var child in children)
-                    if (!await SendTournamentPlayerIntakeMessage(child.Id))
-                        throw new InvalidOperationException("Failed to queue player intake for a captured tournament.");
 
                 return written;
             });

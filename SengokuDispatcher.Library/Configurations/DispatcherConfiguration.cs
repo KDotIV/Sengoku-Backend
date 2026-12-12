@@ -89,6 +89,8 @@ public static class DispatcherConfiguration
             builder.Services.AddScoped<PlayerReceivedWorker>();
             builder.Services.AddScoped<LegendReceivedWorker>();
             builder.Services.AddScoped<BracketOutboxWorker>();
+            builder.Services.AddScoped(_ => new PlayerIntakeOutbox(connectionString));
+            builder.Services.AddScoped<PlayerIntakeOutboxWorker>();
         }
         else
         {

@@ -47,7 +47,7 @@ try {
             'database/schema/event-feed-tables-before.sql','database/schema/event-feed-functions-before.sql',
             'database/migrations/001_bracket_processing.sql','database/migrations/002_bracket_matchup_keys.sql',
             'database/migrations/003_bracket_runner_snapshots.sql','database/migrations/004_league_scoring.sql',
-            'database/migrations/005_CatalogIntegrity.sql',
+            'database/migrations/005_CatalogIntegrity.sql','database/migrations/006_PlayerIntakeOutbox.sql',
             'database/migrations/20261006_user_startgg_profile.sql','database/migrations/20261009_user_authentication.sql',
             'database/migrations/20261010_registration_bracket_e2e.sql','database/migrations/20261020_shared_event_feeds.sql')
         if ($ArtifactPath -or $LockPath -or @($required | Where-Object { !(Test-Path -LiteralPath $_) }).Count) {
@@ -58,7 +58,9 @@ try {
             Write-Host "Private SQL assets available from database artifact $($artifact.Manifest.packageVersion)."
         }
         foreach ($file in $required) {
-            if (!(Test-Path -LiteralPath $file)) { throw 'Required private SQL assets are missing from the database artifact. See docs/local-testing.md.' }
+            if (!(Test-Path -LiteralPath $file -PathType Leaf) -or (Get-Item -LiteralPath $file).Length -eq 0) {
+                throw "The private SQL asset $file is missing or empty. See docs/local-database-artifacts.md."
+            }
         }
     }
     $run = Join-Path $repo ('.local-e2e/run-' + [Guid]::NewGuid().ToString('N'))

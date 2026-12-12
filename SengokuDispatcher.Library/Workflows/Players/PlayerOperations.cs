@@ -238,7 +238,9 @@ namespace SengokuDispatcher.Library.Workflows.Players
             try
             {
                 PlayerGraphQLResult? newPlayerData = await _queryService.QueryPlayerDataFromStartgg(tournamentLink);
-                if (newPlayerData == null) { return 0; }
+                if (newPlayerData?.TournamentLink?.Entrants?.Nodes is null ||
+                    newPlayerData.TournamentLink.Id != tournamentLink || newPlayerData.TournamentLink.EventLink?.Id is not > 0)
+                    throw new InvalidOperationException("Start.gg returned incomplete or mismatched player intake data.");
 
                 _eventCache.Add(newPlayerData.TournamentLink.EventLink.Id);
                 _currentEventId = newPlayerData.TournamentLink.EventLink.Id;
@@ -253,6 +255,7 @@ namespace SengokuDispatcher.Library.Workflows.Players
 
                 return standingsSuccess;
             }
+            catch (OperationCanceledException) { throw; }
             catch (Exception ex)
             {
                 OperationLog.Failure(ex);
@@ -703,8 +706,7 @@ namespace SengokuDispatcher.Library.Workflows.Players
                 catch (Exception ex)
                 {
                     OperationLog.Failure(ex);
-                    Console.WriteLine($"Error Occured populating Standing Data: {ex.Message}, {ex.StackTrace}");
-                    continue;
+                    throw;
                 }
             }
             return mappedResult;
@@ -860,9 +862,8 @@ namespace SengokuDispatcher.Library.Workflows.Players
             catch (Exception ex)
             {
                 OperationLog.Failure(ex);
-                Console.WriteLine($"Error While Processing: {ex.Message} - {ex.StackTrace}");
+                throw;
             }
-            return 0;
         }
     }
 }

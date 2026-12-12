@@ -113,9 +113,17 @@ try {
     $contents['database/local/sanitize.sql']='-- Optional existing policy.'
     $contents['database/local/validate.sql']='-- Optional existing validator.'
     $decoded=Expand-PrivateBootstrapSecret (Compress-TestManifest $contents)
-    Assert ($decoded.Count -eq 15) 'Only the reviewed optional migration and two policy files may extend the legacy inventory.'
+    Assert ($decoded.Count -eq 15) 'The legacy inventory with migration 004 and both policy files remains supported.'
     $catalogBundle=$contents.Clone(); $catalogBundle['database/migrations/005_CatalogIntegrity.sql']='-- Optional catalog migration from the private exporter.'
     Assert ((Expand-PrivateBootstrapSecret (Compress-TestManifest $catalogBundle)).Count -eq 16) 'Updated private exports must accept migration 005 while retaining historical bundle compatibility.'
+    $catalogBundle['database/migrations/006_PlayerIntakeOutbox.sql']='-- Optional player intake outbox migration from the private exporter.'
+    $outboxBundle=Expand-PrivateBootstrapSecret (Compress-TestManifest $catalogBundle)
+    $outboxPackage=New-PrivateBootstrapPackage $outboxBundle (Join-Path $testRoot 'outbox') $version $revision
+    Assert ($outboxPackage.Manifest.files.Count -eq 17 -and $outboxPackage.Manifest.files.path -ccontains 'database/migrations/006_PlayerIntakeOutbox.sql') 'The private bootstrap inventory preserves the outbox migration.'
+    $unknown=$catalogBundle.Clone()
+    $unknown.Remove('database/migrations/006_PlayerIntakeOutbox.sql')
+    $unknown['database/migrations/006_Unknown.sql']='-- Unreviewed migration.'
+    Rejected { Expand-PrivateBootstrapSecret (Compress-TestManifest $unknown) } 'unexpected path'
     $first=New-PrivateBootstrapPackage $decoded (Join-Path $testRoot 'first') $version $revision
     $second=New-PrivateBootstrapPackage $decoded (Join-Path $testRoot 'second') $version $revision
     Assert ($first.ManifestSha256 -ceq $second.ManifestSha256) 'Repeated bootstrap generation must yield identical manifest bytes.'

@@ -35,6 +35,7 @@ public static class DispatcherApplication
             builder.Services.AddHostedService<HostedServiceDriver<PlayerReceivedWorker>>();
             builder.Services.AddHostedService<HostedServiceDriver<LegendReceivedWorker>>();
             builder.Services.AddHostedService<HostedServiceDriver<BracketOutboxWorker>>();
+            builder.Services.AddHostedService<HostedServiceDriver<PlayerIntakeOutboxWorker>>();
         }
         if (builder.Configuration.GetValue<bool>("Dispatcher:SchedulingEnabled"))
         {

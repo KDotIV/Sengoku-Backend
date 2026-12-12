@@ -15,15 +15,17 @@ namespace SengokuDispatcher.Library.Handlers
         private readonly IPlayerHandlerFactory _playerFactory;
         private readonly IConfiguration _configuration;
         private readonly OperationLogger _operations;
+        private readonly PlayerIntakeOutbox _outbox;
 
         private ServiceBusClient _client;
         private ServiceBusProcessor _processor;
 
         public PlayerReceivedWorker(ILogger<PlayerReceivedWorker> logger, IConfiguration config, ServiceBusClient serviceBus,
-            IPlayerHandlerFactory playerFactory, OperationLogger operations)
+            IPlayerHandlerFactory playerFactory, OperationLogger operations, PlayerIntakeOutbox outbox)
         {
             _log = logger;
             _operations = operations;
+            _outbox = outbox;
             _playerFactory = playerFactory;
             _configuration = config;
             _client = serviceBus;
@@ -82,6 +84,13 @@ namespace SengokuDispatcher.Library.Handlers
         private async Task ProcessMessage(ProcessMessageEventArgs args)
         {
             _log.LogWarning("Received Message...");
+
+            // Existing Admin and bracket-bootstrap messages have no catalog receipt.
+            if (args.Message.MessageId?.StartsWith(PlayerIntakeOutbox.MessagePrefix, StringComparison.Ordinal) == true)
+            {
+                await ProcessCatalogIntake(args);
+                return;
+            }
 
             var currentMessage = await ParseMessage(args.Message);
             if (currentMessage?.Command == null)
@@ -142,6 +151,103 @@ namespace SengokuDispatcher.Library.Handlers
             }
         }
 
+        private async Task ProcessCatalogIntake(ProcessMessageEventArgs args)
+        {
+            var ct = args.CancellationToken;
+            ct.ThrowIfCancellationRequested();
+            var key = args.Message.MessageId[PlayerIntakeOutbox.MessagePrefix.Length..];
+            PlayerReceivedData? message;
+            try { message = await ParseMessage(args.Message); }
+            catch (Exception ex) when (ex is NotSupportedException or NotImplementedException or OverflowException)
+            {
+                // CommandSerializer rejects unsupported and unimplemented topics before returning a command.
+                OperationLog.Failure(ex);
+                message = null;
+            }
+            if (key.Length != 32 || !Guid.TryParseExact(key, "N", out var id) || id == Guid.Empty ||
+                message?.Command is not IntakePlayersByTournamentCommand { Topic: CommandRegistry.IntakePlayersByTournament } intake ||
+                !intake.Validate())
+            {
+                await RejectCatalogIntake(args, "InvalidPlayerIntake");
+                return;
+            }
+
+            OperationLog.Identity(("WorkflowId", id), ("TournamentLink", intake.TournamentLink));
+            var token = Guid.NewGuid();
+            var claim = await _outbox.TryStart(id, intake.TournamentLink, token, ct);
+            OperationLog.Event("PlayerIntake.Claim", ("Outcome", claim.ToString()));
+            switch (claim)
+            {
+                case PlayerIntakeClaim.Acquired:
+                    if (!await RunCatalogIntake(args, id, token, intake.TournamentLink)) return;
+                    break;
+                case PlayerIntakeClaim.Completed:
+                case PlayerIntakeClaim.Busy:
+                    // Another delivery owns the work. Expired processing leases are held for review.
+                    break;
+                default:
+                    await RejectCatalogIntake(args, "InvalidPlayerIntake");
+                    return;
+            }
+
+            // The receipt is already durable. A lost acknowledgement must never trigger a second settlement.
+            ct.ThrowIfCancellationRequested();
+            await args.CompleteMessageAsync(args.Message, ct);
+            OperationLog.Event("Message.Settled", ("Settlement", "Completed"));
+        }
+
+        private async Task<bool> RunCatalogIntake(ProcessMessageEventArgs args, Guid id, Guid token, int tournamentLink)
+        {
+            var ct = args.CancellationToken;
+            using var renewal = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var messageLock = RenewMessageLockUntilComplete(args, renewal.Token);
+            var receiptLease = RenewReceiptLease(id, token, renewal.Token);
+            var failed = false;
+            try
+            {
+                ct.ThrowIfCancellationRequested();
+                await _playerFactory.CreateIntakeHandler().IntakePlayerData(tournamentLink);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                failed = true;
+                OperationLog.Failure(ex);
+                _log.LogError("Player intake {JobId} failed ({ErrorType})", id, ex.GetType().Name);
+            }
+            finally
+            {
+                await renewal.CancelAsync();
+                await Task.WhenAll(messageLock, receiptLease);
+            }
+
+            ct.ThrowIfCancellationRequested();
+            var recorded = failed
+                ? await _outbox.Block(id, token, ct)
+                : await _outbox.Complete(id, token, ct);
+            if (!recorded) throw new InvalidOperationException("Player intake receipt lease was lost.");
+            if (failed) await RejectCatalogIntake(args, "PlayerIntakeFailed");
+            return !failed;
+        }
+
+        private async Task RenewReceiptLease(Guid id, Guid token, CancellationToken ct)
+        {
+            using var timer = new PeriodicTimer(TimeSpan.FromMinutes(1));
+            try
+            {
+                while (await timer.WaitForNextTickAsync(ct))
+                    if (!await _outbox.Renew(id, token, ct))
+                        throw new InvalidOperationException("Player intake receipt lease was lost.");
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        }
+
+        private static async Task RejectCatalogIntake(ProcessMessageEventArgs args, string reason)
+        {
+            OperationLog.Current?.Reject(reason);
+            await args.DeadLetterMessageAsync(args.Message, reason, cancellationToken: args.CancellationToken);
+            OperationLog.Event("Message.Settled", ("Settlement", "DeadLettered"));
+        }
+
         private async Task<List<PlayerStandingResult>> QueryPlayerStandings(PlayerReceivedData currentMessage)
         {
             List<PlayerStandingResult> result = new List<PlayerStandingResult>();
@@ -197,7 +303,7 @@ namespace SengokuDispatcher.Library.Handlers
             catch (JsonException ex)
             {
                 OperationLog.Failure(ex);
-                _log.LogError(ex.Message);
+                _log.LogError("Invalid player command ({ErrorType})", ex.GetType().Name);
             }
             return null;
         }
