@@ -83,7 +83,7 @@ passed hosted regression, synthetic session-handoff and CodeQL checks. The priva
 database job was skipped for the PR; isolated Docker/PostgreSQL/HTTPS passed locally.
 
 Local database scaffolding uses a persistent PostgreSQL 18 Docker volume backed by the
-[pinned private Azure package](local-database-artifacts.md#junes-014-snapshot-policy). Tests use fresh databases and the same
+[pinned private Azure package](local-database-artifacts.md#junes-015-snapshot-policy). Tests use fresh databases and the same
 artifact's SQL assets. Scaffold commit `69323d4` and scoring commit `99e7e06` are on
 master; both revisions passed hosted checks and matching QA deployments. The
 [one-time bootstrap](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47724015248)
@@ -196,12 +196,20 @@ After the owner granted the two new reads, the QA snapshot login verified
 Junes 014, all 83 tables and 14 sequences at 21:57 UTC on December 13.
 The [014 policy](local-database-artifacts.md#junes-014-snapshot-policy)
 shipped as `1.0.0-qa.20261213.5`. All 25 downloaded files matched the reviewed
-package. The pin uses the revalidated 013 dataset from `d73b3ac` for Backend
-development. Coordinate with Junes to keep QA on 014 until the hosted release
-publishes the fresh 014 snapshot and Backend verifies the download. The v12
-policy rejects an unreviewed 015 schema. Live ownership and activation
-are private. Verify exclusive playback separately with the
-014 Worker grants and a synthetic activated schedule in isolation.
+package. [PR #31](https://github.com/KDotIV/Sengoku-Backend/pull/31) deployed
+both QA hosts at `5647d74` and published the [verified 014 dataset](local-database-artifacts.md#hosted-snapshot-from-5647d74).
+Backend verified the download and isolated restore before releasing the
+015 hold. The local snapshot deliberately excludes live ownership and
+activation. Verify playback separately using synthetic data and Worker grants.
+
+The dedicated QA snapshot login confirmed [Junes 015](local-database-artifacts.md#junes-015-snapshot-policy)
+on December 13. After the owner granted the two new reads, the 23:44 UTC
+check passed for all 85 tables and 14 sequences. The five restricted views
+and 21 checked routines remained inaccessible. All 25 files in the private
+v13 release `1.0.0-qa.20261213.6` matched the reviewed package on download.
+The [repository pin](../dev/local-database.lock.json) carries the 015 policy
+and revalidated 014 dataset. A fresh 015 dataset requires a successful hosted
+capture after both QA hosts deploy the merged revision.
 
 Bracket format, online region
 and actual completion times are unknown in Backend storage. A stored status

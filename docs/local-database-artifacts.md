@@ -625,8 +625,8 @@ and retained 2,342 definitions, five protection triggers and the exclusion
 constraint. Tests rejected overlapping windows, residual activation, hidden
 owner data, schema drift and unsafe permissions. Nine older layouts passed.
 
-The [repository pin](../dev/local-database.lock.json) selects private Azure
-DevOps package `sengoku-local-database` version `1.0.0-qa.20261213.5`.
+Private Azure DevOps package `sengoku-local-database` version
+`1.0.0-qa.20261213.5` introduced the v12 policy.
 The manifest SHA-256 is
 `ff2888d092b6a1e51d883c68b616b4a16656aa46d6d669385c2d068548494fbf`.
 On December 13 a fresh download matched all 25 files. The pin passed a clean
@@ -634,32 +634,128 @@ import of 20 SQL assets, both private tools and the pre-capture policy checks.
 Compared with the [hosted 013 dataset](#hosted-snapshot-from-d73b3ac), only
 the sanitizer, validator and validation evidence changed in the manifest
 inventory. The existing dump passed a fresh PostgreSQL 18 restore under v12.
-A new hosted 014 snapshot requires the v12 pin and policy checks on `master`
-and successful deployments of both Backend hosts at the same revision.
 
-**Watch Guide verification.** This pin supplies Backend development data at
-Junes 013. The [current Worker](https://github.com/KDotIV/Sengoku-Junes/blob/85aeb82/src/Junes.Infrastructure/Registration.cs#L81-L97)
+### Hosted snapshot from 5647d74
+
+On December 13, 2026, [Provider](https://github.com/KDotIV/Sengoku-Backend/actions/runs/49175033023)
+and [Dispatcher](https://github.com/KDotIV/Sengoku-Backend/actions/runs/49175033101)
+reported ready on `5647d74`. The [snapshot job](https://github.com/KDotIV/Sengoku-Backend/actions/runs/49175733933/job/151278162360)
+published the Junes 014 package
+`1.0.0-ci.1797202279.g5647d74a40f34c6757842a70dfafa569ee923c05`
+before Junes applied 015. Only the dump and sanitization evidence changed
+in the v12 manifest inventory. All 20 SQL files and both private tools match
+the reviewed policy release.
+
+| Verified file | SHA-256 |
+| --- | --- |
+| Manifest | `46f02fb3ce4a04778e43da6fccfaf905b92f45faa0f2bfcf664d9c39b280179d` |
+| Sanitized snapshot | `603a5a4e9241f406fcbceddf0367a44263e3bfaa7c286418d1a6e53c8c1a0d85` |
+
+An independent download and network-isolated PostgreSQL 18 restore passed
+all five validation categories. The database retained Junes 001–014, both
+exclusive live routines, five protection triggers, the overlap constraint
+and Backend 008. All eleven checked private tables were empty, including
+`junes.live_window` and `junes.live_policy`.
+
+The default launcher in a clean copy used all 20 packaged SQL files. A
+[separate Docker volume](#preserve-an-older-docker-volume) preserved the
+checkout's migration 005 override. Before and after restart the same volume
+retained its restore marker and returned the expected Granblue and both
+SNK Sundays bracket mappings. Provider and Dispatcher passed readiness,
+internal key rejection, synthetic Admin login and logout, and league API
+checks. All 14 league standings were pending as expected because the
+sanitizer clears publications. The schedule returned 315 rows.
+
+**Watch Guide verification.** The [014 Worker](https://github.com/KDotIV/Sengoku-Junes/blob/85aeb82/src/Junes.Infrastructure/Registration.cs#L81-L97)
 requires 014 and separate execution grants for `enable_exclusive_live()` and
 `read_private_guide(integer)`. API readiness alone does not check this.
-Even a sanitized 014 restore intentionally starts without activation or live
+The sanitized 014 restore intentionally starts without activation or live
 owners. Use an isolated Junes 014 fixture with synthetic activation and
 windows for playback tests. Verify that an outage, failed roster read or
 restart retains the same owner and bounds, with standby until fresh proof
 returns or the window ends. Keep these cases separate from Backend catalog
 checks and never import production or QA live assignments.
 
+### Junes 015 snapshot policy
+
+Junes reported applying 015 at 23:07 UTC on December 13, 2026. At 23:23
+UTC a read-only TLS session as the dedicated QA snapshot login independently
+confirmed PostgreSQL 16.15, Backend 008 and Junes 001–015. All 1,969
+definitions matched the isolated PostgreSQL 16 rehearsal. The reader had
+83 of 85 table reads and all 14 sequence reads. It could read none of the
+five restricted views or execute any of the 21 checked live routines.
+
+Only `junes.live_series` and `junes.broadcast_inventory` lacked table
+`SELECT`. The first contains reviewed series and broadcaster rules.
+The second can hold mixed-game segments, an empty array indicating a mixed
+parent, or an exact endpoint and slug. All these forms are private.
+Policy `qa-schema-20261213-junes15-v13` clears both tables in the isolated
+restore, including the inventory rows that reference the parent inventory.
+The validator checks each base table directly. Preserve the 014 protections
+and keep both additional Worker functions inaccessible to the reader.
+
+**QA verification.** At 23:44 UTC on December 13, after the owner applied
+the grants, the dedicated reader passed a read-only TLS check for all
+85 tables and 14 sequences. Both new tables resolved without fetching rows.
+The five restricted views and all 21 checked routines remained inaccessible.
+No further grants or migration reruns are needed for this layout.
+
+**Reader procedure.** To recheck the 015 layout in pgAdmin, use the private
+015 scripts. Confirm the QA server and connect to `qa` as its owner. Open
+each file in a fresh Query Tool tab, run it in full and check Messages.
+Stop on errors and roll back any aborted transaction.
+
+1. Run `00-preflight-reader.sql`. Expect zero missing reads on the verified
+   QA layout. Skip step 2 when the count is zero.
+2. In `01-grant-reader.sql`, replace the confirmation value `REVIEW_REQUIRED`
+   with `grant_junes_015_snapshot_reader`. Confirm a successful commit and
+   a grant count matching the preflight. The script grants only missing
+   table reads to `sengoku_qa_snapshot_reader`.
+3. Run `02-verify-reader-as-owner.sql`. Require a pass for 85 tables and
+   14 sequences. The rollbacks in steps 1 and 3 are intentional.
+4. Verify `03-verify-reader-session.sql` through the separate vault-backed
+   reader login. It checks effective permissions and resolves both new
+   tables without returning data. Leave the 015 migration and Worker
+   grant scripts alone.
+
+The read-only preflight passed on QA before the grants. In isolated
+PostgreSQL 16.15 the pgAdmin scripts handled two, either one or zero
+missing reads and rolled back on an injected error. They rejected the
+wrong login, unexpected privileges, schema drift and missing confirmation.
+The restricted export used synthetic records only. PostgreSQL 18 restored
+2,392 definitions. The existing v12 policy rejected 015. After v13
+sanitization, a fresh restore passed all five checks and retained the
+five protection triggers and live overlap constraint. The validator
+rejected leftover series rules, empty markers, mixed segments and endpoint
+records separately. Ten earlier layouts also passed.
+
+**Published policy.** The [repository pin](../dev/local-database.lock.json)
+selects private Azure DevOps package `sengoku-local-database` version
+`1.0.0-qa.20261213.6`. Its manifest SHA-256 is
+`fc4ea16e9f95dc21562337f0f102dba777a47a0edfbab51b1942d564ca1866b9`.
+A fresh download matched all 25 reviewed files. The pin passed a clean
+import of 20 SQL assets, both private tools and the pre-capture checks.
+
+The v13 release retains the [014 dataset](#hosted-snapshot-from-5647d74)
+from `5647d74`, restored and revalidated on PostgreSQL 18. Only the
+sanitizer, validator and validation evidence changed in the manifest
+inventory. A fresh 015 snapshot requires the pin and capture checks
+on `master`, both QA hosts ready on that revision and a successful
+hosted capture. Coordinate the capture with Junes before another migration.
+
 ### Preserve an older Docker volume
 
-To preserve a database from a different pin, run these commands from the
-repository root in PowerShell 7.4 or later. Reuse the same state directory on
+The v13 manifest changed even though the dump stayed the same. Keep older
+volumes intact and use a separate state directory for this pin. From the
+repository root in PowerShell 7.4 or later, reuse the same directory on
 subsequent starts.
 
 ```powershell
-$db = ./scripts/LocalDatabase.ps1 -Action Up -StateDirectory .local-e2e/database-junes14-v12
+$db = ./scripts/LocalDatabase.ps1 -Action Up -StateDirectory .local-e2e/database-junes15-v13
 ./tests/Run-LocalTests.ps1 -Snapshot -Serve -Configuration Release -DatabaseSettings $db.SettingsPath
 ```
 
-After stopping the hosts, use `./scripts/LocalDatabase.ps1 -Action Stop -StateDirectory .local-e2e/database-junes14-v12`
+After stopping the hosts, use `./scripts/LocalDatabase.ps1 -Action Stop -StateDirectory .local-e2e/database-junes15-v13`
 to stop that database and retain its volume.
 
 ### Snapshot policy requirements
