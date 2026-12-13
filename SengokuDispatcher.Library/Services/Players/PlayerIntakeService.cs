@@ -297,6 +297,13 @@ public sealed class PlayerIntakeService : IPlayerIntakeService
         return unique.Values.OrderBy(s => s.EntrantId).ToArray();
     }
 
+    private static InvalidOperationException RejectCapture(string reason, string message)
+    {
+        // The worker already correlates the receipt and bracket. Never log player or account identities here.
+        OperationLog.Event("PlayerIntake.Rejected", ("ReasonCode", reason));
+        return new InvalidOperationException(message);
+    }
+
     private static async Task<int[]> CheckTournaments(NpgsqlConnection connection, NpgsqlTransaction transaction,
         Standing[] standings, CancellationToken ct)
     {
@@ -307,7 +314,7 @@ public sealed class PlayerIntakeService : IPlayerIntakeService
             ORDER BY id FOR UPDATE
             """, new { tournaments }, transaction, cancellationToken: ct))).ToDictionary(t => t.Id, t => t.Parent);
         if (standings.Any(s => parents.TryGetValue(s.TournamentId, out var parent) && parent != s.ParentId))
-            throw new InvalidOperationException("Standing references a tournament owned by a different parent.");
+            throw RejectCapture("TournamentParentConflict", "Standing references a tournament owned by a different parent.");
         return standings.Where(s => !parents.ContainsKey(s.TournamentId)).Select(s => s.ParentId).Distinct().Order().ToArray();
     }
 
@@ -348,10 +355,10 @@ public sealed class PlayerIntakeService : IPlayerIntakeService
             pending = pending.Where(p => !known.ContainsKey(p.PlayerLinkID)).ToArray();
         }
 
-        if (pending.Length > 0) throw new InvalidOperationException("Unable to allocate a unique local player ID.");
-        if (known.Count != links.Length) throw new InvalidOperationException("Standing references an unknown Start.gg player.");
+        if (pending.Length > 0) throw RejectCapture("AllocationExhausted", "Unable to allocate a unique local player ID.");
+        if (known.Count != links.Length) throw RejectCapture("UnknownPlayer", "Standing references an unknown Start.gg player.");
         if (players.Any(p => p.UserLink > 0 && known[p.PlayerLinkID].User is > 0 && known[p.PlayerLinkID].User != p.UserLink))
-            throw new InvalidOperationException("Start.gg player already belongs to another user.");
+            throw RejectCapture("PlayerUserConflict", "Start.gg player already belongs to another user.");
 
         if (players.Length > 0)
         {
@@ -406,9 +413,16 @@ public sealed class PlayerIntakeService : IPlayerIntakeService
             var existing = (await connection.QueryAsync<(int Entrant, int Player, int Tournament)>(new CommandDefinition("""
                 SELECT entrant_id, player_id, tournament_link FROM standings WHERE entrant_id = ANY(@entrants)
                 """, new { entrants }, transaction, cancellationToken: ct))).ToDictionary(s => s.Entrant);
-            if (standings.Any(s => !existing.TryGetValue(s.EntrantId, out var row) ||
-                row.Player != ids[s.PlayerLink] || row.Tournament != s.TournamentId))
-                throw new InvalidOperationException("Entrant already belongs to another player or tournament.");
+            const string message = "Entrant already belongs to another player or tournament.";
+            foreach (var standing in standings)
+            {
+                if (!existing.TryGetValue(standing.EntrantId, out var row))
+                    throw RejectCapture("EntrantMissing", message);
+                if (row.Tournament != standing.TournamentId)
+                    throw RejectCapture("EntrantTournamentConflict", message);
+                if (row.Player != ids[standing.PlayerLink])
+                    throw RejectCapture("EntrantPlayerConflict", message);
+            }
         }
         return affected;
     }

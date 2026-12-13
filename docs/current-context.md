@@ -185,8 +185,14 @@ HTML, malformed JSON or an empty error. See the [feed and Admin error contract](
 and [December 12 concurrency decision](service-bus-ingestion-audit.md#december-12-concurrency-decision).
 Keep intake at one callback per queue. The QA review found HTTP 429s during Player work
 and outstanding Event dead letters. Deployment slots were deferred.
-Track the remaining Connecticut capture, three blocked Player receipts and Comms
-retry work in the [open intake and delivery tasks](service-bus-ingestion-audit.md#open-intake-and-delivery-tasks).
+The [December 13 Connecticut investigation](catalog-integrity-repair.md#connecticut-and-overlapping-state-codes)
+reproduced a Spanish parent with the same state code and no child list.
+US state and game searches now include the country filter locally. The
+redacted PostgreSQL replay verified seven parents and 19 brackets. The
+[Player receipt comparison](service-bus-ingestion-audit.md#player-receipt-comparison)
+found two active ownership conflicts and one candidate for guarded recovery.
+QA acceptance, Player recovery and Comms retries remain in the
+[open intake and delivery tasks](service-bus-ingestion-audit.md#open-intake-and-delivery-tasks).
 
 The [HTTP attribution and shared request scheduler](service-bus-ingestion-audit.md#p2-http-attribution-and-shared-request-scheduling)
 passed local PostgreSQL 16.15 and 18 tests. The shared budget defaults off.

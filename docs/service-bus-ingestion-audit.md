@@ -8,31 +8,105 @@ Keep the 72 team brackets on hold under the existing team policy. The four
 older incomplete captures for Georgia and Washington still need historical
 coverage checks even though subsequent searches succeeded.
 
-- [ ] **P1 · Restore Connecticut intake.** All 28 CT messages were retained.
-  Five had historical coordinate conflicts, 18 lacked child data and five
-  exhausted broker delivery. The 14 observed failed attempts on those five
-  each logged two internal retries. No successful CT operation was seen from
-  December 7 at 19:00 UTC through the audit. Record a safe reason code, state,
-  requested page and parent ID when known in
-  [page validation](../SengokuDispatcher.Library/Workflows/Events/EventOperations.cs#L627).
-  Distinguish an empty child array from missing data. Propagate unresolved failures,
-  preserve the last complete capture and never create placeholders. Close after
-  a complete state run with verified child writes and durable player work.
-- [ ] **P1 · Reconcile three blocked Player jobs.** Compare upstream entrant,
-  player, bracket and tournament IDs with stored ownership before any correction.
-  Brackets `1710855` and `1773880` hit the [entrant ownership guard](../SengokuDispatcher.Library/Services/Players/PlayerIntakeService.cs#L403)
-  with 77 and 16 standings retained. Bracket `1763645` failed in
-  [SavePlayers](../SengokuDispatcher.Library/Services/Players/PlayerIntakeService.cs#L350)
-  with zero standings. Distinguish allocation exhaustion, unknown players and
-  user ownership conflicts with separate reason codes. Keep ownership checks.
-  Earlier completions do not establish completion of these captures. Review each
-  [receipt](#investigating-unconfirmed-sends) before controlled recovery and
-  verify the new completion and standings.
+- [ ] **P1 · Verify Connecticut intake in QA.** The [country filter and
+  local replay](catalog-integrity-repair.md#connecticut-and-overlapping-state-codes)
+  address the reproduced failure. All 28 earlier CT messages were retained.
+  Complete [QA verification](#connecticut-qa-verification) after deployment.
+- [ ] **P1 · Recover blocked Player jobs.** The [December 13 comparison](#player-receipt-comparison)
+  identified two entrant ownership conflicts and one candidate for controlled
+  recovery. Confirm the exact receipt and current data before any action.
 - [ ] **P2 · Make Comms retries safe.** QA allows one delivery. Exercise bounded
   retry and idempotent [change acceptance](../SengokuDispatcher.Library/Handlers/CommsDeliverablesWorker.cs#L73)
   under transient database failures, duplicate deliveries and lock loss after
   commit. Verify one durable effect per change before raising the broker limit.
   Feed work proves eligibility for evaluation. Verify Discord delivery separately.
+
+### Connecticut QA verification
+
+After matching host deployment, inspect the next ordinary scheduled run.
+This Application Insights query groups all parts of each operation, including
+recovered attempts. A rejected page can precede a successful retry.
+
+```kusto
+customEvents
+| where timestamp >= ago(24h) and name == 'Sengoku.Operation'
+| where tostring(customDimensions.Title) == 'EventReceived.Process'
+| extend Id=tostring(customDimensions.OperationId)
+| where isnotempty(Id)
+| mv-expand stage=parse_json(tostring(customDimensions.Stages))
+| extend kind=tostring(stage.Title), state=tostring(stage.Data.StateCode)
+| where (state == 'CT' and kind in ('Catalog.PageRejected','Catalog.LocationSaved'))
+    or kind in ('Message.Settled','Message.SettlementUnknown')
+| summarize Last=max(timestamp), CT=countif(state == 'CT'),
+    Rejections=make_list_if(pack('reason',stage.Data.ReasonCode,'page',stage.Data.Page,
+        'parent',stage.Data.EventLinkId),kind == 'Catalog.PageRejected'),
+    Parents=maxif(toint(stage.Data.ResultCount),kind == 'Catalog.LocationSaved'),
+    Brackets=maxif(toint(stage.Data.ItemCount),kind == 'Catalog.LocationSaved'),
+    Settlement=make_set_if(tostring(stage.Data.Settlement),kind == 'Message.Settled'),
+    Unknown=countif(kind == 'Message.SettlementUnknown') by Id
+| where CT > 0
+| order by Last desc
+```
+
+`ChildrenNull`, `ChildrenMissing` and `ChildNull` distinguish a null list,
+an absent field and a null entry. An explicit empty list is valid.
+`LocationMismatch` rejects unconfirmed US geography. Page numbers come from
+the request. `EventLinkId` is the Start.gg parent. The saved counts are
+emitted after persistence, separately from broker settlement. Require a
+completed settlement with no unknown outcome. Compare the actual scan window
+against stored parent, bracket and game IDs plus durable outbox work or
+completed receipts. Counts change as the window moves. Review historical
+coverage separately before any replay or deletion.
+
+### Player receipt comparison
+
+On December 13 a complete, read-only Start.gg download was compared with a
+repeatable-read QA transaction using the restricted reader. Each of the three
+audited topic 203 messages matched a single blocked receipt with a pending
+refresh, no active processing or publication lease and a previous completion.
+The previous completions belong to earlier captures. The local snapshot
+removes ownership and receipt data, so it cannot establish these results.
+
+| Bracket | Parent | Upstream results | Stored | Finding |
+| --- | --- | ---: | ---: | --- |
+| `1710855` | `953762` | 77 | 77 | One entrant has a different Start.gg player ID. One incoming player has no QA profile. |
+| `1773880` | `983485` | 16 | 16 | One existing entrant now points to a different Start.gg player. |
+| `1763645` | `978561` | 33 | 0 | All 33 players resolve. No conflicting entrant, bracket, parent or nonzero user mapping was found in the current capture. |
+
+The first two captures still conflict. The bracket ownership and parent IDs
+match. Keep the existing standings and both blocked receipts. An entrant
+change does not prove which player owns the result. Require independent
+identity evidence and review scoring dependencies before any correction.
+Do not reassign an entrant from a display name or a missing user ID.
+
+The earlier `1763645` failure reached `SavePlayers`. Its cause cannot be
+reconstructed from current data. A retry requires the
+[guarded resume procedure](#investigating-unconfirmed-sends), followed by
+read-back of the exact receipt and a comparison with a fresh bracket
+capture. Do not resend the raw message or rerun tournament intake.
+
+[PlayerIntakeService](../SengokuDispatcher.Library/Services/Players/PlayerIntakeService.cs)
+records `PlayerIntake.Rejected` with just a fixed `ReasonCode`. The player
+guards report `AllocationExhausted`, `UnknownPlayer` or `PlayerUserConflict`.
+The relationship guards report `TournamentParentConflict`, `EntrantMissing`,
+`EntrantTournamentConflict` or `EntrantPlayerConflict`. Exceptions, transaction
+rollback and receipt settlement retain their previous behavior.
+The disposable PostgreSQL 16.15 and 18 runs each passed 177 catalog, 31
+player-write and 25 outbox assertions, plus the worker receipt checks.
+The [write tests](../tests/LocalEnvironment/PlayerWriteChecks.cs) force
+repeated ID collisions and a skipped standing insert. Each rejection must
+retain the original exception and stored rows. Use this query after deployment.
+Never export raw participant, player or account data.
+
+```kusto
+customEvents
+| where timestamp >= ago(24h) and name == 'Sengoku.Operation'
+| where tostring(customDimensions.Title) == 'PlayerReceived.Process'
+| mv-expand stage=parse_json(tostring(customDimensions.Stages))
+| where tostring(stage.Title) == 'PlayerIntake.Rejected'
+| summarize Operations=dcount(tostring(customDimensions.OperationId)), Latest=max(timestamp)
+    by ReasonCode=tostring(stage.Data.ReasonCode)
+```
 
 ## P2 HTTP attribution and shared request scheduling
 

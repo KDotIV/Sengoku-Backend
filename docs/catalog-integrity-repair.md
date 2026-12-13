@@ -247,6 +247,38 @@ Legacy geographic queries that join an address do not become online discovery ro
 Junes' edition/game catalog does not require an address; this change does not replace its
 catalog API or populate missing parent/game associations automatically.
 
+### Connecticut and overlapping state codes
+
+On December 13 the scheduled location query for `CT` returned 11 tournaments
+across two pages for December 11 00:00 through December 27 15:50:44 UTC.
+Seven were in the US and four in Spain. Spanish parent `981013` returned
+`events: null` on page 1 and in a separate direct lookup. Retrying the page
+did not repair the missing list. Its December 19 14:30 UTC start falls within
+all 18 recorded missing-child windows and all five delivery-limit windows.
+The old telemetry cannot establish the offending parent for each delivery.
+The five earlier coordinate-conflict windows ended before that tournament.
+
+The [Start.gg tournament filter](https://smashgg-schema.netlify.app/reference/tournamentpagefilter.doc)
+accepts both `addrState` and `countryCode`, confirmed by live introspection.
+[EventOperations](../SengokuDispatcher.Library/Workflows/Events/EventOperations.cs)
+now requests `US` before pagination for all 50 scheduled states and matching
+manual location and game searches. Matching ignores surrounding whitespace and
+case. An unexpected or missing country or state in those results fails the
+page. Other region codes retain their previous scope. Online discovery and
+direct ID imports remain worldwide. No stored records are removed.
+
+The filtered live query returned exactly the same seven US parent IDs and 19
+child IDs in one page. A game-filtered search returned five US/CT matches.
+The Québec control retained the same total and first-page IDs with a null
+country variable. A redacted replay through the scheduled worker in disposable
+PostgreSQL 16.15 verified all seven parents, 19 parent/bracket/game mappings,
+19 pending player jobs, no inline sends and one completion. Names, slugs,
+venues and coordinates were replaced or omitted for the local replay.
+The [permanent tests](../tests/LocalEnvironment/CatalogIntakeChecks.cs)
+also cover empty arrays, incomplete US data, settlement and last-good retention.
+See the [QA acceptance query](service-bus-ingestion-audit.md#connecticut-qa-verification)
+before considering any historical recovery. This fix needs no new migration.
+
 ## Original December 7 migration plan and preflight
 
 These preflight results predate the December 12 inspection. Do not replay this plan
