@@ -6,11 +6,14 @@ one game. Backend owns the read contract. Junes owns exact media matching,
 online competition rules, broadcast evidence, corrections to its schedule and
 playback rotation across 3 PM. See the [Junes planning handoff](https://github.com/KDotIV/Sengoku-Junes/blob/dbbd500/docs/watch-guide-week.md#backend-data-handoff).
 
-**Release status on December 13, 2026.** The [pinned v11 package](local-database-artifacts.md#junes-012-and-013-snapshot-policy)
-supports Junes 012 and 013 captures and retains the Junes 011 dataset
-from `24d1ba0`, including the Backend 008 function.
-The local Docker checks verified the parent, bracket and game mapping before
-and after restart. Snapshot serve mode reapplies the packaged migration.
+**Release status on December 13, 2026.** The [pinned v12 package](local-database-artifacts.md#junes-014-snapshot-policy)
+supports captures through Junes 014. It carries the revalidated 013 dataset
+from `d73b3ac`, including the Backend 008 function. Snapshot serve mode
+reapplies the packaged migration. The catalog supplies bracket evidence only.
+The [exclusive live contract](https://github.com/KDotIV/Sengoku-Junes/blob/85aeb82/docs/watch-guide-replay-handoff.md#exclusive-playback-contract-from-migration-014)
+requires Junes 014. A stored stream link or scheduled start cannot authorize
+playback, replace a locked owner or shorten standby.
+
 The [QA grants and runtime check](#qa-verification-on-december-13) passed
 on Junes 010. Do not repeat the installation on this database.
 
@@ -84,8 +87,8 @@ cannot establish live coverage, the last set or the moment a recording expires.
 1. Check the Junes schema version before using these instructions. The installer
    and grants-only script target Junes 010. V9 accepts the reviewed Junes 010
    schema with or without Backend 008. V8 rejects the new function. QA has
-   since advanced to Junes 013. The [snapshot reader checks](local-database-artifacts.md#junes-012-and-013-snapshot-policy)
-   passed with the existing grants. The snapshot login does not need catalog execution.
+   since advanced to Junes 014. The [014 snapshot reader checks](local-database-artifacts.md#junes-014-snapshot-policy)
+   passed for both new tables. The snapshot login has no catalog execution rights.
 2. On QA PostgreSQL 16, open a new pgAdmin Query Tool connected directly to
    `qa` as the owner who installed 008. For the existing function run the entire
    private `01-grant-existing-008.sql`. It validates the signature, owner, body,
