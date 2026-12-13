@@ -86,9 +86,9 @@ The next backend start reapplies migrations 004 through 006. Deployment migratio
 
 ### Player intake outbox release prerequisites
 
-The [repository lock](../dev/local-database.lock.json) selects the private Universal
-Package `sengoku-local-database` version `1.0.0-qa.20261212.2`. Azure DevOps publication
-and a fresh download were verified on December 12, 2026. The manifest SHA-256 is
+Version `1.0.0-qa.20261212.2` of the private Universal Package `sengoku-local-database`
+added migration 006. Azure DevOps publication and a fresh download were verified
+on December 12, 2026. The manifest SHA-256 was
 `d77d5474c4c06a25a7101eb3c66e82cfe08b3478c09e1a6b7be0bdf5439d9544`.
 All 23 files matched the reviewed package. A clean import installed 18 SQL assets,
 including `database/migrations/006_PlayerIntakeOutbox.sql`, and both private tools.
@@ -99,8 +99,8 @@ The package reuses the previously sanitized snapshot from `4002d57` and preserve
 the original migration 005. Policy `qa-schema-20261212-player-outbox-v3` clears all
 player jobs, receipts and trace metadata when that table exists. The independent
 validator rejects any surviving rows. The reviewed fingerprints cover the packaged
-schema and its tested upgrade. The live QA variant of 005 still needs separate
-fingerprint review before a new snapshot capture. See the [006 rollout and
+schema and its tested upgrade. The [schema 7 policy review](#junes-schema-7-snapshot-policy)
+also covers the QA variant of 005. See the [006 rollout and
 reconciliation guide](service-bus-ingestion-audit.md#rollout-and-reconciliation).
 
 On an existing checkout, compare the two installed private scripts and the two
@@ -138,7 +138,7 @@ only `sengoku-qa-snapshot-reader-password` in `bl-sengoku-backend-qa-kv`. It fix
 PostgreSQL server, port, QA database and `sengoku_qa_snapshot_reader` login in code.
 Keep Junes and production credentials out of this vault.
 
-Before the next automatic capture, complete these operator steps.
+Use these steps when provisioning or reviewing a snapshot reader.
 
 1. Review the private reader policy against both QA schemas. Stage a separate
    non-owner reader and verify the required table and sequence reads, denied
@@ -165,15 +165,53 @@ grant on `cade-archives` remains in place by owner decision. No other database w
 used for capture. A hosted workflow login still needs verification.
 
 These prerequisites are independent of the [host role cutover](service-bus-ingestion-audit.md#runtime-role-separation).
-The pinned policy `qa-schema-20261212-player-outbox-v3` lacks replay coverage.
-New captures with this policy stop before reading credentials or starting a dump.
-Existing verified packages remain usable. Restoring automatic capture requires a
-reviewed private policy, including the different QA migration 005 fingerprint, and
-a new verified artifact pin. The December 12 QA metadata inventory
-matched 66 tables, 14 sequences and three views. The reader rehearsal included
-the three new Junes replay tables. Review private sanitization and validation
-for replay schedules, verification and withdrawal data before approving a new
-fingerprint. A failed capture leaves the verified package pin intact.
+The [first snapshot job](https://github.com/KDotIV/Sengoku-Backend/actions/runs/49030930559/job/150815819798)
+and [second snapshot job](https://github.com/KDotIV/Sengoku-Backend/actions/runs/49030930749/job/150817312896)
+for `ee6bc27` stopped on the older policy before retrieving the database password.
+The existing verified package remains usable.
+
+### Junes schema 7 snapshot policy
+
+On December 12, 2026 the private Azure DevOps feed `sengoku-private` received
+`sengoku-local-database` version `1.0.0-qa.20261212.3` with policy
+`qa-schema-20261212-junes7-v4`. The [repository lock](../dev/local-database.lock.json)
+pins manifest SHA-256
+`1ded06643f9c6e275d1bf3269c24f4379bd154e277f0167932bbe6f886abd718`.
+All 23 files matched the reviewed package on a fresh download. A clean import
+installed 18 SQL assets and both private tools. The capture preflight accepted
+the downloaded policies and rejected the previous SQL under the new version.
+
+This policy release reused the exact sanitized dump from the previous package.
+A fresh isolated restore passed all five validation checks. The original source
+revision and nested validation evidence remain attached. No new QA data was
+captured and the older dataset still lacks the new Junes tables.
+
+The sanitizer removes active and retired replay schedules, verification and
+withdrawal hashes, tournament claims, stream identities and observation history.
+The validator independently rejects any row in each of these six tables. Channel
+definitions remain disabled and anonymized. Schema version markers and useful
+catalog relationships survive. Neither live polling nor the QA schema is modified.
+
+The PostgreSQL 16.15 reconstruction matched all 1,555 QA schema definitions,
+including the deployed 005 differences and Junes migrations 006 and 007.
+Only the reviewed logical restore fingerprint was added to the PostgreSQL 18
+allowlist. Synthetic fixtures exercised capture by a restricted reader, sanitization,
+a second restore and independent validation. Negative checks covered each of the
+six tables, player receipts, an unexpected column and a newer Junes version.
+
+After the owner granted `SELECT` on `junes.tournament_inventory`,
+`junes.tournament_stream` and `junes.tournament_stream_check`, a fresh TLS
+session as the QA snapshot reader verified read-only defaults and all expected
+privileges on PostgreSQL 16.15. The metadata check covered 69 tables with
+486 readable columns, 14 sequences and three views. No grants were missing.
+
+The [capture preflight](../scripts/Export-QaDatabaseSnapshot.ps1) accepts only the
+reviewed policy version and checks both prepared SQL files against the verified
+manifest before accessing the reader secret. For a future policy change, review
+the schema, exercise the sanitizer and validator on the producer and source
+majors, and verify the private publication by fresh download before updating
+the pin and accepted version together. The next coordinated release must verify
+hosted Key Vault access, capture and publication separately.
 
 The private policies must cover the complete current schema and reject unexpected schema
 drift. In particular, replace account identities/password hashes with synthetic test

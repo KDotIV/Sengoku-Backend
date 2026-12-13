@@ -160,22 +160,40 @@ function Invoke-QaSnapshotProducer([string] $RawDump, [string] $Assets, [string]
         -DatasetKind sanitized-qa -OutputDirectory $Output -PrivateToolRoot $PSScriptRoot -DiscardPrivateDiagnostics
 }
 
+function Get-QaSnapshotPolicyManifest {
+    # Prepare populated the cache under the publisher identity. Verify the repository
+    # pin again after the identity switch without hydrating developer overrides.
+    $artifact=& (Join-Path $PSScriptRoot 'Sync-LocalDatabaseArtifact.ps1') -SkipHydration
+    return $artifact.Manifest
+}
+
+function Assert-QaSnapshotPolicy($Prepared, [string] $Assets) {
+    $reviewed='qa-schema-20261212-junes7-v4'
+    $policy=$Prepared.PSObject.Properties['policyVersion']
+    if (!$policy -or $policy.Value -isnot [string] -or $policy.Value -cne $reviewed) {
+        throw 'QA capture requires a reviewed private policy covering Junes replay data and tournament inventory.'
+    }
+    $manifest=Get-QaSnapshotPolicyManifest
+    if ($manifest.datasetKind -cne 'sanitized-qa' -or $manifest.sanitization.policyVersion -cne $reviewed) {
+        throw 'Prepared policy does not match the reviewed database artifact.'
+    }
+    foreach ($name in @('sanitize.sql','validate.sql')) {
+        $entry=@($manifest.files | Where-Object path -CEQ "database/local/$name")
+        $file=Resolve-LocalArtifactFile $Assets "local/$name"
+        if ($entry.Count -ne 1 -or !(Test-Path -LiteralPath $file -PathType Leaf) -or
+            (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash -ne $entry[0].sha256) {
+            throw 'Private snapshot policy SQL does not match the pinned manifest.'
+        }
+    }
+}
+
 function Invoke-QaSnapshotCapture([string] $ReleaseVersion, [string] $Revision, [string] $Directory) {
     $null=Assert-SnapshotRelease $ReleaseVersion $Revision
     $work=Get-SnapshotWorkRoot $Directory
     $prepared=Get-Content -LiteralPath (Join-Path $work 'prepared.json') -Raw | ConvertFrom-Json
     $assets=Assert-LocalArtifactPath (Join-Path $work 'database')
     if ($prepared.version -cne $ReleaseVersion -or $prepared.sourceRevision -cne $Revision -or $prepared.databaseRoot -cne $assets) { throw 'Prepared snapshot assets do not match this release.' }
-    # The outbox policy predates Junes replay data. Stop before any QA access,
-    # even though its previously sanitized local dataset is still usable.
-    $policy=$prepared.PSObject.Properties['policyVersion']
-    if (!$policy -or $policy.Value -isnot [string] -or $policy.Value -cnotmatch '\A[a-z0-9][a-z0-9._-]{0,99}\z' -or
-        $policy.Value -ceq 'qa-schema-20261212-player-outbox-v3') {
-        throw 'QA capture requires a reviewed private policy covering Junes replay data.'
-    }
-    foreach ($name in @('sanitize.sql','validate.sql')) {
-        if (!(Test-Path -LiteralPath (Join-Path $assets "local/$name") -PathType Leaf)) { throw 'Private sanitization and validation SQL are required before QA capture.' }
-    }
+    Assert-QaSnapshotPolicy $prepared $assets
     # Reject a remote Docker engine before mounting credentials or any private dump.
     $context=if ($env:DOCKER_CONTEXT) { $env:DOCKER_CONTEXT } elseif (!$env:DOCKER_HOST) { (Invoke-SnapshotProcess docker @('context','show')).Trim() } else { $null }
     $endpoint=if ($context) { (Invoke-SnapshotProcess docker @('context','inspect',$context,'--format','{{.Endpoints.docker.Host}}')).Trim() } else { $env:DOCKER_HOST }

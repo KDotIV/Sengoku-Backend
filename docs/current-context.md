@@ -83,7 +83,7 @@ passed hosted regression, synthetic session-handoff and CodeQL checks. The priva
 database job was skipped for the PR; isolated Docker/PostgreSQL/HTTPS passed locally.
 
 Local database scaffolding uses a persistent PostgreSQL 18 Docker volume backed by the
-pinned private Azure artifact `1.0.0-qa.20261212.2`. Tests use fresh databases and the same
+pinned private Azure artifact `1.0.0-qa.20261212.3`. Tests use fresh databases and the same
 artifact's SQL assets. Scaffold commit `69323d4` and scoring commit `99e7e06` are on
 master; both revisions passed hosted checks and matching QA deployments. The
 [one-time bootstrap](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47724015248)
@@ -122,10 +122,11 @@ have no enabled channels. [PR #20](https://github.com/KDotIV/Sengoku-Backend/pul
 added the four missing games on master. The December 12 QA startup scans on
 `e2036ba` captured all eight parents. Broadcast polling was disabled during that check.
 
-The local [Junes discovery update](catalog-integrity-repair.md#junes-scheduled-discovery)
+The [Junes discovery update](catalog-integrity-repair.md#junes-scheduled-discovery)
 extends the scheduled online and state searches to a rolling 14 days ahead in UTC.
 Fatal Fury (`73221`) completes online coverage of the eight pilot game IDs.
-The last verified QA revision `8f20f83` still used the earlier ten-day cutoff.
+Revision `ee6bc27` superseded the earlier ten-day cutoff on QA. Readiness alone
+does not confirm fresh editions for each game.
 Junes owns the [Watch Guide QA schedule](https://github.com/KDotIV/Sengoku-Junes/blob/c86ec2a324acf78e73212d2501bc86e302e1b267/docs/watch-guide-demo.md)
 and its polling controls. This Backend change leaves those controls untouched.
 
@@ -160,22 +161,32 @@ The [snapshot job](https://github.com/KDotIV/Sengoku-Backend/actions/runs/490164
 failed while retrieving the password before a dump started.
 
 The [QA snapshot reader](local-database-artifacts.md#qa-snapshot-reader-and-key-vault)
-passed staging and was enabled on December 12. A fresh login with the Backend vault
-credential verified TLS, read-only defaults and access to 461 columns. The dedicated
-master-federated identity has one verified secret-scoped read assignment. The login
-check used the operator's vault access. Hosted OIDC and capture remain unverified.
-The pinned private policy predates the Junes replay tables. Review the migration 005
-variant and replay sanitization before the next capture. The database package pin
-remains unchanged.
+passed staging and was enabled on December 12. After the three Junes inventory
+grants, a fresh read-only TLS session verified access to 486 columns across
+69 tables, plus 14 sequences and three views. The operator retrieved the reader
+credential from the Backend vault. The dedicated master-federated identity has
+one verified secret-scoped read assignment. Hosted OIDC and capture remain unverified.
 
-The local Dispatcher HTTP fix preserves response status when a gateway returns
+On December 12 the [Provider](https://github.com/KDotIV/Sengoku-Backend/actions/runs/49030319373)
+and [Dispatcher](https://github.com/KDotIV/Sengoku-Backend/actions/runs/49030319455)
+reported ready on `ee6bc27`. The [library job](https://github.com/KDotIV/Sengoku-Backend/actions/runs/49030930559/job/150815383903)
+published three packages. Both subsequent snapshot attempts stopped at the
+pre-capture policy check. No QA data dump started.
+
+The subsequent [schema 7 policy release](local-database-artifacts.md#junes-schema-7-snapshot-policy)
+was verified locally against the QA migration 005 variant, replay and tournament
+inventory. All 23 files downloaded from the private Azure feed matched the reviewed
+package. The new pin retains the previous sanitized dataset. The next coordinated
+deployment must verify a fresh hosted capture and snapshot publication.
+
+The Dispatcher HTTP fix preserves response status when a gateway returns
 HTML, malformed JSON or an empty error. See the [feed and Admin error contract](event-feeds.md#dispatcher-errors)
 and [December 12 concurrency decision](service-bus-ingestion-audit.md#december-12-concurrency-decision).
 Keep intake at one callback per queue. The QA review found HTTP 429s during Player work
 and outstanding Event dead letters. Deployment slots were deferred.
 
 The [P1 intake safeguards](service-bus-ingestion-audit.md#december-12-p1-intake-safeguards)
-are local. Each delivery gets a new scope, with no prefetch and a shared Start.gg
+deployed with `ee6bc27`. Each delivery gets a new scope, with no prefetch and a shared Start.gg
 budget per process. Player and standing writes are atomic. Multi-player entrants
 hold the capture for review with `TeamEntrantUnsupported`. Migration 006 remains
 required. No new migration, live replay or concurrency change was made.
