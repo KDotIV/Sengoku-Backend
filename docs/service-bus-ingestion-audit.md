@@ -1,10 +1,159 @@
 # Service Bus intake reliability and concurrency audit
 
+## Open intake and delivery tasks
+
+The December 12 QA audit on `8faaca1` left 32 Event and 75 Player dead letters.
+These are point-in-time counts. Recheck receipts and queue state before recovery.
+Keep the 72 team brackets on hold under the existing team policy. The four
+older incomplete captures for Georgia and Washington still need historical
+coverage checks even though subsequent searches succeeded.
+
+- [ ] **P1 · Restore Connecticut intake.** All 28 CT messages were retained.
+  Five had historical coordinate conflicts, 18 lacked child data and five
+  exhausted broker delivery. The 14 observed failed attempts on those five
+  each logged two internal retries. No successful CT operation was seen from
+  December 7 at 19:00 UTC through the audit. Record a safe reason code, state,
+  requested page and parent ID when known in
+  [page validation](../SengokuDispatcher.Library/Workflows/Events/EventOperations.cs#L627).
+  Distinguish an empty child array from missing data. Propagate unresolved failures,
+  preserve the last complete capture and never create placeholders. Close after
+  a complete state run with verified child writes and durable player work.
+- [ ] **P1 · Reconcile three blocked Player jobs.** Compare upstream entrant,
+  player, bracket and tournament IDs with stored ownership before any correction.
+  Brackets `1710855` and `1773880` hit the [entrant ownership guard](../SengokuDispatcher.Library/Services/Players/PlayerIntakeService.cs#L403)
+  with 77 and 16 standings retained. Bracket `1763645` failed in
+  [SavePlayers](../SengokuDispatcher.Library/Services/Players/PlayerIntakeService.cs#L350)
+  with zero standings. Distinguish allocation exhaustion, unknown players and
+  user ownership conflicts with separate reason codes. Keep ownership checks.
+  Earlier completions do not establish completion of these captures. Review each
+  [receipt](#investigating-unconfirmed-sends) before controlled recovery and
+  verify the new completion and standings.
+- [ ] **P2 · Make Comms retries safe.** QA allows one delivery. Exercise bounded
+  retry and idempotent [change acceptance](../SengokuDispatcher.Library/Handlers/CommsDeliverablesWorker.cs#L73)
+  under transient database failures, duplicate deliveries and lock loss after
+  commit. Verify one durable effect per change before raising the broker limit.
+  Feed work proves eligibility for evaluation. Verify Discord delivery separately.
+
+## P2 HTTP attribution and shared request scheduling
+
+The [request throttler](../SengokuProvider.Library/Services/Common/RequestThrottler.cs)
+records each service-credential Start.gg attempt, including retries, before
+admission. [HTTP dependency telemetry](operation-logging.md#request-priorities-and-http-429s)
+identifies the remote service independently of the caller. A local queue refusal
+does not count as an upstream 429. User OAuth verification has a separate budget.
+
+**Rollout status.** The code defaults to telemetry with the existing local limit.
+Migration 007 and the new private package were verified locally. The repository
+pin, QA schema, queue concurrency and polling are unchanged. Never enable the
+shared path on only one of the two hosts.
+
+### Demand and allocation
+
+The [December 6–12 UTC QA baseline](operation-logging.md#historical-demand-estimate)
+used seven days of operation packages across deployments. The old data
+grouped HTTP stages by the enclosing operation's minute and title.
+It cannot attribute a request to a particular destination
+or distinguish user demand from internal calls. In particular, the 637 Provider
+HTTP stages (three 429s) and 30,427 unclassified Dispatcher stages (36 429s)
+cannot establish the High share. They are excluded from both tables.
+
+| Priority | Operation | Initial weight | Historical HTTP stages | 429 stages | Active minute p50 / p95 / max |
+| --- | --- | ---: | ---: | ---: | ---: |
+| High | Direct user and Admin calls, manual watch refresh | 40% | Unknown | Unknown | Unknown |
+| Normal | Event discovery and tournament updates | 35% | 5,023 | 151 | 29 / 74 / 133 |
+| Background | Player intake, history, standings and automatic watch refresh | 25% | 67,358 | 2,782 | 91 / 116 / 236 |
+
+The historical estimate groups Event and circuit operations as Normal and
+Player, Legend, standings and automated snapshots as Background. The new code
+also distinguishes Legend tournament associations from player work.
+Grouping by the combined stage count gives the following 766 active minutes.
+
+| Classified stages per minute | Minutes | Normal | Background | 429 stages |
+| --- | ---: | ---: | ---: | ---: |
+| Quiet (1–17) | 13 | 24 | 121 | 3 |
+| Typical (18–69) | 54 | 212 | 2,501 | 110 |
+| Busy (70+) | 699 | 4,787 | 64,736 | 2,820 |
+
+Background accounted for 93% of classified HTTP stages during busy minutes.
+This supports lending unused capacity to Player work. Repeated requests and
+timestamp grouping can inflate apparent demand. The 70 starts per minute
+default leaves headroom below the existing 80 limit. Neither the precise
+upstream quota nor the cause of the 429s can be inferred from these counts.
+
+The initial percentages describe the split when all priorities compete.
+With all three queues backlogged, smooth weighted round robin granted 8/7/5 starts per
+20 in isolated tests. With High idle, the next 60 grants split 35/25 between
+Normal and Background. A single active priority receives the entire available
+budget. Idle time never accumulates a burst. For each activity level, divide
+each priority's attempted and granted counts by the corresponding totals across
+priorities. Compare these shares with p95 wait, cancellations and rejections.
+Prioritize reducing interactive queue waits without starving event discovery or delaying the oldest
+Player jobs. Keep the initial split until representative live measurements exist.
+
+### Scheduling and cost
+
+The worker or scheduler sets the trusted operation priority. Direct calls default
+to High. Work reaching a queue uses that worker's priority, regardless of client
+input. Each outbound attempt uses the current operation's priority. Credential
+rotation cannot create extra permits. The [PostgreSQL scheduler](../SengokuProvider.Library/Services/Common/PostgresRequestScheduler.cs)
+uses a single shared Start.gg budget across all participating processes.
+
+- Each process maintains three bounded FIFO queues. Each holds up to 32 waiting
+  requests plus its head. Only the head requests a database ticket. Full queues
+  or exhausted 60-second admission waits fail with a local service-unavailable
+  error. Cancellation releases the ticket, with a four-second lease for crashes.
+- The database serializes short decisions on one row using its own clock. It
+  checks at most three indexed queue heads, grants one paced start, and extends
+  the shared cooldown on a 429. Shorter delays cannot shorten a prior pause.
+  A missing Retry-After uses one second. Each subsequent retry needs another
+  permit. A failed cooldown publication records `Startgg.Cooldown` with
+  `PublishFailed` and retains the local pause. Queued requests recheck that
+  pause before sending and must obtain a fresh permit if it intervenes.
+  Database admission failures cannot fall back to uncoordinated sends.
+- No scheduler connection or transaction stays open over a wait or upstream call.
+  Polls are at most one second apart during a wait. No historical usage scan
+  runs in the request path. For **n** attempts, local enqueue/dequeue work is
+  **O(n)** overall. Each decision scores three priorities in **O(1)**.
+  Index operations cost **O(log h)** for **h** live or expiring process tickets,
+  capped at 192. Expiring **k** stale tickets costs **O(k log h)**. The
+  database work depends on active processes and polling duration. It does
+  not grow with the number of registered users.
+
+### Enabling the shared scheduler
+
+1. Deploy telemetry first with the shared switch absent or disabled. Run the
+   [two KQL checks](operation-logging.md#request-priorities-and-http-429s).
+   Check which destinations actually return 429 and which processes share the
+   upstream quota. Account for any callers outside these hosts.
+2. After separate approval, verify the [private scheduler package](local-database-artifacts.md#scheduler-migration-007)
+   by fresh download and update the pin. Apply the reviewed migration and grants
+   before activation. Check the restricted roles and reader separately.
+3. Configure every participating Provider and Dispatcher instance identically.
+   Example values below select the initial shared budget. The accepted rate
+   is 1–80 starts per minute. Positive integer weights must sum to 100.
+
+   ```text
+   GraphQLSettings__SharedScheduler__Enabled=true
+   GraphQLSettings__RequestsPerMinute=70
+   GraphQLSettings__SharedScheduler__High=40
+   GraphQLSettings__SharedScheduler__Normal=35
+   GraphQLSettings__SharedScheduler__Background=25
+   ```
+
+4. Drain requests and switch all callers together. Allow the previous 60-second
+   window and any longer upstream cooldown to clear. A conflicting active rate
+   or allocation is rejected until the database has been idle for over 60 seconds.
+   For rollback, drain both hosts again, respect cooldown and restore the prior
+   per-host allocation together. Do not truncate live scheduler state.
+5. Verify the same revision on both hosts, cross-host rate and cooldown behavior,
+   queue age, wait distribution and successful captures before considering
+   additional worker concurrency.
+
 ## December 12 P1 intake safeguards
 
-Implemented locally after the [QA concurrency review](#december-12-concurrency-decision).
-Deployment requires the existing private migration 006 and matching Provider and
-Dispatcher builds. No new migration is required. Keep polling disabled and intake
+Deployed with `ee6bc27` after the [QA concurrency review](#december-12-concurrency-decision).
+These safeguards require private migration 006 and matching Provider and
+Dispatcher builds. Keep polling disabled and intake
 concurrency at one. The QA numbers below predate these changes.
 
 ### Message handling

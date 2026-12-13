@@ -14,15 +14,19 @@ public class PlayerReceivedWorker(ILogger<PlayerReceivedWorker> log, IConfigurat
     protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
         MessageOperation.Listen(client, config["ServiceBusSettings:PlayerReceivedQueue"], log, MessageHandler, stoppingToken);
 
-    private Task MessageHandler(ProcessMessageEventArgs args)
+    private async Task MessageHandler(ProcessMessageEventArgs args)
     {
+        using var priority = RequestThrottler.UsePriority(RequestPriority.Background);
         // Existing Admin and bracket-bootstrap messages have no catalog receipt.
         var id = args.Message.MessageId;
         if (id?.StartsWith(PlayerIntakeOutbox.MessagePrefix, StringComparison.Ordinal) == true)
-            return MessageOperation.Run<PlayerReceivedData>(operations, log, "PlayerReceived.Process", args, scopes,
+        {
+            await MessageOperation.Run<PlayerReceivedData>(operations, log, "PlayerReceived.Process", args, scopes,
                 (services, command, ct) => ProcessCatalogIntake(services, id, command, ct), hasReceipt: true);
+            return;
+        }
 
-        return MessageOperation.Run<PlayerReceivedData>(operations, log, "PlayerReceived.Process", args, scopes, ProcessMessage);
+        await MessageOperation.Run<PlayerReceivedData>(operations, log, "PlayerReceived.Process", args, scopes, ProcessMessage);
     }
 
     private static async Task<MessageOutcome> ProcessMessage(IServiceProvider services, ICommand command, CancellationToken ct)

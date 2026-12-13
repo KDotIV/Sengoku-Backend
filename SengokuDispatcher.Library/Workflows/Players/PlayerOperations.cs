@@ -41,6 +41,8 @@ namespace SengokuDispatcher.Library.Workflows.Players
         {
             var lease = await store.ClaimDue(options.LeaseSeconds, ct);
             if (lease == null) return false;
+            // Manual snapshots use the same Capture path at interactive priority.
+            using var priority = RequestThrottler.UsePriority(RequestPriority.Background);
             await Capture(lease, ct);
             return true;
         }

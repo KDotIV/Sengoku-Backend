@@ -7,6 +7,7 @@ using SengokuDispatcher.Library.Workflows.Legends;
 using SengokuProvider.Library.Models.Common;
 using SengokuProvider.Library.Models.Leagues;
 using SengokuProvider.Library.Models.Legends;
+using SengokuProvider.Library.Services.Common;
 
 namespace SengokuDispatcher.Library.Handlers;
 
@@ -21,6 +22,8 @@ public class LegendReceivedWorker(ILogger<LegendReceivedWorker> log, IConfigurat
 
     private async Task<MessageOutcome> ProcessMessage(IServiceProvider services, ICommand command, CancellationToken ct)
     {
+        using var priority = RequestThrottler.UsePriority(command is OnboardTournamentToLeagueCommand
+            ? RequestPriority.Normal : RequestPriority.Background);
         switch (command)
         {
             case OnboardTournamentToLeagueCommand tournament when tournament.TournamentIds is { Length: > 0 }

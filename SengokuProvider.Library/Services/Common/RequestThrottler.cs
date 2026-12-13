@@ -2,6 +2,8 @@ using GraphQL;
 using GraphQL.Client.Abstractions;
 using GraphQL.Client.Http;
 using Microsoft.Extensions.Configuration;
+using Npgsql;
+using Sengoku.Observability;
 using SengokuProvider.Library.Models.Common;
 using System.Globalization;
 using System.Net;
@@ -9,11 +11,12 @@ using System.Net.Http.Headers;
 
 namespace SengokuProvider.Library.Services.Common;
 
-/// <summary>One rolling request budget and cooldown per host. Each operation owns its bearer selection.</summary>
-public class RequestThrottler
+/// <summary>Coordinates all service credentials under one budget. Sessions own their outgoing authorization.</summary>
+public class RequestThrottler : IDisposable
 {
-    // https://developer.start.gg/docs/rate-limits/ . Allocate a smaller share when hosts share credentials.
+    // Standalone clients retain the existing rolling window during the staged rollout.
     private const int MaximumRequestsPerMinute = 80;
+    private static readonly AsyncLocal<RequestPriority> Priority = new();
     private static readonly TimeSpan Window = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan RotationDelay = TimeSpan.FromSeconds(5);
     private readonly Lock _gate = new();
@@ -21,6 +24,7 @@ public class RequestThrottler
     private readonly int _requestsPerMinute = MaximumRequestsPerMinute;
     private readonly TimeProvider _clock;
     private readonly string[] _tokens;
+    private readonly PostgresRequestScheduler? _scheduler;
     private long _pauseStart;
     private TimeSpan _pause;
 
@@ -45,11 +49,31 @@ public class RequestThrottler
             _requestsPerMinute is < 1 or > MaximumRequestsPerMinute))
             throw new InvalidOperationException($"GraphQLSettings:RequestsPerMinute must be an integer from 1 to {MaximumRequestsPerMinute}.");
 
+        _scheduler = PostgresRequestScheduler.Create(config, clock, limit is null ? null : _requestsPerMinute);
         var section = config.GetSection("GraphQLSettings:Bearer");
         _tokens = section.GetChildren().Select(item => item.Value)
             .OfType<string>().Where(token => !string.IsNullOrWhiteSpace(token)).Distinct(StringComparer.Ordinal).ToArray();
         if (_tokens.Length == 0 && !string.IsNullOrWhiteSpace(section.Value)) _tokens = [section.Value];
     }
+
+    public static RequestPriority CurrentPriority => Priority.Value;
+
+    // Set only at trusted operation boundaries. A scoped service may serve both
+    // scheduled and interactive operations, so resolve priority on every send.
+    public static IDisposable UsePriority(RequestPriority priority)
+    {
+        if (!Enum.IsDefined(priority)) throw new ArgumentOutOfRangeException(nameof(priority));
+        var scope = new PriorityScope(Priority.Value);
+        Priority.Value = priority;
+        return scope;
+    }
+
+    private sealed class PriorityScope(RequestPriority previous) : IDisposable
+    {
+        public void Dispose() => Priority.Value = previous;
+    }
+
+    public void Dispose() => _scheduler?.Dispose();
 
     public Session CreateSession(GraphQLHttpClient client, string? preferredToken = null) =>
         new(this, client, !string.IsNullOrWhiteSpace(preferredToken) ? preferredToken :
@@ -58,6 +82,14 @@ public class RequestThrottler
     public Task WaitIfPaused() => WaitIfPaused(CancellationToken.None);
 
     public Task WaitIfPaused(CancellationToken cancellationToken) => WaitForPermit(false, cancellationToken);
+
+    internal bool IsPaused
+    {
+        get
+        {
+            lock (_gate) return _pause > _clock.GetElapsedTime(_pauseStart);
+        }
+    }
 
     // Retained for direct clients. Rotation now belongs to a session, never to mutable HttpClient defaults.
     public Task PauseRequests(GraphQLHttpClient currentClient, IReadOnlySet<string>? exhaustedTokens = null)
@@ -75,6 +107,48 @@ public class RequestThrottler
             if (_pause - _clock.GetElapsedTime(_pauseStart, now) >= duration) return;
             _pauseStart = now;
             _pause = duration;
+        }
+    }
+
+    private async Task Admit(RequestPriority priority, CancellationToken ct)
+    {
+        var started = _clock.GetTimestamp();
+        var outcome = "Rejected";
+        OperationLog.Event("Startgg.Requested", ("Priority", priority));
+        try
+        {
+            if (_scheduler == null)
+                await WaitForPermit(true, ct);
+            else
+                await _scheduler.Acquire(priority, this, ct);
+            ct.ThrowIfCancellationRequested();
+            outcome = "Granted";
+        }
+        catch (OperationCanceledException)
+        {
+            outcome = "Cancelled";
+            throw;
+        }
+        finally
+        {
+            OperationLog.Event("Startgg.Admission", ("Priority", priority), ("Outcome", outcome),
+                ("WaitMs", _clock.GetElapsedTime(started).TotalMilliseconds));
+        }
+    }
+
+    private async Task RateLimited(RequestPriority priority, TimeSpan? requested)
+    {
+        var duration = requested > TimeSpan.Zero ? requested.Value : TimeSpan.FromSeconds(1);
+        Pause(duration);
+        OperationLog.Event("Startgg.Throttled", ("Priority", priority), ("HttpStatusCode", 429),
+            ("RetryAfterMs", duration.TotalMilliseconds));
+        if (_scheduler == null) return;
+        try { await _scheduler.Pause(duration); }
+        catch (Exception ex) when (ex is NpgsqlException or TimeoutException or OperationCanceledException)
+        {
+            // Preserve the upstream exception and local cooldown. Subsequent
+            // requests still require successful admission through PostgreSQL.
+            OperationLog.Event("Startgg.Cooldown", ("Outcome", "PublishFailed"));
         }
     }
 
@@ -129,7 +203,8 @@ public class RequestThrottler
 
         public async Task<GraphQLResponse<T>> SendQueryAsync<T>(GraphQLRequest request, CancellationToken cancellationToken = default)
         {
-            await _owner.WaitForPermit(true, cancellationToken);
+            var priority = CurrentPriority;
+            await _owner.Admit(priority, cancellationToken);
             var token = Volatile.Read(ref _token);
             try
             {
@@ -140,12 +215,12 @@ public class RequestThrottler
             {
                 var retry = ex.ResponseHeaders?.RetryAfter;
                 var requested = retry?.Delta ?? retry?.Date - _owner._clock.GetUtcNow();
-                _owner.Pause(requested > TimeSpan.Zero ? requested.Value : TimeSpan.FromSeconds(1));
+                await _owner.RateLimited(priority, requested);
                 throw;
             }
             catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.TooManyRequests)
             {
-                _owner.Pause(TimeSpan.FromSeconds(1));
+                await _owner.RateLimited(priority, null);
                 throw;
             }
         }

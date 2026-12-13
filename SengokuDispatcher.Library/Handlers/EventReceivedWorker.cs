@@ -4,6 +4,7 @@ using SengokuDispatcher.Library.Factories;
 using SengokuDispatcher.Library.Models.Messaging;
 using SengokuProvider.Library.Models.Common;
 using SengokuProvider.Library.Models.Events;
+using SengokuProvider.Library.Services.Common;
 
 namespace SengokuDispatcher.Library.Handlers;
 
@@ -18,6 +19,8 @@ public class EventReceivedWorker(ILogger<EventReceivedWorker> log, IConfiguratio
 
     private async Task<MessageOutcome> ProcessMessage(IServiceProvider services, ICommand command, CancellationToken ct)
     {
+        // Broker deliveries start a new execution context. Never trust priority from the payload.
+        using var priority = RequestThrottler.UsePriority(RequestPriority.Normal);
         var factory = services.GetRequiredService<IEventHandlerFactory>();
         switch (command)
         {
