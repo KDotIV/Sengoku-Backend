@@ -46,8 +46,9 @@ pwsh ./scripts/LocalDatabase.ps1 -Action Reset
 
 Ctrl+C stops the API hosts, leaving the database available for other local tools. Stop
 preserves its volume. Reset removes only resources with this workspace's ownership labels.
-Changing the package pin never silently replaces an existing database: explicitly reset
-when ready to discard local changes. The port binds only to `127.0.0.1`; the container uses
+Changing the package pin preserves existing databases. To keep an older volume, use
+a [separate state directory for the current pin](#hosted-snapshot-from-5dcef4c).
+Reset only when ready to discard local changes. The port binds only to `127.0.0.1`; the container uses
 a dedicated Docker bridge. That bridge allows outbound networking; the source credentials
 are absent and application delivery transports are captured locally. The producer's scratch
 database uses an internal-only network without published ports. Settings, random credentials, cached artifacts and logs stay
@@ -319,20 +320,6 @@ historical league schedules. The sanitizer removes derived scoring publications
 that can contain names. Expect pending standings until a local publication.
 Do not run the deterministic fixture seed over this dataset.
 
-The [v8 policy package](#junes-010-snapshot-policy) has a new manifest
-even though the snapshot bytes are unchanged. Existing volumes retain their
-original package metadata. Use a separate state directory to keep an older
-volume intact. Run these commands from the repository root in PowerShell 7.4
-or later.
-
-```powershell
-$db = ./scripts/LocalDatabase.ps1 -Action Up -StateDirectory .local-e2e/database-d9b9527-v8
-./tests/Run-LocalTests.ps1 -Snapshot -Serve -Configuration Release -DatabaseSettings $db.SettingsPath
-```
-
-After stopping the hosts, use `./scripts/LocalDatabase.ps1 -Action Stop -StateDirectory .local-e2e/database-d9b9527-v8`
-to stop that database and retain its volume.
-
 ### Junes 010 snapshot policy
 
 On December 13, 2026, the dedicated snapshot reader confirmed Junes markers
@@ -359,16 +346,51 @@ after PostgreSQL 18 restore. A second restore passed all five validation
 categories. Negative checks rejected altered definitions, a disabled trigger,
 missing or future markers, stale policy bytes and residual weekly rows.
 
-The [repository pin](../dev/local-database.lock.json) selects private Azure
-package `sengoku-local-database` version `1.0.0-qa.20261213.1`, manifest
+The first v8 policy release used private Azure package
+`sengoku-local-database` version `1.0.0-qa.20261213.1`, manifest
 SHA-256 `a212e6947b3b5c764df1fee668b147bef81a75e18673bb53c0d9f36228d80980`.
 A fresh download matched all 24 files, including 19 SQL assets and both
 private tools. Only the sanitizer, validator and sanitization evidence
 changed from the [original hosted package](#hosted-snapshot-from-d9b9527).
 The unchanged Junes 009 dataset passed all five validation categories
 after an isolated PostgreSQL 18 restore. The v8 guard rejects a v7 policy
-before QA credential lookup. A separate hosted capture after both hosts
-pass readiness is needed for a fresh schema 010 dataset.
+before QA credential lookup.
+
+### Hosted snapshot from 5dcef4c
+
+The [repository pin](../dev/local-database.lock.json) selects `sengoku-local-database`
+version `1.0.0-ci.1797184798.g5dcef4c58da3da8ce462381d98a8974fd082bbf6`.
+On December 13, 2026, [Provider](https://github.com/KDotIV/Sengoku-Backend/actions/runs/49143953695)
+and [Dispatcher](https://github.com/KDotIV/Sengoku-Backend/actions/runs/49143953745)
+passed QA readiness at that revision. The [snapshot job](https://github.com/KDotIV/Sengoku-Backend/actions/runs/49144716079/job/151179050540)
+captured QA, sanitized it under v8 and verified the Azure DevOps download.
+The 19 SQL assets and both private tools match the first v8 package.
+
+| Verified file | SHA-256 |
+| --- | --- |
+| Manifest | `d8c16867619d3694856a50d540d718e056d8b5b6242fd9f744b25c482430d68c` |
+| Sanitized snapshot | `7ebfe1a383861429f947e8af2db24a76a5b831ee3dd43f29daa2fffe30068815` |
+
+All five validation categories passed on a fresh PostgreSQL 18 restore.
+Run the release validator before the launcher adds `sengoku_local_control`.
+That local metadata changes the schema fingerprint. After startup, use the
+launcher's provenance check. A Docker restart preserved the restore marker,
+Junes markers 001–010, both empty weekly tables and the enabled withdrawal trigger.
+The default launcher with packaged SQL and a separate persistent copy both passed
+host readiness, synthetic Admin login and logout, and reads of 14 historical
+leagues and 315 schedule entries. Standings are pending until locally published.
+
+To preserve a database from a different pin, run these commands from the
+repository root in PowerShell 7.4 or later. Reuse the same state directory on
+subsequent starts.
+
+```powershell
+$db = ./scripts/LocalDatabase.ps1 -Action Up -StateDirectory .local-e2e/database-5dcef4c
+./tests/Run-LocalTests.ps1 -Snapshot -Serve -Configuration Release -DatabaseSettings $db.SettingsPath
+```
+
+After stopping the hosts, use `./scripts/LocalDatabase.ps1 -Action Stop -StateDirectory .local-e2e/database-5dcef4c`
+to stop that database and retain its volume.
 
 ### Snapshot policy requirements
 
