@@ -96,6 +96,13 @@ if (validateDatabase)
     return;
 }
 string[] localMigrations = ["004_league_scoring.sql", "005_CatalogIntegrity.sql", "006_PlayerIntakeOutbox.sql", "007_RequestScheduler.sql"];
+// The first Junes 010 snapshot predates the optional Worker projection. Do not
+// install it into a database that has only the original private SQL bundle.
+const string bracketCatalogMigration = "008_JunesBracketCatalog.sql";
+var bracketCatalogPath = Path.Combine("database/migrations", bracketCatalogMigration);
+var hasBracketCatalog = File.Exists(bracketCatalogPath);
+if (hasBracketCatalog)
+    localMigrations = [.. localMigrations, bracketCatalogMigration];
 // Fail before applying any migrations if the artifact predates a required contract.
 foreach (var migration in localMigrations)
 {
@@ -144,8 +151,14 @@ if (!snapshot)
     await db.ExecuteAsync(await File.ReadAllTextAsync("database/migrations/005_CatalogIntegrity.sql"), commandTimeout: 90);
     await db.ExecuteAsync(await File.ReadAllTextAsync("database/migrations/006_PlayerIntakeOutbox.sql"), commandTimeout: 90);
     await db.ExecuteAsync(await File.ReadAllTextAsync("database/migrations/007_RequestScheduler.sql"), commandTimeout: 90);
+    if (hasBracketCatalog)
+        await db.ExecuteAsync(await File.ReadAllTextAsync(bracketCatalogPath), commandTimeout: 90);
     if (!serve)
     {
+        if (hasBracketCatalog)
+            await JunesBracketCatalogChecks.Run(db);
+        else
+            Console.WriteLine("SKIP Junes bracket catalog v1 (private migration 008 unavailable).");
         await RequestSchedulerChecks.Run(connection);
         await CatalogIntakeChecks.Run(connection);
         await PlayerIntakeOutboxChecks.Run(connection);

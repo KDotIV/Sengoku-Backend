@@ -83,7 +83,7 @@ passed hosted regression, synthetic session-handoff and CodeQL checks. The priva
 database job was skipped for the PR; isolated Docker/PostgreSQL/HTTPS passed locally.
 
 Local database scaffolding uses a persistent PostgreSQL 18 Docker volume backed by the
-[pinned private Azure snapshot](local-database-artifacts.md#hosted-snapshot-from-5dcef4c). Tests use fresh databases and the same
+[pinned private Azure snapshot](local-database-artifacts.md#junes-011-snapshot-policy). Tests use fresh databases and the same
 artifact's SQL assets. Scaffold commit `69323d4` and scoring commit `99e7e06` are on
 master; both revisions passed hosted checks and matching QA deployments. The
 [one-time bootstrap](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47724015248)
@@ -129,6 +129,28 @@ Revision `ee6bc27` superseded the earlier ten-day cutoff on QA. Readiness alone
 does not confirm fresh editions for each game.
 Junes owns the [Watch Guide QA schedule](https://github.com/KDotIV/Sengoku-Junes/blob/c86ec2a324acf78e73212d2501bc86e302e1b267/docs/watch-guide-demo.md)
 and its polling controls. This Backend change leaves those controls untouched.
+
+The [Junes bracket catalog v1 handoff](junes-bracket-catalog.md) records the
+seven-day Guide's Worker-only lookup, including historical IDs and same-game
+siblings. The [v9 package](local-database-artifacts.md#junes-bracket-catalog-rollout)
+introduced Backend migration 008 in `1.0.0-qa.20261213.2`.
+All 25 downloaded files matched. On December 13, the owner applied the QA
+grants and reported a successful direct catalog runtime probe. Backend and
+Junes independently [verified effective access](junes-bracket-catalog.md#qa-verification-on-december-13)
+at 19:21 UTC on Junes 010. Junes later reported Worker `bcdea58` on QA
+with eight fresh guide projections at 19:29 UTC.
+
+After the owner granted the three missing Junes 011 reads, the QA snapshot
+login verified all 81 table and 14 sequence reads at 19:36 UTC on December 13.
+The [v10 package](local-database-artifacts.md#junes-011-snapshot-policy)
+is published and pinned at `1.0.0-qa.20261213.3`. All 25 downloaded files
+matched. It carries the revalidated Junes 010 dump. A fresh hosted 011
+capture still needs the new pin and matching tooling on `master`.
+
+Bracket format, online region
+and actual completion times are unknown in Backend storage. A stored status
+has no independent observation time. Junes reconciles exact provider evidence
+and owns the schedule and playback decisions.
 
 The [player outbox and recovery procedure](service-bus-ingestion-audit.md#rollout-and-reconciliation)
 requires private migration 006 before either new writer runs. On `afef8ef`,
@@ -224,10 +246,10 @@ and 14 sequence reads after the owner granted access to the two Junes 010
 tables. The [Junes 010 snapshot policy](local-database-artifacts.md#junes-010-snapshot-policy)
 first shipped in `1.0.0-qa.20261213.1` with the earlier Junes 009 dataset.
 [PR #26](https://github.com/KDotIV/Sengoku-Backend/pull/26) deployed both QA
-hosts at `5dcef4c`. The repository now pins the [fresh Junes 010 capture](local-database-artifacts.md#hosted-snapshot-from-5dcef4c)
+hosts at `5dcef4c`. Both v9 and v10 reuse the [Junes 010 capture](local-database-artifacts.md#hosted-snapshot-from-5dcef4c)
 from that release. The v8 checks passed on the restored dump. Docker startup,
 restart, both hosts, synthetic Admin authentication and historical schedules
-passed locally. Use the linked separate-volume instructions to keep older data.
+passed locally. Use a [separate volume](local-database-artifacts.md#preserve-an-older-docker-volume) to keep older data.
 
 The [P1 intake safeguards](service-bus-ingestion-audit.md#december-12-p1-intake-safeguards)
 deployed with `ee6bc27`. Each delivery gets a new scope, with no prefetch and a shared Start.gg

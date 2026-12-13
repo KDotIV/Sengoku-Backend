@@ -116,7 +116,8 @@ The full local workflow exercises actual parent/address transactions, child iden
 validation, online/hybrid attendance, malformed captures, rollback and concurrent venue
 reuse in a disposable database. Legacy nullable fixture rows are seeded before the
 migration's `NOT VALID` guards. New writes remain constrained. Snapshot serve mode applies
-004 through 007 without seeding over the restored dataset. Disposable tests verify
+004 through 007 and, when present, [008 for the Junes bracket catalog](junes-bracket-catalog.md)
+without seeding over the restored dataset. Disposable tests verify
 shared scheduling, priority allocation and cooldowns across independent clients.
 The disposable suite also checks
 job rollback, targeted recovery, sender timeouts, competing leases, duplicate receipts,
