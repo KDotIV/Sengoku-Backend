@@ -6,9 +6,10 @@ one game. Backend owns the read contract. Junes owns exact media matching,
 online competition rules, broadcast evidence, corrections to its schedule and
 playback rotation across 3 PM. See the [Junes planning handoff](https://github.com/KDotIV/Sengoku-Junes/blob/dbbd500/docs/watch-guide-week.md#backend-data-handoff).
 
-**Release status on December 13, 2026.** The [verified private package](local-database-artifacts.md#junes-011-snapshot-policy)
-`1.0.0-qa.20261213.3` includes Backend migration `008_JunesBracketCatalog.sql`
-and the v10 snapshot policy. Its sanitized Junes 010 dump predates Backend 008.
+**Release status on December 13, 2026.** The [pinned Junes 011 snapshot](local-database-artifacts.md#hosted-snapshot-from-24d1ba0)
+from `24d1ba0` includes the Backend 008 function and v10 sanitization policy.
+The local Docker checks verified the parent, bracket and game mapping before
+and after restart. Snapshot serve mode reapplies the packaged migration.
 The [QA grants and runtime check](#qa-verification-on-december-13) passed
 on Junes 010. Do not repeat the installation on this database.
 

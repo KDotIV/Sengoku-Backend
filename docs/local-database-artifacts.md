@@ -455,15 +455,48 @@ tests rejected residual rows in each table, schema drift, altered security,
 disabled triggers, collation changes and unexpected version markers. The grant
 rehearsal covered partial grants, repeated runs, rollback and denied privileges.
 
-The [repository pin](../dev/local-database.lock.json) selects the private
-Azure DevOps package `sengoku-local-database` version `1.0.0-qa.20261213.3`.
+The first v10 release was the private Azure DevOps package
+`sengoku-local-database` version `1.0.0-qa.20261213.3`.
 The manifest SHA-256 is `8829ae77118ffbddec625dd4b4b53fcfb29206416d117d17e3cb57b056b9b7eb`.
 All 25 files in a fresh download matched the reviewed package. A clean import
 verified 20 SQL assets and both private tools. Compared with v9, only the
 sanitizer, validator and validation evidence changed in the manifest inventory.
 The [sanitized Junes 010 dump](#hosted-snapshot-from-5dcef4c) passed the new
-validator on a fresh PostgreSQL 18 restore. The next hosted QA capture needs
-the v10 pin and matching tooling on `master` to produce an 011 dataset.
+validator on a fresh PostgreSQL 18 restore.
+
+### Hosted snapshot from 24d1ba0
+
+The [repository pin](../dev/local-database.lock.json) selects the private
+Azure DevOps package `sengoku-local-database` version
+`1.0.0-ci.1797191489.g24d1ba0ffc65319f30f260e70900d13d4d88e950`.
+On December 13, 2026, [Provider](https://github.com/KDotIV/Sengoku-Backend/actions/runs/49155858154)
+and [Dispatcher](https://github.com/KDotIV/Sengoku-Backend/actions/runs/49155858199)
+reported ready on the same merge revision. The [snapshot job](https://github.com/KDotIV/Sengoku-Backend/actions/runs/49156577417/job/151216826721)
+captured QA read-only, sanitized the restore under v10, published the package
+and verified the download. The [second deployment trigger](https://github.com/KDotIV/Sengoku-Backend/actions/runs/49156580550/job/151219101103)
+reused that version.
+
+| Verified file | SHA-256 |
+| --- | --- |
+| Manifest | `0e1575c83d044b9d4509ca74bc7e9486ee6235867ecb6ae9f00c8199ece43ecf` |
+| Sanitized snapshot | `8e269dc1a5b87c86339418e7e1868604da38e8f210d30799a8249c826277ed9d` |
+
+All 25 files fetched through the pin matched the independent release download.
+Only the dump and validation evidence changed from the first v10 package.
+A fresh PostgreSQL 18 restore passed all five validation checks. Before and
+after Docker restart, the persistent copy retained its restore marker, Junes
+versions 001–011, three enabled protection triggers and zero rows in both
+weekly tables and all three review tables. Backend 008 returned the stored
+parent, child and game for a sampled bracket.
+
+The default launcher in a clean copy verified all 20 packaged SQL assets.
+A separate volume in the working checkout preserved a local migration 005
+override. Both runs passed Provider and Dispatcher readiness, internal
+authentication checks, synthetic Admin sign-in and logout, and historical
+reads for 14 leagues and 315 schedule entries. No league was currently
+available in the date-filtered response. Standings remain pending until
+published locally. The checks used synthetic Start.gg responses and captured
+outbound deliveries.
 
 ### Preserve an older Docker volume
 
@@ -472,11 +505,11 @@ repository root in PowerShell 7.4 or later. Reuse the same state directory on
 subsequent starts.
 
 ```powershell
-$db = ./scripts/LocalDatabase.ps1 -Action Up -StateDirectory .local-e2e/database-5dcef4c-v10
+$db = ./scripts/LocalDatabase.ps1 -Action Up -StateDirectory .local-e2e/database-24d1ba0
 ./tests/Run-LocalTests.ps1 -Snapshot -Serve -Configuration Release -DatabaseSettings $db.SettingsPath
 ```
 
-After stopping the hosts, use `./scripts/LocalDatabase.ps1 -Action Stop -StateDirectory .local-e2e/database-5dcef4c-v10`
+After stopping the hosts, use `./scripts/LocalDatabase.ps1 -Action Stop -StateDirectory .local-e2e/database-24d1ba0`
 to stop that database and retain its volume.
 
 ### Snapshot policy requirements
