@@ -115,6 +115,9 @@ try {
     Remove-Item (Join-Path $assets 'migrations/005_CatalogIntegrity.sql')
     Rejected { Assert-SnapshotRequiredAssets $assets } '005_CatalogIntegrity.sql'
     Set-Content (Join-Path $assets 'migrations/005_CatalogIntegrity.sql') '-- Synthetic catalog migration.'
+    Remove-Item -LiteralPath (Join-Path $assets 'migrations/007_RequestScheduler.sql')
+    Rejected { Assert-SnapshotRequiredAssets $assets } '007_RequestScheduler.sql'
+    Set-Content -LiteralPath (Join-Path $assets 'migrations/007_RequestScheduler.sql') -Value '-- Synthetic scheduler migration.'
     $dump=Join-Path $work 'source.dump'; [IO.File]::WriteAllText($dump,'PGDMPmetadata-test')
     $evidence=Join-Path $work 'evidence.json'
     @{formatVersion=1;datasetKind='sanitized-qa';policyVersion='qa-local-v1';sourceRevision=('a'*40);snapshotSha256=(Get-FileHash $dump).Hash.ToLowerInvariant();postgresMajor=18;validatedAt=[DateTimeOffset]::UtcNow.ToString('O');
@@ -162,7 +165,7 @@ try {
     Copy-Item -LiteralPath $assets -Destination (Join-Path $captureWork 'database') -Recurse
     $preparedPath=Join-Path $captureWork 'prepared.json'
     $prepared=@{version='1.2.3';sourceRevision=('a'*40);databaseRoot=(Join-Path $captureWork 'database')}
-    $reviewedPolicy='qa-schema-20261212-scheduler-v5'
+    $reviewedPolicy='qa-schema-20261212-junes9-v7'
     $script:policyManifest=$package.Manifest
     function Get-QaSnapshotPolicyManifest { return $script:policyManifest }
     $script:captureCommands=@(); $script:producerFails=$false; $script:captureFailure=$null
@@ -220,28 +223,27 @@ try {
         throw 'Unexpected external command in capture test.'
     }
     foreach ($policy in @($null,'',42,'qa-schema-20261206-v1','qa-schema-20261207-catalog-v2',
-            'qa-schema-20261212-player-outbox-v3','qa-schema-20261212-junes7-v4','qa-schema-unreviewed-v5',$reviewedPolicy.ToUpperInvariant())) {
+            'qa-schema-20261212-player-outbox-v3','qa-schema-20261212-junes7-v4','qa-schema-20261212-scheduler-v5',
+            'qa-schema-20261212-junes9-v6','qa-schema-unreviewed-v7',$reviewedPolicy.ToUpperInvariant())) {
         if ($null -ne $policy) { $prepared.policyVersion=$policy }
         $prepared | ConvertTo-Json | Set-Content $preparedPath
-        Rejected { Invoke-QaSnapshotCapture '1.2.3' ('a'*40) $captureWork } 'reviewed private policy covering Junes replay data'
+        Rejected { Invoke-QaSnapshotCapture '1.2.3' ('a'*40) $captureWork } 'reviewed private policy covering Junes 009'
         Assert ($readyCalls -eq 0 -and $captureCommands.Count -eq 0) 'Unusable policies must stop before readiness, Key Vault and Docker.'
     }
     $prepared.policyVersion=$reviewedPolicy
     $prepared | ConvertTo-Json | Set-Content $preparedPath
+    $script:policyManifest.sanitization.policyVersion='qa-schema-20261212-junes9-v6'
     Rejected { Invoke-QaSnapshotCapture '1.2.3' ('a'*40) $captureWork } 'does not match the reviewed database artifact'
     $script:policyManifest.sanitization.policyVersion=$reviewedPolicy
     $allFiles=$script:policyManifest.files
     $script:policyManifest.files=@($allFiles | Where-Object path -CNE 'database/migrations/007_RequestScheduler.sql')
-    Rejected { Assert-QaSnapshotPolicy $prepared $prepared.databaseRoot } 'reviewed private policy'
-    $script:policyManifest.sanitization.policyVersion='qa-schema-20261212-junes7-v4'
-    Assert-QaSnapshotPolicy ([pscustomobject]@{policyVersion='qa-schema-20261212-junes7-v4'}) $prepared.databaseRoot
+    Rejected { Invoke-QaSnapshotCapture '1.2.3' ('a'*40) $captureWork } '007_RequestScheduler.sql'
     $script:policyManifest.files=$allFiles
-    $script:policyManifest.sanitization.policyVersion=$reviewedPolicy
-    foreach ($name in 'sanitize.sql','validate.sql') {
-        $file=Join-Path $prepared.databaseRoot "local/$name"
+    foreach ($name in 'local/sanitize.sql','local/validate.sql','migrations/007_RequestScheduler.sql') {
+        $file=Join-Path $prepared.databaseRoot $name
         Add-Content -LiteralPath $file '-- simulated change after prepare'
-        Rejected { Invoke-QaSnapshotCapture '1.2.3' ('a'*40) $captureWork } 'policy SQL does not match the pinned manifest'
-        Copy-Item -LiteralPath (Join-Path $assets "local/$name") -Destination $file -Force
+        Rejected { Invoke-QaSnapshotCapture '1.2.3' ('a'*40) $captureWork } "SQL does not match the pinned manifest for $name"
+        Copy-Item -LiteralPath (Join-Path $assets $name) -Destination $file -Force
     }
     Assert ($readyCalls -eq 0 -and $captureCommands.Count -eq 0) 'A substituted policy must fail before hitting QA, the vault or Docker.'
     foreach ($code in @(204,302,403,503,0)) {

@@ -168,25 +168,21 @@ function Get-QaSnapshotPolicyManifest {
 }
 
 function Assert-QaSnapshotPolicy($Prepared, [string] $Assets) {
-    # The verified repository pin selects exactly one acceptable policy. Never
-    # let a prepared directory select the older policy for a scheduler package.
-    $manifest=Get-QaSnapshotPolicyManifest
-    $reviewed=if ($manifest.files.path -ccontains 'database/migrations/007_RequestScheduler.sql') {
-        'qa-schema-20261212-scheduler-v5'
-    } else { 'qa-schema-20261212-junes7-v4' }
+    $reviewed='qa-schema-20261212-junes9-v7'
     $policy=$Prepared.PSObject.Properties['policyVersion']
     if (!$policy -or $policy.Value -isnot [string] -or $policy.Value -cne $reviewed) {
-        throw 'QA capture requires a reviewed private policy covering Junes replay data and tournament inventory.'
+        throw 'QA capture requires a reviewed private policy covering Junes 009 recordings, replay history, VIP discovery, tournament inventory and scheduler state.'
     }
+    $manifest=Get-QaSnapshotPolicyManifest
     if ($manifest.datasetKind -cne 'sanitized-qa' -or $manifest.sanitization.policyVersion -cne $reviewed) {
         throw 'Prepared policy does not match the reviewed database artifact.'
     }
-    foreach ($name in @('sanitize.sql','validate.sql')) {
-        $entry=@($manifest.files | Where-Object path -CEQ "database/local/$name")
-        $file=Resolve-LocalArtifactFile $Assets "local/$name"
+    foreach ($name in @('local/sanitize.sql','local/validate.sql','migrations/007_RequestScheduler.sql')) {
+        $entry=@($manifest.files | Where-Object path -CEQ "database/$name")
+        $file=Resolve-LocalArtifactFile $Assets $name
         if ($entry.Count -ne 1 -or !(Test-Path -LiteralPath $file -PathType Leaf) -or
             (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash -ne $entry[0].sha256) {
-            throw 'Private snapshot policy SQL does not match the pinned manifest.'
+            throw "Private snapshot SQL does not match the pinned manifest for $name."
         }
     }
 }

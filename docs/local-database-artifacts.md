@@ -72,17 +72,18 @@ creates a fresh disposable database for deterministic regression and HTTP workfl
 does not run those workflows over the persistent QA-shaped snapshot. Snapshot serve mode
 checks its restore marker and settings, skips the fixed-ID fixture seed, and uses the
 synthetic account supplied by the private sanitization policy. Starting the current backend
-applies repeatable migrations 004 (scoring), 005 (catalog) and 006 (player intake outbox)
-to the verified local copy. The read-only provenance preflight does not apply migrations.
+applies repeatable migrations 004 (scoring), 005 (catalog), 006 (player intake outbox)
+and 007 (shared scheduler) to the verified local copy. The read-only provenance
+preflight does not apply migrations.
 
 Hydration adds missing SQL files and preserves different existing local files, reporting
 them as overrides. This protects in-progress migrations. A newer
 artifact does not overwrite those files: review the reported differences when upgrading.
 Database-only `LocalDatabase.ps1 -Action Up` restores the artifact schema. The backend
-launcher applies only the three migrations listed above, including
+launcher applies only the four migrations listed above, including
 preserved local overrides, and reports their hashes. Other migrations require an explicit local
 application and testing against fresh databases. Reset restores the artifact schema.
-The next backend start reapplies migrations 004 through 006. Deployment migrations remain separate.
+The next backend start reapplies migrations 004 through 007. Deployment migrations remain separate.
 
 ### Player intake outbox release prerequisites
 
@@ -103,7 +104,9 @@ schema and its tested upgrade. The [schema 7 policy review](#junes-schema-7-snap
 also covers the QA variant of 005. See the [006 rollout and
 reconciliation guide](service-bus-ingestion-audit.md#rollout-and-reconciliation).
 
-On an existing checkout, compare the two installed private scripts and the two
+### Upgrading an existing checkout
+
+Compare the two installed private scripts and the two
 `database/local` policies with the prior verified package before refreshing them.
 Preserve any edits. Set aside verified old copies outside the asset directories,
 then run `Sync-PrivateDatabaseTools.ps1` and `Sync-LocalDatabaseArtifact.ps1` from
@@ -175,8 +178,7 @@ The existing verified package remains usable.
 
 On December 12, 2026 the private Azure DevOps feed `sengoku-private` received
 `sengoku-local-database` version `1.0.0-qa.20261212.3` with policy
-`qa-schema-20261212-junes7-v4`. The [repository lock](../dev/local-database.lock.json)
-pins manifest SHA-256
+`qa-schema-20261212-junes7-v4`. The manifest SHA-256 was
 `1ded06643f9c6e275d1bf3269c24f4379bd154e277f0167932bbe6f886abd718`.
 All 23 files matched the reviewed package on a fresh download. A clean import
 installed 18 SQL assets and both private tools. The capture preflight accepted
@@ -215,37 +217,88 @@ the pin and accepted version together.
 
 ### Scheduler migration 007
 
-The private candidate `1.0.0-qa.20261212.4` is staged locally for review.
-Its manifest SHA-256 is
+On December 12, 2026 the private Azure DevOps feed `sengoku-private` received
+`sengoku-local-database` version `1.0.0-qa.20261212.4`. Its manifest SHA-256 was
 `088eea3011afadd289b7b478fee4a00a402c93fa19a8d4f02c3454889c26d143`.
-The repository still pins `.3`. The candidate adds Backend migration
-`007_RequestScheduler.sql` to the 18 existing SQL assets and updates both
-private tools. The sanitized dump is byte-identical to the previous one.
-Importing the package alone does not migrate a database.
+All 24 files matched the reviewed package on a fresh download. A clean import
+installed 19 SQL assets, including Backend migration `007_RequestScheduler.sql`,
+and both updated private tools. The sanitized dump is byte-identical to the
+previous one. Existing volumes retain their original pin and data. Follow
+the [upgrade instructions](#upgrading-an-existing-checkout) to
+preserve any local tool and policy edits.
 
-With 007 in the verified manifest, capture requires policy
-`qa-schema-20261212-scheduler-v5`. The previous layout still requires v4.
+This version introduced policy `qa-schema-20261212-scheduler-v5`. The capture script
+checks both policy files and migration 007 against the pinned manifest before accessing QA.
 Both the scheduler state and queued tickets are transient. The sanitizer
 clears both tables and independent validation rejects residual rows. Isolated
 PostgreSQL 16.15 and 18 tests covered the migration, rate and cooldown sharing,
-sanitization, a second restore and rejection of schema drift. A clean package
-import and export round trip passed. No QA migration or publication was performed
-for this candidate.
+sanitization, a second restore and rejection of schema drift. The local launcher
+and integration suite require 007. Publication did not apply it to QA.
 
-Before [enabling shared scheduling](service-bus-ingestion-audit.md#enabling-the-shared-scheduler),
-coordinate the following steps with the snapshot release.
+### Junes schema 9 and scheduler grants
 
-1. After approval, publish the reviewed private bytes and verify a fresh download
-   before updating the repository pin. Require 007 in the local launcher and
-   integration checks when the pin changes. Until then an older import skips
-   the scheduler integration checks explicitly.
-2. Apply 007 with scheduling disabled. Grant the snapshot reader `SELECT` on
+The owner reported applying Backend 007 and the corrected scheduler grants on QA.
+The first grant attempt stopped before issuing grants because it expected Junes schema 7. The
+[Junes deployment record](https://github.com/KDotIV/Sengoku-Junes/blob/d689426/docs/worker-azure-deployment.md#vip-discovery-rollout)
+confirms that QA advanced to schema 9. Do not replay the Backend migration.
+
+1. With [shared scheduling](service-bus-ingestion-audit.md#enabling-the-shared-scheduler)
+   disabled, verify the snapshot reader has `SELECT` on
    both scheduler tables. Restricted Provider and Dispatcher roles need only
    `EXECUTE` on the acquire, cancel and pause functions for scheduling.
-3. Check the reader and application privileges independently. The local role
+2. Check the reader and application privileges independently. The local role
    rehearsal used synthetic grants. Verify inherited privileges and the legacy
    `online_event_catalog_intake(jsonb)` permissions before changing host logins.
-   Verify hosted capture and restore against the migrated schema.
+
+### Junes 009 snapshot policy
+
+The [repository lock](../dev/local-database.lock.json) pins private Azure
+package `sengoku-local-database` version `1.0.0-qa.20261212.6` with policy
+`qa-schema-20261212-junes9-v7` and manifest SHA-256
+`f2d615729829b4ca2099b09c392a6f8fd89b702e12e960fef8c8c0c51c18db0c`.
+On December 12, 2026 a fresh download matched all 24 reviewed files.
+A clean import installed 19 SQL assets and both private tools. Only the
+sanitizer, validator and validation evidence changed in the manifest inventory.
+The previously sanitized dump passed independent restore validation and remains
+byte-identical. This release contains no new QA data. The prior dataset does
+not include the new Junes tables.
+
+The earlier `1.0.0-qa.20261212.5` policy only recognized the LF rehearsal
+of Junes 009. QA stores CRLF in seven Junes routines and three scheduler
+routines. These bytes survive the PostgreSQL 18 restore. An isolated replay
+of those ten changes matched the complete QA catalog hash from a read-only
+metadata check. The reader scripts and v7 policy each recognize two exact
+Junes 009 fingerprints for their respective PostgreSQL versions. They preserve
+byte-level checks on all definitions and require Junes markers 001–009.
+Earlier approved layouts retain their own marker checks. The
+sanitizer clears daily and VIP recordings, first and last airtime, replay
+ownership and VIP discovery results. It clears both VIP child tables in the
+same statement as their parent. The independent validator rejects residual
+rows in all five tables and either derived view. Catalog relationships and
+schema markers survive. Local channels remain disabled.
+
+Isolated tests reconstructed 1,740 definitions on PostgreSQL 16.15 and matched
+2,119 definitions after a PostgreSQL 18 restore. A restricted reader exported
+populated synthetic data. A second restore passed all five validation categories.
+Negative tests covered individual contaminated tables, missing and future
+markers, unexpected columns, stale policies and altered SQL.
+
+On December 12, 2026 at 10:42 PM Eastern, a direct TLS session as
+`sengoku_qa_snapshot_reader` passed the post-grant checks on QA PostgreSQL
+16.15. The reader had all 76 table and 14 sequence reads, including the
+five Junes tables and both scheduler tables. None of the five views were
+readable. The schema, role defaults, ownership and privilege checks passed.
+Both read-only transactions rolled back. A fresh hosted capture remains
+unverified.
+
+For future repairs, if the old fingerprint check failed, run
+`ROLLBACK;` in the failed pgAdmin tab and reopen the corrected private
+scripts from disk. Connect directly to `qa` as database owner, review the target and
+grant only missing `SELECT` privileges on `junes.daily_recording`,
+`junes.daily_replay_owner`, `junes.replay_airtime`, `junes.vip_discovery`
+and `junes.vip_recording`. Run the owner check, then verify a fresh direct
+`sengoku_qa_snapshot_reader` session. No view, routine or application grants
+are needed. If the schema differs, review the difference before proceeding.
 
 ### Snapshot policy requirements
 
