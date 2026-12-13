@@ -143,7 +143,7 @@ function Assert-LocalArtifactEvidence([hashtable] $Evidence, [hashtable] $Manife
         if (!$Evidence.ContainsKey($key)) { throw 'Snapshot validation evidence is incomplete.' }
     }
     if ($Evidence.formatVersion -ne 1 -or $Evidence.datasetKind -ne $Manifest.datasetKind -or
-        $Evidence.policyVersion -ne $Manifest.sanitization.policyVersion -or
+        $Evidence.policyVersion -isnot [string] -or $Evidence.policyVersion -cne $Manifest.sanitization.policyVersion -or
         $Evidence.sourceRevision -ne $Manifest.sourceRevision -or $Evidence.snapshotSha256 -cne $SnapshotHash -or
         $Evidence.postgresMajor -ne 18) { throw 'Snapshot validation evidence does not match this artifact.' }
     $validationText = if ($Evidence.validatedAt -is [DateTime]) { $Evidence.validatedAt.ToString('o') } else { [string]$Evidence.validatedAt }
@@ -191,7 +191,8 @@ function Test-LocalDatabaseArtifact {
     }
     if ($ExpectedVersion -and $manifest.packageVersion -cne $ExpectedVersion) { throw 'The artifact package version does not match the requested version.' }
     if ($manifest.sanitization -isnot [hashtable] -or !$manifest.sanitization.ContainsKey('policyVersion') -or
-        $manifest.sanitization.policyVersion -notmatch '^[a-z0-9][a-z0-9._-]{0,99}$' -or
+        $manifest.sanitization.policyVersion -isnot [string] -or
+        $manifest.sanitization.policyVersion -cnotmatch '^[a-z0-9][a-z0-9._-]{0,99}$' -or
         !$manifest.sanitization.ContainsKey('evidenceFile') -or $manifest.sanitization.evidenceFile -cne 'sanitization.json') {
         throw 'Artifact sanitization policy and evidence are required.'
     }
@@ -216,6 +217,10 @@ function Test-LocalDatabaseArtifact {
         if ($relative -ceq 'snapshot.dump') { $snapshotHash = $file.sha256 }
     }
     if (!$seen.Contains('snapshot.dump') -or !$seen.Contains('sanitization.json')) { throw 'Artifact snapshot and validation evidence are required.' }
+    if ($manifest.sanitization.policyVersion -cin @('qa-schema-20261213-bracket-v9','qa-schema-20261213-junes11-v10') -and
+        @($manifest.files | Where-Object { $_.path -ceq 'database/migrations/008_JunesBracketCatalog.sql' -and $_.size -gt 0 }).Count -ne 1) {
+        throw 'The bracket catalog package requires private migration 008_JunesBracketCatalog.sql.'
+    }
     foreach ($item in @($entries | Where-Object { !$_.PSIsContainer })) {
         $relative = [IO.Path]::GetRelativePath($packageRoot, $item.FullName).Replace('\','/')
         if ($relative -cne 'manifest.json' -and !$seen.Contains($relative)) { throw 'Artifact contains a file outside its checked inventory.' }

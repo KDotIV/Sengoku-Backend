@@ -124,6 +124,11 @@ try {
     $schedulerBundle=Expand-PrivateBootstrapSecret (Compress-TestManifest $catalogBundle)
     $schedulerPackage=New-PrivateBootstrapPackage $schedulerBundle (Join-Path $testRoot 'scheduler') $version $revision
     Assert ($schedulerPackage.Manifest.files.Count -eq 18 -and $schedulerPackage.Manifest.files.path -ccontains 'database/migrations/007_RequestScheduler.sql') 'Preserve the scheduler migration without breaking older exports.'
+    $brackets = $catalogBundle.Clone()
+    $brackets['database/migrations/008_JunesBracketCatalog.sql']='-- Optional read-only Junes bracket projection.'
+    $bracketBundle=Expand-PrivateBootstrapSecret (Compress-TestManifest $brackets)
+    $bracketPackage=New-PrivateBootstrapPackage $bracketBundle (Join-Path $testRoot 'brackets') $version $revision
+    Assert ($bracketPackage.Manifest.files.Count -eq 19 -and $bracketPackage.Manifest.files.path -ccontains 'database/migrations/008_JunesBracketCatalog.sql') 'Preserve the optional bracket catalog contract.'
     $unknown=$catalogBundle.Clone()
     $unknown.Remove('database/migrations/006_PlayerIntakeOutbox.sql')
     $unknown['database/migrations/006_Unknown.sql']='-- Unreviewed migration.'

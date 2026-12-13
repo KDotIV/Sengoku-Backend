@@ -168,16 +168,29 @@ function Get-QaSnapshotPolicyManifest {
 }
 
 function Assert-QaSnapshotPolicy($Prepared, [string] $Assets) {
-    $reviewed='qa-schema-20261213-junes10-v8'
+    # Only the original Junes 010 package predates the bracket catalog.
+    # The private SQL checks the exact schema versions reviewed for each policy.
+    $baseline='qa-schema-20261213-junes10-v8'
+    $catalogPolicies=@('qa-schema-20261213-bracket-v9','qa-schema-20261213-junes11-v10')
     $policy=$Prepared.PSObject.Properties['policyVersion']
-    if (!$policy -or $policy.Value -isnot [string] -or $policy.Value -cne $reviewed) {
-        throw 'QA capture requires a reviewed private policy covering Junes 010 weekly schedules and bracket evidence, recordings, replay history, VIP discovery, tournament inventory and scheduler state.'
+    if (!$policy -or $policy.Value -isnot [string] -or
+        ($policy.Value -cne $baseline -and $policy.Value -cnotin $catalogPolicies)) {
+        throw 'QA capture requires a reviewed private policy covering Junes 010 weekly schedules or Junes 011 source reviews.'
     }
     $manifest=Get-QaSnapshotPolicyManifest
-    if ($manifest.datasetKind -cne 'sanitized-qa' -or $manifest.sanitization.policyVersion -cne $reviewed) {
+    if ($manifest.datasetKind -cne 'sanitized-qa' -or $manifest.sanitization.policyVersion -isnot [string] -or
+        $manifest.sanitization.policyVersion -cne $policy.Value) {
         throw 'Prepared policy does not match the reviewed database artifact.'
     }
-    foreach ($name in @('local/sanitize.sql','local/validate.sql','migrations/007_RequestScheduler.sql')) {
+    $required=@('local/sanitize.sql','local/validate.sql','migrations/007_RequestScheduler.sql')
+    $projection='migrations/008_JunesBracketCatalog.sql'
+    if ($policy.Value -cin $catalogPolicies) {
+        $required+=$projection
+    } elseif ($manifest.files.path -contains "database/$projection" -or
+              (Test-Path -LiteralPath (Resolve-LocalArtifactFile $Assets $projection))) {
+        throw 'Migration 008 requires the reviewed bracket catalog policy.'
+    }
+    foreach ($name in $required) {
         $entry=@($manifest.files | Where-Object path -CEQ "database/$name")
         $file=Resolve-LocalArtifactFile $Assets $name
         if ($entry.Count -ne 1 -or !(Test-Path -LiteralPath $file -PathType Leaf) -or

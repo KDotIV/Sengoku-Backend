@@ -47,7 +47,7 @@ pwsh ./scripts/LocalDatabase.ps1 -Action Reset
 Ctrl+C stops the API hosts, leaving the database available for other local tools. Stop
 preserves its volume. Reset removes only resources with this workspace's ownership labels.
 Changing the package pin preserves existing databases. To keep an older volume, use
-a [separate state directory for the current pin](#hosted-snapshot-from-5dcef4c).
+a [separate state directory for the current pin](#preserve-an-older-docker-volume).
 Reset only when ready to discard local changes. The port binds only to `127.0.0.1`; the container uses
 a dedicated Docker bridge. That bridge allows outbound networking; the source credentials
 are absent and application delivery transports are captured locally. The producer's scratch
@@ -74,17 +74,18 @@ does not run those workflows over the persistent QA-shaped snapshot. Snapshot se
 checks its restore marker and settings, skips the fixed-ID fixture seed, and uses the
 synthetic account supplied by the private sanitization policy. Starting the current backend
 applies repeatable migrations 004 (scoring), 005 (catalog), 006 (player intake outbox)
-and 007 (shared scheduler) to the verified local copy. The read-only provenance
-preflight does not apply migrations.
+and 007 (shared scheduler) to the verified local copy. It also applies
+[008 (Junes bracket catalog)](junes-bracket-catalog.md) when present.
+The read-only provenance preflight does not apply migrations.
 
 Hydration adds missing SQL files and preserves different existing local files, reporting
 them as overrides. This protects in-progress migrations. A newer
 artifact does not overwrite those files: review the reported differences when upgrading.
 Database-only `LocalDatabase.ps1 -Action Up` restores the artifact schema. The backend
-launcher applies only the four migrations listed above, including
+launcher applies the migrations listed above, including
 preserved local overrides, and reports their hashes. Other migrations require an explicit local
 application and testing against fresh databases. Reset restores the artifact schema.
-The next backend start reapplies migrations 004 through 007. Deployment migrations remain separate.
+The next backend start reapplies those migrations. Deployment migrations remain separate.
 
 ### Player intake outbox release prerequisites
 
@@ -358,7 +359,7 @@ before QA credential lookup.
 
 ### Hosted snapshot from 5dcef4c
 
-The [repository pin](../dev/local-database.lock.json) selects `sengoku-local-database`
+The hosted Junes 010 capture first shipped in `sengoku-local-database`
 version `1.0.0-ci.1797184798.g5dcef4c58da3da8ce462381d98a8974fd082bbf6`.
 On December 13, 2026, [Provider](https://github.com/KDotIV/Sengoku-Backend/actions/runs/49143953695)
 and [Dispatcher](https://github.com/KDotIV/Sengoku-Backend/actions/runs/49143953745)
@@ -380,16 +381,102 @@ The default launcher with packaged SQL and a separate persistent copy both passe
 host readiness, synthetic Admin login and logout, and reads of 14 historical
 leagues and 315 schedule entries. Standings are pending until locally published.
 
+### Junes bracket catalog rollout
+
+The first private Azure DevOps package with Backend migration 008 was
+`sengoku-local-database` version `1.0.0-qa.20261213.2`. On
+December 13, 2026, all 25 files downloaded from the feed matched the reviewed
+package byte for byte. A clean import verified 20 SQL assets and both private
+tools. The sanitized dump is unchanged from [the hosted capture](#hosted-snapshot-from-5dcef4c).
+It predates 008. The package supplies the migration separately.
+
+| Verified file | SHA-256 |
+| --- | --- |
+| Manifest | `5ef9c77559f5c59372cb518ef7ee3a2e9fb25612f43cb5d98ad8a7ac778a1420` |
+| `database/migrations/008_JunesBracketCatalog.sql` | `2748dd00683275b76051064107703cf6edeba680767fefaa444b5edde6c04ff8` |
+
+Private policy `qa-schema-20261213-bracket-v9` covers Junes 010 both before
+and after Backend 008. Capture checks the policy and migration bytes against
+the pin before obtaining credentials. The one-time historical fixture exporter
+stops at 007. Use the verified private package for 008.
+
+Backend 008 and its [catalog grants passed QA verification](junes-bracket-catalog.md#qa-verification-on-december-13)
+on Junes 010. The snapshot reader needs no execution permission on this function.
+The hosted capture needs a matching pin and tooling on `master`. V8 rejects
+the added function and v9 rejects Junes 011. See the [011 rollout](#junes-011-snapshot-policy)
+for the new snapshot reader requirements.
+
+### Junes 011 snapshot policy
+
+At 19:26 UTC on December 13, 2026, a read-only TLS check against QA PostgreSQL
+16.15 confirmed Backend 008 and Junes markers 001–011. The 65 added definitions
+matched the reviewed migration. The dedicated snapshot reader
+lacked three table reads. It already had all 14 sequence reads. The read-only
+pgAdmin preflight passed against QA.
+
+After the owner applied the grants, a fresh TLS login as
+`sengoku_qa_snapshot_reader` passed `03-verify-reader-session.sql` at 19:36 UTC.
+All three new tables passed zero-row queries. The reader had all 81 table
+reads and 14 sequence reads, no reads on the five restricted views and no
+execution rights on the Worker source review or Backend catalog functions.
+The check rolled back. No grant rerun is needed for this QA layout.
+
+For a matching environment that still needs setup, run the private scripts
+in fresh pgAdmin Query Tool tabs on `qa`. Connect directly as the database
+owner for the first three. Check the server first,
+run each file in full and read the Messages tab. Stop on error and roll back
+an aborted transaction before investigating.
+
+1. Run `00-preflight-reader.sql` and check the missing count. Skip the grant
+   if it is zero.
+2. In `01-grant-reader.sql`, replace `REVIEW_REQUIRED` in the confirmation
+   declaration with `grant_junes_011_snapshot_reader` after reviewing the
+   target. Require a pass notice and a successful commit. This grants the
+   existing `sengoku_qa_snapshot_reader` only missing `SELECT` rights on
+   `junes.source_account`, `junes.source_organization` and
+   `junes.tournament_exclusion`.
+3. Run `02-verify-reader-as-owner.sql` to check the 81 required table reads,
+   14 sequence reads, restricted views and privileged routines.
+4. Verify `03-verify-reader-session.sql` with the dedicated vault-backed
+   snapshot login. The read-only checks roll back intentionally. Do not
+   grant Worker function execution or change the catalog login.
+
+Private policy `qa-schema-20261213-junes11-v10` clears all three review
+tables together in an isolated restore. Validation checks each base table
+independently, including organizations invisible through the Worker function.
+Both scripts check the reviewed definition fingerprint, exact migration markers
+and six identity and region collations. The capture guard requires the verified
+008 migration and policy files to match the same pinned manifest.
+
+Local PostgreSQL 16.15 reproduced all 1,862 QA definitions. A restricted export
+of synthetic reviews restored on PostgreSQL 18 with 2,267 definitions. A fresh
+restore of the sanitized result passed all five validation checks. Negative
+tests rejected residual rows in each table, schema drift, altered security,
+disabled triggers, collation changes and unexpected version markers. The grant
+rehearsal covered partial grants, repeated runs, rollback and denied privileges.
+
+The [repository pin](../dev/local-database.lock.json) selects the private
+Azure DevOps package `sengoku-local-database` version `1.0.0-qa.20261213.3`.
+The manifest SHA-256 is `8829ae77118ffbddec625dd4b4b53fcfb29206416d117d17e3cb57b056b9b7eb`.
+All 25 files in a fresh download matched the reviewed package. A clean import
+verified 20 SQL assets and both private tools. Compared with v9, only the
+sanitizer, validator and validation evidence changed in the manifest inventory.
+The [sanitized Junes 010 dump](#hosted-snapshot-from-5dcef4c) passed the new
+validator on a fresh PostgreSQL 18 restore. The next hosted QA capture needs
+the v10 pin and matching tooling on `master` to produce an 011 dataset.
+
+### Preserve an older Docker volume
+
 To preserve a database from a different pin, run these commands from the
 repository root in PowerShell 7.4 or later. Reuse the same state directory on
 subsequent starts.
 
 ```powershell
-$db = ./scripts/LocalDatabase.ps1 -Action Up -StateDirectory .local-e2e/database-5dcef4c
+$db = ./scripts/LocalDatabase.ps1 -Action Up -StateDirectory .local-e2e/database-5dcef4c-v10
 ./tests/Run-LocalTests.ps1 -Snapshot -Serve -Configuration Release -DatabaseSettings $db.SettingsPath
 ```
 
-After stopping the hosts, use `./scripts/LocalDatabase.ps1 -Action Stop -StateDirectory .local-e2e/database-5dcef4c`
+After stopping the hosts, use `./scripts/LocalDatabase.ps1 -Action Stop -StateDirectory .local-e2e/database-5dcef4c-v10`
 to stop that database and retain its volume.
 
 ### Snapshot policy requirements
