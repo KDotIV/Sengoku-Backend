@@ -43,9 +43,10 @@ identifies the remote service independently of the caller. A local queue refusal
 does not count as an upstream 429. User OAuth verification has a separate budget.
 
 **Rollout status.** The code defaults to telemetry with the existing local limit.
-Migration 007 and the new private package were verified locally. The repository
-pin, QA schema, queue concurrency and polling are unchanged. Never enable the
-shared path on only one of the two hosts.
+The repository pins the verified private package containing migration 007.
+The owner reported applying 007 and the [scheduler grants](local-database-artifacts.md#junes-schema-9-and-scheduler-grants)
+on QA. Queue concurrency and polling are unchanged. Never enable the shared
+path on only one of the two hosts.
 
 ### Demand and allocation
 
@@ -125,8 +126,7 @@ uses a single shared Start.gg budget across all participating processes.
    [two KQL checks](operation-logging.md#request-priorities-and-http-429s).
    Check which destinations actually return 429 and which processes share the
    upstream quota. Account for any callers outside these hosts.
-2. After separate approval, verify the [private scheduler package](local-database-artifacts.md#scheduler-migration-007)
-   by fresh download and update the pin. Apply the reviewed migration and grants
+2. Confirm [migration 007 and its grants](local-database-artifacts.md#scheduler-migration-007)
    before activation. Check the restricted roles and reader separately.
 3. Configure every participating Provider and Dispatcher instance identically.
    Example values below select the initial shared budget. The accepted rate

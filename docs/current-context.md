@@ -83,7 +83,7 @@ passed hosted regression, synthetic session-handoff and CodeQL checks. The priva
 database job was skipped for the PR; isolated Docker/PostgreSQL/HTTPS passed locally.
 
 Local database scaffolding uses a persistent PostgreSQL 18 Docker volume backed by the
-pinned private Azure artifact `1.0.0-qa.20261212.3`. Tests use fresh databases and the same
+pinned private Azure artifact `1.0.0-qa.20261212.6`. Tests use fresh databases and the same
 artifact's SQL assets. Scaffold commit `69323d4` and scoring commit `99e7e06` are on
 master; both revisions passed hosted checks and matching QA deployments. The
 [one-time bootstrap](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47724015248)
@@ -190,9 +190,24 @@ retry work in the [open intake and delivery tasks](service-bus-ingestion-audit.m
 
 The [HTTP attribution and shared request scheduler](service-bus-ingestion-audit.md#p2-http-attribution-and-shared-request-scheduling)
 passed local PostgreSQL 16.15 and 18 tests. The shared budget defaults off.
-[Private migration 007](local-database-artifacts.md#scheduler-migration-007) and the
-updated snapshot policies are staged locally for review. QA and the repository
-pin are unchanged. Historical HTTP stages cannot identify the source of the 429s.
+The owner reported applying [Backend migration 007](local-database-artifacts.md#scheduler-migration-007)
+and the corrected scheduler grants on QA. Historical HTTP stages cannot identify
+the source of the 429s.
+
+The [Junes 009 snapshot policy](local-database-artifacts.md#junes-009-snapshot-policy)
+is published and pinned. All 24 files matched a fresh download. The release
+reuses the existing sanitized dataset. The corrected reader scripts and policy
+recognize the exact QA line endings in ten stored routines. After the owner
+applied the five missing grants, a direct QA reader session passed the
+December 12 checks for all 76 tables and 14 sequences.
+
+Both QA hosts passed readiness on `61f3da2`. Before the reader grants,
+[release 45](https://github.com/KDotIV/Sengoku-Backend/actions/runs/49059159595/job/150907633788)
+and [release 46](https://github.com/KDotIV/Sengoku-Backend/actions/runs/49059161949/job/150909030939)
+published libraries but failed at the QA capture step. The logs suppress the
+underlying command error. Azure DevOps had no snapshot for that revision.
+Its `.3` pin predates Junes 009 support. Verify a new hosted capture and
+download after deploying the corrected `.6` pin and v7 policy.
 
 The [P1 intake safeguards](service-bus-ingestion-audit.md#december-12-p1-intake-safeguards)
 deployed with `ee6bc27`. Each delivery gets a new scope, with no prefetch and a shared Start.gg

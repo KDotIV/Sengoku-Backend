@@ -109,13 +109,16 @@ BracketRunner checks cover incomplete downloads, correct current paths after a l
 
 ## Private database fixtures
 
-Catalog integrity requires private `database/migrations/005_CatalogIntegrity.sql`
-and `database/migrations/006_PlayerIntakeOutbox.sql`.
+The launcher requires private migrations `005_CatalogIntegrity.sql`,
+`006_PlayerIntakeOutbox.sql` and [`007_RequestScheduler.sql`](local-database-artifacts.md#scheduler-migration-007)
+under `database/migrations` in addition to scoring migration 004.
 The full local workflow exercises actual parent/address transactions, child identity
 validation, online/hybrid attendance, malformed captures, rollback and concurrent venue
 reuse in a disposable database. Legacy nullable fixture rows are seeded before the
-migration's `NOT VALID` guards; new writes remain constrained. Snapshot serve mode applies
-005 and 006 without seeding over the restored dataset. The disposable suite checks
+migration's `NOT VALID` guards. New writes remain constrained. Snapshot serve mode applies
+004 through 007 without seeding over the restored dataset. Disposable tests verify
+shared scheduling, priority allocation and cooldowns across independent clients.
+The disposable suite also checks
 job rollback, targeted recovery, sender timeouts, competing leases, duplicate receipts,
 acknowledgement loss, and hosted publication through a Dispatcher restart. Broker
 transport is synthetic. See [the repair record](catalog-integrity-repair.md)
