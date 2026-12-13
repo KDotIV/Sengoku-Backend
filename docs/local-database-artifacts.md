@@ -466,8 +466,8 @@ validator on a fresh PostgreSQL 18 restore.
 
 ### Hosted snapshot from 24d1ba0
 
-The [repository pin](../dev/local-database.lock.json) selects the private
-Azure DevOps package `sengoku-local-database` version
+The original private Azure DevOps package for this dataset was
+`sengoku-local-database` version
 `1.0.0-ci.1797191489.g24d1ba0ffc65319f30f260e70900d13d4d88e950`.
 On December 13, 2026, [Provider](https://github.com/KDotIV/Sengoku-Backend/actions/runs/49155858154)
 and [Dispatcher](https://github.com/KDotIV/Sengoku-Backend/actions/runs/49155858199)
@@ -498,6 +498,69 @@ available in the date-filtered response. Standings remain pending until
 published locally. The checks used synthetic Start.gg responses and captured
 outbound deliveries.
 
+### Junes 012 and 013 snapshot policy
+
+[PR #29](https://github.com/KDotIV/Sengoku-Backend/pull/29) deployed both QA
+hosts at `faa694b`. Its [snapshot job](https://github.com/KDotIV/Sengoku-Backend/actions/runs/49160095662/job/151228278647)
+published another Junes 011 dataset under v10. An independent download and
+PostgreSQL 18 restore passed all five checks. That release predates 012 and 013.
+The [repository pin](../dev/local-database.lock.json) selects private Azure
+DevOps package `sengoku-local-database` version `1.0.0-qa.20261213.4`. It
+contains the v11 policy and the revalidated
+[011 dataset from `24d1ba0`](#hosted-snapshot-from-24d1ba0).
+
+Junes 012 adds `poll_archives` to the existing source account table, a second
+source review reader and a filter for archive discovery. Junes 013 changes
+live eligibility and two broadcast routines. Neither migration adds a table,
+view or sequence. The existing table-wide `SELECT` covers the archive
+preference. The snapshot login needs **no new grants** on this layout.
+The separate Junes archive polling grant belongs to the Worker.
+
+On December 13, 2026, QA still showed 011 at 20:45 UTC. At 21:05 UTC
+the snapshot reader confirmed 001–013, Backend 008 and all 1,865 expected
+PostgreSQL 16.15 definitions. A fresh read-only TLS login at 21:06 UTC passed
+the session script and zero-row queries, including `poll_archives`. All 81
+table and 14 sequence reads were available. None of the five restricted
+views were readable. The reader could execute none of the five new or
+changed routines, the original source review function or the bracket
+catalog function.
+
+Private policy `qa-schema-20261213-junes13-v11` pairs each reviewed
+PostgreSQL 18 restore fingerprint with its exact migration history. The
+sanitizer clears every source account, including archive opt-outs, along
+with organizations, exclusions, schedule data, broadcast configuration,
+assignments and stream observations. The validator checks the base tables
+directly. Filtering a Worker response cannot establish that a table is empty.
+The hosted capture also checks the pinned policy and migration 008 bytes
+before reading credentials.
+
+The isolated rehearsal used PostgreSQL 16.15 and synthetic accounts with
+both archive preferences. The reader exported 012 and 013 with its existing
+011 grants. The release producer sanitized each dump and validated a fresh
+PostgreSQL 18 restore. Both Worker review projections were empty. Negative
+tests rejected residual rows, mismatched version markers, altered defaults,
+routine changes and unsafe access, including a public execution grant on
+the new live helper. Seven earlier schema layouts also passed.
+
+On December 13 all 25 files in a fresh Azure DevOps download matched the
+reviewed package. The manifest SHA-256 is
+`5a7cf3299e0201764920c4a319e06aa58288e7a276dc743500cd08816c4a1f26`.
+Only the sanitizer, validator and validation evidence changed in the file
+inventory. The repository pin passed a clean import of all 20 SQL assets,
+verification of both private tools and the pre-capture policy checks.
+The existing sanitized dump passed a fresh PostgreSQL 18 restore under v11.
+V10 rejects 012 and 013. A new Junes 013 dataset requires a successful
+hosted capture after the pin and capture checks reach `master`.
+
+For a repeat check after 013, open the private `02-verify-reader-as-owner.sql`
+in a fresh pgAdmin Query Tool tab connected directly as the QA database
+owner. Check the server and `qa` database, run the entire file and read the
+Messages tab. The expected result is a pass notice followed by an intentional
+rollback. Run `03-verify-reader-session.sql` separately as the dedicated
+vault-backed reader. Both checks refuse schema drift, missing reads, writes
+and unexpected routine access. Investigate any failure before changing
+permissions. Do not replay the 011 grant script against a newer schema.
+
 ### Preserve an older Docker volume
 
 To preserve a database from a different pin, run these commands from the
@@ -505,11 +568,11 @@ repository root in PowerShell 7.4 or later. Reuse the same state directory on
 subsequent starts.
 
 ```powershell
-$db = ./scripts/LocalDatabase.ps1 -Action Up -StateDirectory .local-e2e/database-24d1ba0
+$db = ./scripts/LocalDatabase.ps1 -Action Up -StateDirectory .local-e2e/database-junes13-v11
 ./tests/Run-LocalTests.ps1 -Snapshot -Serve -Configuration Release -DatabaseSettings $db.SettingsPath
 ```
 
-After stopping the hosts, use `./scripts/LocalDatabase.ps1 -Action Stop -StateDirectory .local-e2e/database-24d1ba0`
+After stopping the hosts, use `./scripts/LocalDatabase.ps1 -Action Stop -StateDirectory .local-e2e/database-junes13-v11`
 to stop that database and retain its volume.
 
 ### Snapshot policy requirements

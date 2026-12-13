@@ -83,7 +83,7 @@ passed hosted regression, synthetic session-handoff and CodeQL checks. The priva
 database job was skipped for the PR; isolated Docker/PostgreSQL/HTTPS passed locally.
 
 Local database scaffolding uses a persistent PostgreSQL 18 Docker volume backed by the
-[pinned private Azure snapshot](local-database-artifacts.md#hosted-snapshot-from-24d1ba0). Tests use fresh databases and the same
+[pinned private Azure package](local-database-artifacts.md#junes-012-and-013-snapshot-policy). Tests use fresh databases and the same
 artifact's SQL assets. Scaffold commit `69323d4` and scoring commit `99e7e06` are on
 master; both revisions passed hosted checks and matching QA deployments. The
 [one-time bootstrap](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47724015248)
@@ -145,9 +145,18 @@ login verified all 81 table and 14 sequence reads at 19:36 UTC on December 13.
 The first [v10 package](local-database-artifacts.md#junes-011-snapshot-policy)
 shipped as `1.0.0-qa.20261213.3` with the revalidated Junes 010 dump.
 [PR #28](https://github.com/KDotIV/Sengoku-Backend/pull/28) deployed both
-QA hosts at `24d1ba0`. The repository now pins the [hosted Junes 011 snapshot](local-database-artifacts.md#hosted-snapshot-from-24d1ba0)
-from that revision. The clean launcher and a separate persistent Docker volume
+QA hosts at `24d1ba0`. The [hosted Junes 011 snapshot](local-database-artifacts.md#hosted-snapshot-from-24d1ba0)
+from that revision remains the local dataset. The clean launcher and a separate persistent Docker volume
 passed local verification, including Backend 008 and synthetic Admin login.
+
+[PR #29](https://github.com/KDotIV/Sengoku-Backend/pull/29) deployed both hosts
+at `faa694b` and published an 011 snapshot before Junes migrated. At 21:06 UTC
+on December 13, the dedicated QA reader verified Junes 001–013, all 81 table
+and 14 sequence reads, and no execution rights on the five changed routines.
+No new reader grant is needed. The [012 and 013 snapshot policy](local-database-artifacts.md#junes-012-and-013-snapshot-policy)
+is published and pinned as `1.0.0-qa.20261213.4`. All 25 downloaded files matched
+the reviewed package. The next hosted capture needs the v11 pin and updated
+capture checks on `master` to produce a fresh Junes 013 dataset.
 
 Bracket format, online region
 and actual completion times are unknown in Backend storage. A stored status

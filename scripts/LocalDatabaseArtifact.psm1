@@ -8,6 +8,13 @@ function Assert-LocalArtifactVersion([string] $Version) {
     }
 }
 
+function Get-LocalArtifactCatalogPolicy {
+    # Package validation and hosted capture must agree on which policies require migration 008.
+    'qa-schema-20261213-bracket-v9'
+    'qa-schema-20261213-junes11-v10'
+    'qa-schema-20261213-junes13-v11'
+}
+
 function New-ArtifactToolTransferException([string] $Operation,[string] $PrivateError) {
     $exception=[InvalidOperationException]::new("Private database artifact $Operation failed; private command output suppressed.")
     if ($PrivateError.Contains('Failed to update Universal Packages tooling.') -and $PrivateError.Contains('TF400813:')) {
@@ -217,7 +224,7 @@ function Test-LocalDatabaseArtifact {
         if ($relative -ceq 'snapshot.dump') { $snapshotHash = $file.sha256 }
     }
     if (!$seen.Contains('snapshot.dump') -or !$seen.Contains('sanitization.json')) { throw 'Artifact snapshot and validation evidence are required.' }
-    if ($manifest.sanitization.policyVersion -cin @('qa-schema-20261213-bracket-v9','qa-schema-20261213-junes11-v10') -and
+    if ($manifest.sanitization.policyVersion -cin (Get-LocalArtifactCatalogPolicy) -and
         @($manifest.files | Where-Object { $_.path -ceq 'database/migrations/008_JunesBracketCatalog.sql' -and $_.size -gt 0 }).Count -ne 1) {
         throw 'The bracket catalog package requires private migration 008_JunesBracketCatalog.sql.'
     }
@@ -322,4 +329,4 @@ function Import-LocalDatabaseTools {
     [pscustomobject]@{PublisherPath=(Join-Path $targetRoot 'Publish-LocalDatabaseSnapshot.ps1');ExporterPath=(Join-Path $targetRoot 'Export-PrivateDatabaseFixtures.ps1');ManifestSha256=$verified.ManifestSha256;Version=$verified.Manifest.packageVersion}
 }
 
-Export-ModuleMember -Function Assert-LocalArtifactVersion,Assert-LocalArtifactPath,Resolve-LocalArtifactFile,Test-LocalDatabaseArtifact,Import-LocalDatabaseAssets,Import-LocalDatabaseTools,Invoke-LocalArtifactTransfer,New-ArtifactToolTransferException,Invoke-ArtifactToolFallback
+Export-ModuleMember -Function Assert-LocalArtifactVersion,Assert-LocalArtifactPath,Resolve-LocalArtifactFile,Get-LocalArtifactCatalogPolicy,Test-LocalDatabaseArtifact,Import-LocalDatabaseAssets,Import-LocalDatabaseTools,Invoke-LocalArtifactTransfer,New-ArtifactToolTransferException,Invoke-ArtifactToolFallback

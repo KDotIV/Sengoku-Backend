@@ -72,34 +72,35 @@ try {
     Assert-Rejected { Test-LocalDatabaseArtifact $validPackage.PackagePath -ExpectedManifestSha256 ('0' * 64) } 'manifest does not match'
     Assert-Rejected { & $exportScript @exportArgs } 'already exists'
 
-    # Both catalog policies need a nonempty 008, even when the dump predates that migration.
+    # Every catalog policy needs a nonempty 008, even when the dump predates that migration.
     $catalogArgs=$exportArgs.Clone()
-    $catalogArgs.DatabaseRoot=Join-Path $source 'catalog'
-    Copy-Item -LiteralPath $sql -Destination $catalogArgs.DatabaseRoot -Recurse
-    $catalogArgs.OutputDirectory=Join-Path $testRoot 'with-catalog'
     $catalogArgs.SanitizationEvidencePath=Join-Path $source 'catalog-evidence.json'
     $catalogEvidence=Get-Content $evidencePath -Raw | ConvertFrom-Json
-    foreach ($catalogPolicy in 'qa-schema-20261213-bracket-v9','qa-schema-20261213-junes11-v10') {
+    foreach ($catalogPolicy in 'qa-schema-20261213-bracket-v9','qa-schema-20261213-junes11-v10','qa-schema-20261213-junes13-v11') {
+        $catalogArgs.DatabaseRoot=Join-Path $source $catalogPolicy
+        Copy-Item -LiteralPath $sql -Destination $catalogArgs.DatabaseRoot -Recurse
+        $catalogArgs.OutputDirectory=Join-Path $testRoot $catalogPolicy
         $catalogArgs.PolicyVersion=$catalogPolicy
         $catalogEvidence.policyVersion=$catalogPolicy
         Write-Json $catalogEvidence $catalogArgs.SanitizationEvidencePath
         Assert-Rejected { & $exportScript @catalogArgs } '008_JunesBracketCatalog.sql'
-    }
-    $catalogFile=Join-Path $catalogArgs.DatabaseRoot 'migrations/008_JunesBracketCatalog.sql'
-    [IO.File]::WriteAllText($catalogFile,'')
-    Assert-Rejected { & $exportScript @catalogArgs } '008_JunesBracketCatalog.sql'
-    Set-Content -LiteralPath $catalogFile '-- Synthetic bracket catalog.'
-    foreach ($invalid in @($catalogArgs.PolicyVersion.ToUpperInvariant(),@($catalogArgs.PolicyVersion))) {
-        $catalogEvidence.policyVersion=$invalid
+
+        $catalogFile=Join-Path $catalogArgs.DatabaseRoot 'migrations/008_JunesBracketCatalog.sql'
+        [IO.File]::WriteAllText($catalogFile,'')
+        Assert-Rejected { & $exportScript @catalogArgs } '008_JunesBracketCatalog.sql'
+        Set-Content -LiteralPath $catalogFile '-- Synthetic bracket catalog.'
+        foreach ($invalid in @($catalogPolicy.ToUpperInvariant(),@($catalogPolicy))) {
+            $catalogEvidence.policyVersion=$invalid
+            Write-Json $catalogEvidence $catalogArgs.SanitizationEvidencePath
+            Assert-Rejected { & $exportScript @catalogArgs } 'evidence does not match'
+        }
+        $catalogEvidence.policyVersion=$catalogPolicy
         Write-Json $catalogEvidence $catalogArgs.SanitizationEvidencePath
-        Assert-Rejected { & $exportScript @catalogArgs } 'evidence does not match'
+        $catalogPackage=& $exportScript @catalogArgs
+        Assert-That ($catalogPackage.Manifest.sanitization.policyVersion -ceq $catalogPolicy) "Policy $catalogPolicy must round-trip with migration 008."
+        Change-Manifest $catalogPackage.PackagePath { param($m) $m.sanitization.policyVersion=@($m.sanitization.policyVersion) }
+        Assert-Rejected { Test-LocalDatabaseArtifact $catalogPackage.PackagePath } 'sanitization policy and evidence are required'
     }
-    $catalogEvidence.policyVersion=$catalogArgs.PolicyVersion
-    Write-Json $catalogEvidence $catalogArgs.SanitizationEvidencePath
-    $catalogPackage=& $exportScript @catalogArgs
-    Assert-That ($catalogPackage.Manifest.sanitization.policyVersion -ceq 'qa-schema-20261213-junes11-v10') 'The reviewed Junes 011 package must round-trip with migration 008.'
-    Change-Manifest $catalogPackage.PackagePath { param($m) $m.sanitization.policyVersion=@($m.sanitization.policyVersion) }
-    Assert-Rejected { Test-LocalDatabaseArtifact $catalogPackage.PackagePath } 'sanitization policy and evidence are required'
 
     # Executable tools are opt-in, named explicitly and byte-verified, never editable SQL overrides.
     $toolSource=Join-Path $source 'tools'

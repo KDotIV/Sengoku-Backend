@@ -6,8 +6,9 @@ one game. Backend owns the read contract. Junes owns exact media matching,
 online competition rules, broadcast evidence, corrections to its schedule and
 playback rotation across 3 PM. See the [Junes planning handoff](https://github.com/KDotIV/Sengoku-Junes/blob/dbbd500/docs/watch-guide-week.md#backend-data-handoff).
 
-**Release status on December 13, 2026.** The [pinned Junes 011 snapshot](local-database-artifacts.md#hosted-snapshot-from-24d1ba0)
-from `24d1ba0` includes the Backend 008 function and v10 sanitization policy.
+**Release status on December 13, 2026.** The [pinned v11 package](local-database-artifacts.md#junes-012-and-013-snapshot-policy)
+supports Junes 012 and 013 captures and retains the Junes 011 dataset
+from `24d1ba0`, including the Backend 008 function.
 The local Docker checks verified the parent, bracket and game mapping before
 and after restart. Snapshot serve mode reapplies the packaged migration.
 The [QA grants and runtime check](#qa-verification-on-december-13) passed
@@ -83,8 +84,8 @@ cannot establish live coverage, the last set or the moment a recording expires.
 1. Check the Junes schema version before using these instructions. The installer
    and grants-only script target Junes 010. V9 accepts the reviewed Junes 010
    schema with or without Backend 008. V8 rejects the new function. QA has
-   since advanced to Junes 011. Use the [separate snapshot reader steps](local-database-artifacts.md#junes-011-snapshot-policy)
-   for that rollout. The snapshot login does not need catalog execution.
+   since advanced to Junes 013. The [snapshot reader checks](local-database-artifacts.md#junes-012-and-013-snapshot-policy)
+   passed with the existing grants. The snapshot login does not need catalog execution.
 2. On QA PostgreSQL 16, open a new pgAdmin Query Tool connected directly to
    `qa` as the owner who installed 008. For the existing function run the entire
    private `01-grant-existing-008.sql`. It validates the signature, owner, body,
