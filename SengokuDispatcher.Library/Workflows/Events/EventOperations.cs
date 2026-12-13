@@ -1,4 +1,5 @@
 using SengokuDispatcher.Library.Services.Common.Interfaces;
+using SengokuDispatcher.Library.Services.Scheduling;
 using Dapper;
 using GraphQL.Client.Http;
 using Microsoft.Extensions.Configuration;
@@ -49,6 +50,8 @@ namespace SengokuDispatcher.Library.Workflows.Events
             var capture = await QueryStartggTournamentsByState(intakeCommand, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             var result = await PersistCatalog(capture, cancellationToken);
+            OperationLog.Event("Catalog.LocationSaved", ("StateCode", SafeStateCode(intakeCommand.StateCode)),
+                ("ResultCount", result.Parents), ("ItemCount", result.Children));
             return [result.Addresses, result.Parents, result.Children];
         }
         public Task<List<int>> IntakeOnlineTournamentData(IntakeOnlineEventsCommand command) =>
@@ -505,18 +508,30 @@ namespace SengokuDispatcher.Library.Workflows.Events
                     }
                     """;
                 var request = new GraphQLHttpRequest { Query = query, Variables = new { tournamentId = eventLinkId } };
-                var page = await DownloadTournamentPage(request, false, cancellationToken);
+                var context = new TournamentPageContext(1, ParentId: eventLinkId);
+                var page = await DownloadTournamentPage(request, context, false, cancellationToken);
                 if (page.Nodes.Count != 1 || page.Nodes[0].Id != eventLinkId ||
                     page.PageInfo is not { Page: 1, Total: 1, TotalPages: 1 })
-                    throw new IncompleteIntakeException("Start.gg did not return the requested parent tournament.");
+                    throw context.Incomplete("ParentMismatch", "Start.gg did not return the requested parent tournament.");
                 return new EventGraphQLResult { Events = page };
             });
+
+        // State codes are not globally unique (e.g. CT also matches Catalonia).
+        // Scope before pagination so the totals and every node describe the same search.
+        private static (string? State, string? CountryCode) StateFilter(string? stateCode)
+        {
+            var trimmed = stateCode?.Trim();
+            var usState = EventRequestConstants.StateCodes.FirstOrDefault(code =>
+                string.Equals(code, trimmed, StringComparison.OrdinalIgnoreCase));
+            return usState is null ? (stateCode, null) : (usState, "US");
+        }
+
         private Task<EventGraphQLResult> QueryStartggEventsByGameId(IntakeEventsByGameIdCommand command)
         {
             const string query = """
-                query TournamentQuery($perPage: Int, $pagenum: Int, $videogameIds: [ID], $state: String!, $yearStart: Timestamp, $yearEnd: Timestamp) {
+                query TournamentQuery($perPage: Int, $pagenum: Int, $videogameIds: [ID], $state: String!, $countryCode: String, $yearStart: Timestamp, $yearEnd: Timestamp) {
                   tournaments(query: {perPage: $perPage, page: $pagenum, filter: {
-                    videogameIds: $videogameIds, addrState: $state, afterDate: $yearStart, beforeDate: $yearEnd
+                    videogameIds: $videogameIds, addrState: $state, countryCode: $countryCode, afterDate: $yearStart, beforeDate: $yearEnd
                   }}) {
                     pageInfo { total totalPages page perPage }
                     nodes { id name slug startAt endAt addrState countryCode city lat lng venueAddress
@@ -527,18 +542,20 @@ namespace SengokuDispatcher.Library.Workflows.Events
                 }
                 """;
             // The existing game command calls its page size Page.
+            var (state, countryCode) = StateFilter(command.StateCode);
             return QueryTournamentPages(query, command.Page, page => new
             {
-                perPage = command.Page, pagenum = page, state = command.StateCode, videogameIds = command.GameIDs,
+                perPage = command.Page, pagenum = page, state, countryCode, videogameIds = command.GameIDs,
                 yearStart = command.StartDate, yearEnd = command.EndDate
-            }, onlineOnly: false, CancellationToken.None);
+            }, onlineOnly: false, CancellationToken.None, state, countryCode);
         }
+
         private Task<EventGraphQLResult> QueryStartggTournamentsByState(IntakeEventsByLocationCommand command, CancellationToken cancellationToken)
         {
             const string query = """
-                query TournamentQuery($perPage: Int, $pagenum: Int, $state: String!, $yearStart: Timestamp, $yearEnd: Timestamp) {
+                query TournamentQuery($perPage: Int, $pagenum: Int, $state: String!, $countryCode: String, $yearStart: Timestamp, $yearEnd: Timestamp) {
                   tournaments(query: { perPage: $perPage, page: $pagenum, filter: {
-                    addrState: $state, afterDate: $yearStart, beforeDate: $yearEnd
+                    addrState: $state, countryCode: $countryCode, afterDate: $yearStart, beforeDate: $yearEnd
                   }}) {
                     nodes { id name slug startAt endAt addrState countryCode city lat lng venueAddress
                       registrationClosesAt isRegistrationOpen isOnline hasOfflineEvents
@@ -548,21 +565,24 @@ namespace SengokuDispatcher.Library.Workflows.Events
                   }
                 }
                 """;
+            var (state, countryCode) = StateFilter(command.StateCode);
             return QueryTournamentPages(query, command.PerPage, page => new
             {
-                perPage = command.PerPage, pagenum = page, state = command.StateCode,
+                perPage = command.PerPage, pagenum = page, state, countryCode,
                 yearStart = command.StartDate, yearEnd = command.EndDate
-            }, onlineOnly: false, cancellationToken);
+            }, onlineOnly: false, cancellationToken, state, countryCode);
         }
+
         private async Task<EventGraphQLResult> QueryTournamentPages(string query, int perPage, Func<int, object> variables,
-            bool onlineOnly, CancellationToken cancellationToken)
+            bool onlineOnly, CancellationToken cancellationToken, string? state = null, string? countryCode = null)
         {
             var nodes = new List<EventNode>();
             int? total = null;
             for (var page = 1; ; page++)
             {
                 var request = new GraphQLHttpRequest { Query = query, Variables = variables(page) };
-                var result = await DownloadTournamentPage(request, onlineOnly, cancellationToken);
+                var context = new TournamentPageContext(page, state, countryCode);
+                var result = await DownloadTournamentPage(request, context, onlineOnly, cancellationToken);
                 var info = result.PageInfo!;
                 var batch = result.Nodes;
 
@@ -570,22 +590,32 @@ namespace SengokuDispatcher.Library.Workflows.Events
                 if (info.Page != page || info.PerPage != perPage || perPage <= 0 || info.Total < 0 || info.Total != total ||
                     (info.Total == 0 ? info.TotalPages is not (0 or 1) : info.TotalPages != 1 + (info.Total - 1) / perPage) ||
                     batch.Count != Math.Min(perPage, info.Total - nodes.Count))
-                    throw new IncompleteIntakeException("Start.gg returned inconsistent tournament page metadata.");
+                    throw context.Incomplete("PageMismatch", "Start.gg returned inconsistent tournament page metadata.");
 
                 nodes.AddRange(batch);
                 if (page >= info.TotalPages)
                     return new EventGraphQLResult { Events = new EventResult { Nodes = nodes } };
             }
         }
-        private Task<EventResult> DownloadTournamentPage(GraphQLHttpRequest request, bool onlineOnly, CancellationToken cancellationToken)
+        private static string? SafeStateCode(string? value) =>
+            value?.Trim() is { Length: 2 } code && code.All(char.IsAsciiLetter) ? code.ToUpperInvariant() : null;
+        private readonly record struct TournamentPageContext(int Page, string? State = null, string? CountryCode = null, int? ParentId = null)
         {
-            return DownloadTournament(request, data =>
+            public void Report(string reason, int? parentId = null) =>
+                OperationLog.Event("Catalog.PageRejected", ("ReasonCode", reason), ("Page", Page),
+                    ("StateCode", SafeStateCode(State)), ("EventLinkId", parentId is > 0 ? parentId : ParentId));
+
+            public IncompleteIntakeException Incomplete(string reason, string message, int? parentId = null)
             {
-                var failure = ReadTournamentPage(data, onlineOnly, out var result);
-                return failure is null ? result! : throw new IncompleteIntakeException(failure);
-            }, cancellationToken);
+                Report(reason, parentId);
+                return new IncompleteIntakeException(message);
+            }
         }
-        private async Task<T> DownloadTournament<T>(GraphQLHttpRequest request, Func<JObject?, T> read, CancellationToken cancellationToken)
+        private Task<EventResult> DownloadTournamentPage(GraphQLHttpRequest request, TournamentPageContext context,
+            bool onlineOnly, CancellationToken cancellationToken) =>
+            DownloadTournament(request, data => ReadTournamentPage(data, onlineOnly, context), cancellationToken, context);
+        private async Task<T> DownloadTournament<T>(GraphQLHttpRequest request, Func<JObject?, T> read,
+            CancellationToken cancellationToken, TournamentPageContext? context = null)
         {
             const int maxAttempts = 3;
             for (var attempt = 1; ; attempt++)
@@ -595,7 +625,10 @@ namespace SengokuDispatcher.Library.Workflows.Events
                 {
                     var response = await _requests.SendQueryAsync<JObject>(request, cancellationToken);
                     if (response.Errors is { Length: > 0 })
+                    {
+                        context?.Report("GraphQLErrors");
                         throw new InvalidOperationException("Start.gg returned an incomplete tournament response.");
+                    }
                     return read(response.Data);
                 }
                 catch (IncompleteIntakeException) when (attempt < maxAttempts) { }
@@ -621,24 +654,35 @@ namespace SengokuDispatcher.Library.Workflows.Events
         private static bool RetryableStatus(HttpStatusCode status) => status is HttpStatusCode.RequestTimeout or
             HttpStatusCode.TooManyRequests or HttpStatusCode.InternalServerError or HttpStatusCode.BadGateway or
             HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout;
-        private static string? ReadTournamentPage(JObject? data, bool onlineOnly, out EventResult? result)
+
+        private static EventResult ReadTournamentPage(JObject? data, bool onlineOnly, TournamentPageContext context)
         {
-            result = null;
-            if (data is null) return "Start.gg returned no tournament data.";
+            if (data is null) throw context.Incomplete("DataMissing", "Start.gg returned no tournament data.");
             if (data["tournaments"] is not JObject tournaments || tournaments["pageInfo"] is not JObject metadata ||
                 metadata["total"]?.Type != JTokenType.Integer || metadata["totalPages"]?.Type != JTokenType.Integer ||
-                metadata["page"]?.Type != JTokenType.Integer || metadata["perPage"]?.Type != JTokenType.Integer ||
+                metadata["page"]?.Type != JTokenType.Integer || metadata["perPage"]?.Type != JTokenType.Integer)
+                throw context.Incomplete("PageInfoMissing", "Start.gg returned incomplete tournament page metadata.");
+            if (tournaments["nodes"] is not JArray rawNodes ||
                 tournaments.ToObject<EventResult>() is not { Nodes: { } nodes, PageInfo: not null } page)
-                return "Start.gg returned incomplete tournament page metadata.";
-            foreach (var parent in nodes)
+                throw context.Incomplete("NodesMissing", "Start.gg returned incomplete tournament page metadata.");
+            for (var i = 0; i < nodes.Count; i++)
             {
-                if (parent is null) return "Start.gg returned incomplete parent tournament data.";
+                var parent = nodes[i];
+                if (parent is null) throw context.Incomplete("ParentNull", "Start.gg returned incomplete parent tournament data.");
+                if (context.CountryCode is not null &&
+                    (!string.Equals(parent.CountryCode, context.CountryCode, StringComparison.OrdinalIgnoreCase) ||
+                     !string.Equals(parent.AddrState, context.State, StringComparison.OrdinalIgnoreCase)))
+                    throw context.Incomplete("LocationMismatch", "Start.gg returned a tournament outside the requested location.", parent.Id);
                 if (onlineOnly && !EventCatalogEntry.IsOnlineOnly(parent.IsOnline, parent.HasOfflineEvents)) continue;
-                if (parent.Tournaments is null) return "Start.gg returned incomplete child tournament data.";
-                if (parent.Tournaments.Any(child => child is null)) return "Start.gg returned a missing child tournament.";
+                if (parent.Tournaments is null)
+                {
+                    var reason = rawNodes[i]?["events"] is null ? "ChildrenMissing" : "ChildrenNull";
+                    throw context.Incomplete(reason, "Start.gg returned incomplete child tournament data.", parent.Id);
+                }
+                if (parent.Tournaments.Any(child => child is null))
+                    throw context.Incomplete("ChildNull", "Start.gg returned a missing child tournament.", parent.Id);
             }
-            result = page;
-            return null;
+            return page;
         }
         private Task<TournamentLinkGraphQLResult> QueryStartggTournamentDataByLinkId(int tournamentLink)
         {

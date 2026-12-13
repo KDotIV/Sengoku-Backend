@@ -1,5 +1,6 @@
 using Dapper;
 using Npgsql;
+using Sengoku.Observability;
 using SengokuDispatcher.Library.Services.Common.Interfaces;
 using SengokuDispatcher.Library.Services.Players;
 using SengokuProvider.Library.Models.Players;
@@ -26,7 +27,7 @@ static class PlayerWriteChecks
         await using var db = new NpgsqlConnection(connection);
         await db.OpenAsync();
         var keys = new { children = new[] { First, Second }, people = new[] { Ace, Rival, Rival + 1, Occupied },
-            entrants = new[] { Entrant, Entrant + 1, Entrant + 2, Entrant + 3 }, occupied = Occupied, parent = Parent };
+            entrants = new[] { Entrant, Entrant + 1, Entrant + 2, Entrant + 3, Entrant + 4 }, occupied = Occupied, parent = Parent };
         if (await db.ExecuteScalarAsync<bool>("""
             SELECT to_regclass('sengoku_local_control.snapshot_metadata') IS NOT NULL
                 OR EXISTS(SELECT FROM tournament_links WHERE id = ANY(@children))
@@ -50,12 +51,28 @@ static class PlayerWriteChecks
             if (!ok) throw new InvalidOperationException("Player write check failed: " + detail);
             assertions++;
         }
-        async Task Rejected(Func<Task<int>> action, string reason)
+        Task<string> Snapshot() => db.ExecuteScalarAsync<string>("""
+            SELECT jsonb_build_object(
+                'players', (SELECT jsonb_agg(to_jsonb(p) ORDER BY id) FROM players p WHERE startgg_link = ANY(@people)),
+                'standings', (SELECT jsonb_agg(to_jsonb(s) ORDER BY entrant_id) FROM standings s WHERE entrant_id = ANY(@entrants))
+            )::text
+            """, keys)!;
+        async Task Rejected(Func<Task<int>> action, string message, string? reason = null)
         {
-            try { await action(); }
-            catch (InvalidOperationException ex) when (ex.Message.Contains(reason, StringComparison.Ordinal))
-            { assertions++; return; }
-            throw new InvalidOperationException("Player write check expected rejection: " + reason);
+            var before = await Snapshot();
+            var sink = new RejectionSink();
+            var logger = new OperationLogger(sink, new OperationDataPolicy());
+            try { await logger.RunAsync("PlayerWriteChecks.Save", action, forceNew: true); }
+            catch (InvalidOperationException ex) when (ex.GetType() == typeof(InvalidOperationException)
+                && ex.Message == message && ex.InnerException is null)
+            {
+                if (reason != null)
+                    Check(sink.Rejections is [var stage] && stage.Data.Count == 1 && stage.Data["ReasonCode"] == reason,
+                        $"only the safe reason {reason} is emitted once");
+                Check(await Snapshot() == before, $"rejection preserves players and standings for {reason ?? message}");
+                return;
+            }
+            throw new InvalidOperationException("Player write check expected rejection: " + message);
         }
         static PlayerData Player(int link, DateTime at, string name, int owner = 0) => new()
         {
@@ -131,22 +148,63 @@ static class PlayerWriteChecks
             newer = newest.AddSeconds(1);
             Check(await writer.InsertNewPlayerData([Player(Ace, newer, "Unverified")]) == 0,
                 "a missing user cannot rewrite an established profile");
-            await Rejected(() => writer.SaveCaptureAsync([Player(Ace, newer, "Wrong", 88)], [winner], ct), "another user");
+            await Rejected(() => writer.SaveCaptureAsync([Player(Ace, newer, "Wrong", 88)], [winner], ct),
+                "Start.gg player already belongs to another user.", "PlayerUserConflict");
+            const string ownership = "Entrant already belongs to another player or tournament.";
             await Rejected(() => writer.SaveCaptureAsync([Player(Rival + 1, newer, "Rollback")],
-                [Result(Entrant, Rival + 1, First, newer)], ct), "another player or tournament");
-            await Rejected(() => writer.IntakePlayerStandingData([Result(Entrant, Ace, Second, newer)], ct), "another player or tournament");
-            await Rejected(() => writer.IntakePlayerStandingData([winner, Result(Entrant, Ace, First, later, 10)], ct), "conflicting results");
-            await Rejected(() => writer.SaveCaptureAsync([], [Result(Entrant, Rival + 1, First, newer)], ct), "unknown Start.gg player");
+                [Result(Entrant, Rival + 1, First, newer)], ct), ownership, "EntrantPlayerConflict");
+            await Rejected(() => writer.IntakePlayerStandingData([Result(Entrant, Ace, Second, newer)], ct),
+                ownership, "EntrantTournamentConflict");
+            await Rejected(() => writer.IntakePlayerStandingData([winner, Result(Entrant, Ace, First, later, 10)], ct),
+                "A capture contains conflicting results for one entrant.");
+            await Rejected(() => writer.SaveCaptureAsync([], [Result(Entrant, Rival + 1, First, newer)], ct),
+                "Standing references an unknown Start.gg player.", "UnknownPlayer");
             var wrongParent = Result(Entrant, Ace, First, newer, 4);
             wrongParent.StandingDetails.EventId++;
-            await Rejected(() => writer.IntakePlayerStandingData([wrongParent], ct), "different parent");
-            await Rejected(() => writer.SaveCaptureAsync([], [Result(Entrant, Ace, Second + 1, newer)], ct), "missing tournament");
+            await Rejected(() => writer.IntakePlayerStandingData([wrongParent], ct),
+                "Standing references a tournament owned by a different parent.", "TournamentParentConflict");
+
+            // Force collisions on one synthetic profile and a skipped write on one new entrant.
+            await db.ExecuteAsync("""
+                CREATE FUNCTION player_write_collision() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN
+                    NEW.id := 1950004031;
+                    RETURN NEW;
+                END $$;
+                CREATE TRIGGER player_write_collision BEFORE INSERT ON public.players
+                    FOR EACH ROW WHEN (NEW.startgg_link = 1950004013) EXECUTE FUNCTION player_write_collision();
+                CREATE FUNCTION player_write_skip() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN
+                    RETURN NULL;
+                END $$;
+                CREATE TRIGGER player_write_skip BEFORE INSERT ON public.standings
+                    FOR EACH ROW WHEN (NEW.entrant_id = 1950004025) EXECUTE FUNCTION player_write_skip();
+                """);
+            try
+            {
+                await Rejected(() => writer.SaveCaptureAsync([Player(Rival + 1, newer, "Collision")],
+                    [Result(Entrant, Rival + 1, First, newer)], ct), "Unable to allocate a unique local player ID.", "AllocationExhausted");
+                await Rejected(() => writer.SaveCaptureAsync([Player(Ace, newer, "Rollback", 42)],
+                    [Result(Entrant + 4, Ace, First, newer)], ct), ownership, "EntrantMissing");
+            }
+            finally
+            {
+                await db.ExecuteAsync("""
+                    DROP TRIGGER player_write_skip ON public.standings;
+                    DROP FUNCTION player_write_skip();
+                    DROP TRIGGER player_write_collision ON public.players;
+                    DROP FUNCTION player_write_collision();
+                    """);
+            }
+
+            const string missingTournament = "Player standings reference a missing tournament. No changes were saved.";
+            await Rejected(() => writer.SaveCaptureAsync([], [Result(Entrant, Ace, Second + 1, newer)], ct), missingTournament);
             Check(sender.Attempts == 0, "current bracket failures cannot trigger a recursive repair");
             await Rejected(() => writer.IntakePlayerStandingData([Result(Entrant, Ace, First, newer, 5),
-                Result(Entrant + 1, Rival, Second + 1, newer), Result(Entrant + 2, Ace, Second + 2, newer)], ct), "missing tournament");
+                Result(Entrant + 1, Rival, Second + 1, newer), Result(Entrant + 2, Ace, Second + 2, newer)], ct), missingTournament);
             Check(sender.Attempts == 1, "one repair request per missing parent never becomes a successful batch");
             sender.Accept = false;
-            await Rejected(() => writer.IntakePlayerStandingData([Result(Entrant, Ace, Second + 1, newer)], ct), "not accepted");
+            await Rejected(() => writer.IntakePlayerStandingData([Result(Entrant, Ace, Second + 1, newer)], ct), "Tournament repair was not accepted.");
             Check(sender.Attempts == 2, "a rejected repair is not sent twice");
             Check(await db.ExecuteScalarAsync<bool>("""
                 SELECT NOT EXISTS(SELECT FROM players WHERE startgg_link = @missing)
@@ -164,6 +222,13 @@ static class PlayerWriteChecks
                 DELETE FROM tournament_links WHERE id = ANY(@children) AND event_link = @parent
                 """, keys);
         }
+    }
+
+    private sealed class RejectionSink : IOperationSink
+    {
+        public List<OperationStage> Rejections { get; } = [];
+        public void Write(OperationPackage package) =>
+            Rejections.AddRange(package.Stages.Where(stage => stage.Title == "PlayerIntake.Rejected"));
     }
 
     private sealed class RepairQueue : IAzureBusApiService
