@@ -299,7 +299,7 @@ are needed. If the schema differs, review the difference before proceeding.
 
 ### Hosted snapshot from d9b9527
 
-The [repository lock](../dev/local-database.lock.json) selects
+The original hosted package was
 `sengoku-local-database` version `1.0.0-ci.1797134267.gd9b95271edfa4831035b13c842b162e01ad335cd`.
 The [December 12 hosted release](https://github.com/KDotIV/Sengoku-Backend/actions/runs/49064761552/job/150925575027)
 captured fresh QA data after both hosts passed readiness on that revision.
@@ -319,16 +319,56 @@ historical league schedules. The sanitizer removes derived scoring publications
 that can contain names. Expect pending standings until a local publication.
 Do not run the deterministic fixture seed over this dataset.
 
-To keep an older volume intact, use a separate state directory. Run these
-commands from the repository root in PowerShell 7.4 or later.
+The [v8 policy package](#junes-010-snapshot-policy) has a new manifest
+even though the snapshot bytes are unchanged. Existing volumes retain their
+original package metadata. Use a separate state directory to keep an older
+volume intact. Run these commands from the repository root in PowerShell 7.4
+or later.
 
 ```powershell
-$db = ./scripts/LocalDatabase.ps1 -Action Up -StateDirectory .local-e2e/database-d9b9527
+$db = ./scripts/LocalDatabase.ps1 -Action Up -StateDirectory .local-e2e/database-d9b9527-v8
 ./tests/Run-LocalTests.ps1 -Snapshot -Serve -Configuration Release -DatabaseSettings $db.SettingsPath
 ```
 
-After stopping the hosts, use `./scripts/LocalDatabase.ps1 -Action Stop -StateDirectory .local-e2e/database-d9b9527`
+After stopping the hosts, use `./scripts/LocalDatabase.ps1 -Action Stop -StateDirectory .local-e2e/database-d9b9527-v8`
 to stop that database and retain its volume.
+
+### Junes 010 snapshot policy
+
+On December 13, 2026, the dedicated snapshot reader confirmed Junes markers
+001–010 on QA PostgreSQL 16.15. The 56 new definitions matched the two
+weekly tables, their dependent objects, six routines and the enabled
+withdrawal trigger. The weekly routines have CRLF line endings in QA.
+The first preflight found two missing reads. After the owner granted
+`SELECT` on `junes.weekly_schedule` and `junes.weekly_bracket`, a fresh
+read-only TLS session as `sengoku_qa_snapshot_reader` passed the full
+post-grant check at 17:50 UTC. It confirmed all 78 required table reads,
+14 sequence reads and no view reads. The session rolled back. No grant
+rerun is needed for this layout.
+
+Policy `qa-schema-20261213-junes10-v8` clears the complete weekly program
+document, including the private eighth day, and all bracket observations,
+including stale matches. Its validator checks both base tables for residual
+rows. Only the reviewed 010 layout accepts markers 001–010. Older layouts
+retain their own checks. The withdrawal trigger and channel catalog survive
+sanitization. Local channels remain disabled.
+
+Local rehearsal matched all 1,796 source definitions, exported a populated
+synthetic database under the restricted reader and verified 2,188 definitions
+after PostgreSQL 18 restore. A second restore passed all five validation
+categories. Negative checks rejected altered definitions, a disabled trigger,
+missing or future markers, stale policy bytes and residual weekly rows.
+
+The [repository pin](../dev/local-database.lock.json) selects private Azure
+package `sengoku-local-database` version `1.0.0-qa.20261213.1`, manifest
+SHA-256 `a212e6947b3b5c764df1fee668b147bef81a75e18673bb53c0d9f36228d80980`.
+A fresh download matched all 24 files, including 19 SQL assets and both
+private tools. Only the sanitizer, validator and sanitization evidence
+changed from the [original hosted package](#hosted-snapshot-from-d9b9527).
+The unchanged Junes 009 dataset passed all five validation categories
+after an isolated PostgreSQL 18 restore. The v8 guard rejects a v7 policy
+before QA credential lookup. A separate hosted capture after both hosts
+pass readiness is needed for a fresh schema 010 dataset.
 
 ### Snapshot policy requirements
 
