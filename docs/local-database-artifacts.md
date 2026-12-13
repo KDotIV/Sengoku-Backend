@@ -252,16 +252,14 @@ confirms that QA advanced to schema 9. Do not replay the Backend migration.
 
 ### Junes 009 snapshot policy
 
-The [repository lock](../dev/local-database.lock.json) pins private Azure
-package `sengoku-local-database` version `1.0.0-qa.20261212.6` with policy
+Private Azure package `sengoku-local-database` version `1.0.0-qa.20261212.6` introduced policy
 `qa-schema-20261212-junes9-v7` and manifest SHA-256
 `f2d615729829b4ca2099b09c392a6f8fd89b702e12e960fef8c8c0c51c18db0c`.
 On December 12, 2026 a fresh download matched all 24 reviewed files.
 A clean import installed 19 SQL assets and both private tools. Only the
 sanitizer, validator and validation evidence changed in the manifest inventory.
-The previously sanitized dump passed independent restore validation and remains
-byte-identical. This release contains no new QA data. The prior dataset does
-not include the new Junes tables.
+The previous dump passed independent restore validation. That policy release
+reused the older dataset, which lacked the new Junes tables.
 
 The earlier `1.0.0-qa.20261212.5` policy only recognized the LF rehearsal
 of Junes 009. QA stores CRLF in seven Junes routines and three scheduler
@@ -288,8 +286,7 @@ On December 12, 2026 at 10:42 PM Eastern, a direct TLS session as
 16.15. The reader had all 76 table and 14 sequence reads, including the
 five Junes tables and both scheduler tables. None of the five views were
 readable. The schema, role defaults, ownership and privilege checks passed.
-Both read-only transactions rolled back. A fresh hosted capture remains
-unverified.
+Both read-only transactions rolled back.
 
 For future repairs, if the old fingerprint check failed, run
 `ROLLBACK;` in the failed pgAdmin tab and reopen the corrected private
@@ -299,6 +296,39 @@ grant only missing `SELECT` privileges on `junes.daily_recording`,
 and `junes.vip_recording`. Run the owner check, then verify a fresh direct
 `sengoku_qa_snapshot_reader` session. No view, routine or application grants
 are needed. If the schema differs, review the difference before proceeding.
+
+### Hosted snapshot from d9b9527
+
+The [repository lock](../dev/local-database.lock.json) selects
+`sengoku-local-database` version `1.0.0-ci.1797134267.gd9b95271edfa4831035b13c842b162e01ad335cd`.
+The [December 12 hosted release](https://github.com/KDotIV/Sengoku-Backend/actions/runs/49064761552/job/150925575027)
+captured fresh QA data after both hosts passed readiness on that revision.
+The 19 SQL assets and two private tools match the reviewed `.6` package.
+The v7 sanitizer and validator ran before publication. An independent download
+matched both hashes in GitHub's release evidence and passed all five validation
+categories after an isolated PostgreSQL 18 restore.
+
+| Verified file | SHA-256 |
+| --- | --- |
+| Manifest | `7a7d8230ea5b1bcca99000c7fe0520daede6ee235c1b85ee02ae493f510967d3` |
+| Sanitized snapshot | `4d816a78f18917b29fc49d889c832e4537fd08eedbca6eb359022638f6a62292` |
+
+Local Docker verification covered startup, a stop and restart with the same
+restore marker, both hosts' readiness, synthetic Admin login and logout, and
+historical league schedules. The sanitizer removes derived scoring publications
+that can contain names. Expect pending standings until a local publication.
+Do not run the deterministic fixture seed over this dataset.
+
+To keep an older volume intact, use a separate state directory. Run these
+commands from the repository root in PowerShell 7.4 or later.
+
+```powershell
+$db = ./scripts/LocalDatabase.ps1 -Action Up -StateDirectory .local-e2e/database-d9b9527
+./tests/Run-LocalTests.ps1 -Snapshot -Serve -Configuration Release -DatabaseSettings $db.SettingsPath
+```
+
+After stopping the hosts, use `./scripts/LocalDatabase.ps1 -Action Stop -StateDirectory .local-e2e/database-d9b9527`
+to stop that database and retain its volume.
 
 ### Snapshot policy requirements
 
