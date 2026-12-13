@@ -165,7 +165,7 @@ try {
     Copy-Item -LiteralPath $assets -Destination (Join-Path $captureWork 'database') -Recurse
     $preparedPath=Join-Path $captureWork 'prepared.json'
     $prepared=@{version='1.2.3';sourceRevision=('a'*40);databaseRoot=(Join-Path $captureWork 'database')}
-    $reviewedPolicy='qa-schema-20261212-junes9-v7'
+    $reviewedPolicy='qa-schema-20261213-junes10-v8'
     $script:policyManifest=$package.Manifest
     function Get-QaSnapshotPolicyManifest { return $script:policyManifest }
     $script:captureCommands=@(); $script:producerFails=$false; $script:captureFailure=$null
@@ -224,16 +224,17 @@ try {
     }
     foreach ($policy in @($null,'',42,'qa-schema-20261206-v1','qa-schema-20261207-catalog-v2',
             'qa-schema-20261212-player-outbox-v3','qa-schema-20261212-junes7-v4','qa-schema-20261212-scheduler-v5',
-            'qa-schema-20261212-junes9-v6','qa-schema-unreviewed-v7',$reviewedPolicy.ToUpperInvariant())) {
+            'qa-schema-20261212-junes9-v6','qa-schema-20261212-junes9-v7','qa-schema-unreviewed-v8',$reviewedPolicy.ToUpperInvariant())) {
         if ($null -ne $policy) { $prepared.policyVersion=$policy }
         $prepared | ConvertTo-Json | Set-Content $preparedPath
-        Rejected { Invoke-QaSnapshotCapture '1.2.3' ('a'*40) $captureWork } 'reviewed private policy covering Junes 009'
+        Rejected { Invoke-QaSnapshotCapture '1.2.3' ('a'*40) $captureWork } 'reviewed private policy covering Junes 010'
         Assert ($readyCalls -eq 0 -and $captureCommands.Count -eq 0) 'Unusable policies must stop before readiness, Key Vault and Docker.'
     }
     $prepared.policyVersion=$reviewedPolicy
     $prepared | ConvertTo-Json | Set-Content $preparedPath
-    $script:policyManifest.sanitization.policyVersion='qa-schema-20261212-junes9-v6'
+    $script:policyManifest.sanitization.policyVersion='qa-schema-20261212-junes9-v7'
     Rejected { Invoke-QaSnapshotCapture '1.2.3' ('a'*40) $captureWork } 'does not match the reviewed database artifact'
+    Assert ($readyCalls -eq 0 -and $captureCommands.Count -eq 0) 'A stale manifest must stop before readiness, Key Vault and Docker.'
     $script:policyManifest.sanitization.policyVersion=$reviewedPolicy
     $allFiles=$script:policyManifest.files
     $script:policyManifest.files=@($allFiles | Where-Object path -CNE 'database/migrations/007_RequestScheduler.sql')

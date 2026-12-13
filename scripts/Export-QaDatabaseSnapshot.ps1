@@ -168,10 +168,10 @@ function Get-QaSnapshotPolicyManifest {
 }
 
 function Assert-QaSnapshotPolicy($Prepared, [string] $Assets) {
-    $reviewed='qa-schema-20261212-junes9-v7'
+    $reviewed='qa-schema-20261213-junes10-v8'
     $policy=$Prepared.PSObject.Properties['policyVersion']
     if (!$policy -or $policy.Value -isnot [string] -or $policy.Value -cne $reviewed) {
-        throw 'QA capture requires a reviewed private policy covering Junes 009 recordings, replay history, VIP discovery, tournament inventory and scheduler state.'
+        throw 'QA capture requires a reviewed private policy covering Junes 010 weekly schedules and bracket evidence, recordings, replay history, VIP discovery, tournament inventory and scheduler state.'
     }
     $manifest=Get-QaSnapshotPolicyManifest
     if ($manifest.datasetKind -cne 'sanitized-qa' -or $manifest.sanitization.policyVersion -cne $reviewed) {
