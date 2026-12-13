@@ -171,11 +171,11 @@ function Assert-QaSnapshotPolicy($Prepared, [string] $Assets) {
     # Only the original Junes 010 package predates the bracket catalog.
     # The private SQL checks the exact schema versions reviewed for each policy.
     $baseline='qa-schema-20261213-junes10-v8'
-    $catalogPolicies=@('qa-schema-20261213-bracket-v9','qa-schema-20261213-junes11-v10')
+    $catalogPolicies=Get-LocalArtifactCatalogPolicy
     $policy=$Prepared.PSObject.Properties['policyVersion']
     if (!$policy -or $policy.Value -isnot [string] -or
         ($policy.Value -cne $baseline -and $policy.Value -cnotin $catalogPolicies)) {
-        throw 'QA capture requires a reviewed private policy covering Junes 010 weekly schedules or Junes 011 source reviews.'
+        throw 'QA capture requires a reviewed private policy covering Junes 010 weekly schedules, 011 source reviews or 013 registered live broadcasts.'
     }
     $manifest=Get-QaSnapshotPolicyManifest
     if ($manifest.datasetKind -cne 'sanitized-qa' -or $manifest.sanitization.policyVersion -isnot [string] -or
