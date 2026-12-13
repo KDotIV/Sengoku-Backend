@@ -511,7 +511,6 @@ namespace SengokuDispatcher.Library.Workflows.Events
                     throw new IncompleteIntakeException("Start.gg did not return the requested parent tournament.");
                 return new EventGraphQLResult { Events = page };
             });
-
         private Task<EventGraphQLResult> QueryStartggEventsByGameId(IntakeEventsByGameIdCommand command)
         {
             const string query = """
@@ -534,7 +533,6 @@ namespace SengokuDispatcher.Library.Workflows.Events
                 yearStart = command.StartDate, yearEnd = command.EndDate
             }, onlineOnly: false, CancellationToken.None);
         }
-
         private Task<EventGraphQLResult> QueryStartggTournamentsByState(IntakeEventsByLocationCommand command, CancellationToken cancellationToken)
         {
             const string query = """
@@ -556,7 +554,6 @@ namespace SengokuDispatcher.Library.Workflows.Events
                 yearStart = command.StartDate, yearEnd = command.EndDate
             }, onlineOnly: false, cancellationToken);
         }
-
         private async Task<EventGraphQLResult> QueryTournamentPages(string query, int perPage, Func<int, object> variables,
             bool onlineOnly, CancellationToken cancellationToken)
         {
@@ -588,7 +585,6 @@ namespace SengokuDispatcher.Library.Workflows.Events
                 return failure is null ? result! : throw new IncompleteIntakeException(failure);
             }, cancellationToken);
         }
-
         private async Task<T> DownloadTournament<T>(GraphQLHttpRequest request, Func<JObject?, T> read, CancellationToken cancellationToken)
         {
             const int maxAttempts = 3;
@@ -625,7 +621,6 @@ namespace SengokuDispatcher.Library.Workflows.Events
         private static bool RetryableStatus(HttpStatusCode status) => status is HttpStatusCode.RequestTimeout or
             HttpStatusCode.TooManyRequests or HttpStatusCode.InternalServerError or HttpStatusCode.BadGateway or
             HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout;
-
         private static string? ReadTournamentPage(JObject? data, bool onlineOnly, out EventResult? result)
         {
             result = null;
