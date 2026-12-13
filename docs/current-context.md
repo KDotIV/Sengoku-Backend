@@ -83,7 +83,7 @@ passed hosted regression, synthetic session-handoff and CodeQL checks. The priva
 database job was skipped for the PR; isolated Docker/PostgreSQL/HTTPS passed locally.
 
 Local database scaffolding uses a persistent PostgreSQL 18 Docker volume backed by the
-[pinned private Azure snapshot](local-database-artifacts.md#junes-010-snapshot-policy). Tests use fresh databases and the same
+[pinned private Azure snapshot](local-database-artifacts.md#hosted-snapshot-from-5dcef4c). Tests use fresh databases and the same
 artifact's SQL assets. Scaffold commit `69323d4` and scoring commit `99e7e06` are on
 master; both revisions passed hosted checks and matching QA deployments. The
 [one-time bootstrap](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47724015248)
@@ -222,10 +222,12 @@ PostgreSQL 18 restore, local API checks and Docker restart all passed.
 On December 13 a direct QA snapshot reader session confirmed all 78 table
 and 14 sequence reads after the owner granted access to the two Junes 010
 tables. The [Junes 010 snapshot policy](local-database-artifacts.md#junes-010-snapshot-policy)
-shipped in private package `1.0.0-qa.20261213.1`. The repository pin and
-capture guard now select v8. All 24 downloaded files matched. The packaged
-`d9b9527` dataset still has Junes 009 and passed PostgreSQL 18 restore
-validation. A fresh hosted capture will supply the schema 010 dataset.
+first shipped in `1.0.0-qa.20261213.1` with the earlier Junes 009 dataset.
+[PR #26](https://github.com/KDotIV/Sengoku-Backend/pull/26) deployed both QA
+hosts at `5dcef4c`. The repository now pins the [fresh Junes 010 capture](local-database-artifacts.md#hosted-snapshot-from-5dcef4c)
+from that release. The v8 checks passed on the restored dump. Docker startup,
+restart, both hosts, synthetic Admin authentication and historical schedules
+passed locally. Use the linked separate-volume instructions to keep older data.
 
 The [P1 intake safeguards](service-bus-ingestion-audit.md#december-12-p1-intake-safeguards)
 deployed with `ee6bc27`. Each delivery gets a new scope, with no prefetch and a shared Start.gg
