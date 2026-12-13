@@ -96,6 +96,10 @@ if (validateDatabase)
     return;
 }
 string[] localMigrations = ["004_league_scoring.sql", "005_CatalogIntegrity.sql", "006_PlayerIntakeOutbox.sql"];
+const string schedulerMigration = "database/migrations/007_RequestScheduler.sql";
+// During the telemetry-only rollout the current pinned package still ends at 006.
+if (File.Exists(schedulerMigration))
+    localMigrations = [.. localMigrations, Path.GetFileName(schedulerMigration)];
 // Fail before applying any migrations if the artifact predates a required contract.
 foreach (var migration in localMigrations)
 {
@@ -143,6 +147,12 @@ if (!snapshot)
     // Every subsequent catalog write, including the new regression checks, is constrained.
     await db.ExecuteAsync(await File.ReadAllTextAsync("database/migrations/005_CatalogIntegrity.sql"), commandTimeout: 90);
     await db.ExecuteAsync(await File.ReadAllTextAsync("database/migrations/006_PlayerIntakeOutbox.sql"), commandTimeout: 90);
+    if (File.Exists(schedulerMigration))
+    {
+        await db.ExecuteAsync(await File.ReadAllTextAsync(schedulerMigration), commandTimeout: 90);
+        if (!serve) await RequestSchedulerChecks.Run(connection);
+    }
+    else if (!serve) Console.WriteLine("SKIP shared scheduler integration (private migration 007 unavailable).");
     if (!serve)
     {
         await CatalogIntakeChecks.Run(connection);

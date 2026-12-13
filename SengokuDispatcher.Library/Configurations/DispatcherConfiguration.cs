@@ -57,7 +57,9 @@ public static class DispatcherConfiguration
         //Singletons
         builder.Services.AddTransient<CommandProcessor>();
         builder.Services.AddSingleton<IntakeValidator>();
-        builder.Services.TryAddSingleton(new RequestThrottler(builder.Configuration));
+        // Validate configuration at startup and let the host dispose the lane queues.
+        var throttler = new RequestThrottler(builder.Configuration);
+        builder.Services.TryAddSingleton(_ => throttler);
         builder.Services.AddSingleton(BracketRunnerOptions.Read(builder.Configuration));
         builder.Services.AddKeyedSingleton<NpgsqlDataSource>("bracket-runner", (_, _) => {
             var pool=new NpgsqlConnectionStringBuilder(connectionString);

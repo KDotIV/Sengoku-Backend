@@ -25,6 +25,10 @@ public sealed class OperationDataPolicy
         foreach (var name in new[] { "SessionActive", "SessionCreated", "SessionRevoked", "Created", "Committed", "Result", "HasResult", "Retryable" })
             fields[name] = new(name, value => value is bool flag ? flag.ToString().ToLowerInvariant() : null);
         fields["Username"] = new("Username", value => value is string s ? s : null);
+        fields["Priority"] = new("Priority", value =>
+            Scalar(value) is { } label && label is "High" or "Normal" or "Background" ? label : null);
+        fields["WaitMs"] = new("WaitMs", Milliseconds);
+        fields["RetryAfterMs"] = new("RetryAfterMs", Milliseconds);
         // Accepted VIP saves export only trusted identity, canonical key, accepted version
         // and a normalized server request ID. Definitions and general log state stay excluded.
         fields["AdministratorUserId"] = new("AdministratorUserId", PositiveInteger);
@@ -98,6 +102,13 @@ public sealed class OperationDataPolicy
     }
     private static string? PositiveInteger(object value) => value is int number && number > 0
         ? number.ToString(CultureInfo.InvariantCulture) : null;
+    private static string? Milliseconds(object value) => value switch
+    {
+        int or long or decimal when Convert.ToDecimal(value, CultureInfo.InvariantCulture) >= 0 => Scalar(value),
+        double d when d >= 0 && double.IsFinite(d) => d.ToString(CultureInfo.InvariantCulture),
+        float f when f >= 0 && float.IsFinite(f) => f.ToString(CultureInfo.InvariantCulture),
+        _ => null
+    };
     private static string? Scalar(object value) => value switch
     {
         string s when Code.IsMatch(s) => s,

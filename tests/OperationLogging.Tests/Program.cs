@@ -1,8 +1,12 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Net;
 using System.Security.Claims;
 using System.Text;
 using System.Text.Json;
+using GraphQL;
+using GraphQL.Client.Http;
+using GraphQL.Client.Serializer.Newtonsoft;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
@@ -11,6 +15,7 @@ using Microsoft.Extensions.Logging;
 using Sengoku.Observability;
 using SengokuDispatcher.Library.Configurations;
 using SengokuProvider.Library.Configurations;
+using SengokuProvider.Library.Services.Common;
 using SengokuProvider.Library.Services.Events;
 
 var sink = new MemorySink();
@@ -177,6 +182,76 @@ using (var diagnostics = new OperationDiagnostics())
     }
 }
 Check(sink.Items.Single().Stages.Single().Title == "Dependency.PostgreSQL" && !JsonSerializer.Serialize(sink.Items).Contains(secret), "dependency capture excludes SQL and error descriptions");
+Check(!sink.Items.Single().Stages.Single().Data.ContainsKey("Category"), "non-HTTP dependencies have no HTTP destination");
+
+sink.Items.Clear();
+using (var diagnostics = new OperationDiagnostics())
+{
+    await diagnostics.StartAsync(default);
+    using var source = new ActivitySource("System.Net.Http");
+    using var root = logger.Begin("Http.Attribution");
+    // Exercise the runtime's actual HTTP activity tags. The handler returns an in-memory
+    // HTTP/1.1 response for every connection, without resolving or contacting the host.
+    using var client = new HttpClient(new SocketsHttpHandler
+    {
+        UseProxy = false,
+        ConnectCallback = (_, _) => ValueTask.FromResult<Stream>(new ThrottledResponseStream())
+    });
+    using var request = new HttpRequestMessage(HttpMethod.Get, $"http://api.start.gg/{secret}?code={secret}");
+    request.Headers.Add("X-Test", secret);
+    using var response = await client.SendAsync(request);
+    Check(response.StatusCode == HttpStatusCode.TooManyRequests, "HTTP diagnostic fixture simulates a 429");
+    foreach (var host in new[] { "DISCORD.COM", "sengoku-dispatcher-fvdfhpcrcdd3afag.eastus-01.azurewebsites.net",
+        "api.start.gg.evil.test", "private." + secret, null })
+    {
+        using var dependency = source.StartActivity("Http.Test")!;
+        dependency.SetTag("server.address", host);
+        dependency.SetTag("url.full", "https://api.start.gg/" + secret);
+        dependency.SetTag("http.status_code", 200);
+    }
+    using var graph = new GraphQLHttpClient(new GraphQLHttpClientOptions
+    {
+        EndPoint = new Uri("http://api.start.gg/graphql"),
+        EnableAutomaticPersistedQueries = _ => false
+    }, new NewtonsoftJsonSerializer(), client);
+    foreach (var priority in Enum.GetValues<RequestPriority>())
+    {
+        using var scope = RequestThrottler.UsePriority(priority);
+        using var budget = new RequestThrottler(new ConfigurationBuilder().Build());
+        try
+        {
+            await budget.CreateSession(graph).SendQueryAsync<object>(new GraphQLRequest("query Synthetic { ok }"));
+            throw new Exception("Expected the synthetic 429.");
+        }
+        catch (GraphQLHttpRequestException ex) when (ex.StatusCode == HttpStatusCode.TooManyRequests) { }
+    }
+    root.Complete();
+}
+var httpStages = sink.Items.Single().Stages.Where(s => s.Title == "Dependency.Http").ToArray();
+Check(httpStages.Select(s => s.Data["Category"]).SequenceEqual(["Startgg", "Discord", "Dispatcher", "Other", "Other", "Unknown",
+    "Startgg", "Startgg", "Startgg"]),
+    "only exact reviewed dependency hosts classify, with no URL fallback");
+Check(httpStages[0].Status == "Failed" && httpStages[0].Data["HttpStatusCode"] == "429" &&
+    httpStages.Skip(1).Take(5).All(s => s.Data["HttpStatusCode"] == "200") &&
+    httpStages.TakeLast(3).All(s => s.Data["HttpStatusCode"] == "429") &&
+    httpStages.All(s => s.Data["Dependency"] == "Http" && s.Data.Count == 3), "retain HTTP status and existing dependency fields");
+foreach (var title in new[] { "Startgg.Requested", "Startgg.Admission", "Startgg.Throttled" })
+{
+    var stages = sink.Items.Single().Stages.Where(s => s.Title == title).ToArray();
+    Check(stages.Select(s => s.Data["Priority"]).SequenceEqual(["High", "Normal", "Background"]),
+        "The scheduler records the priority of each real request stage.");
+    if (title == "Startgg.Admission")
+        Check(stages.All(s => s.Data["Outcome"] == "Granted" && s.Data.ContainsKey("WaitMs")), "Each grant reports its queue wait.");
+    if (title == "Startgg.Throttled")
+        Check(stages.All(s => s.Data["RetryAfterMs"] == "1000" && s.Data["HttpStatusCode"] == "429"),
+            "A 429 without Retry-After reports its fallback delay.");
+}
+var httpPackage = JsonSerializer.Serialize(sink.Items);
+Check(!httpPackage.Contains(secret) && !httpPackage.Contains("start.gg") && !httpPackage.Contains("azurewebsites.net"),
+    "HTTP telemetry excludes host, path, query and headers");
+Check(policy.Sanitize(OperationFields.Of(("Priority", secret), ("WaitMs", -1), ("RetryAfterMs", double.NaN))).Count == 0 &&
+    policy.Sanitize(OperationFields.Of(("Priority", "high"), ("WaitMs", double.PositiveInfinity), ("RetryAfterMs", secret))).Count == 0,
+    "scheduler telemetry rejects unreviewed priorities and invalid durations");
 
 // Validate the real composition, including interfaces sharing concrete EventQueryService/EventFeedStore.
 var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
@@ -198,6 +273,10 @@ await ExporterChecks.Run();
 Console.WriteLine($"PASS: {passed} operation logging checks plus Azure exporter transport.");
 
 public sealed class MemorySink : IOperationSink { public ConcurrentBag<OperationPackage> Items { get; } = new(); public void Write(OperationPackage package) => Items.Add(package); }
+sealed class ThrottledResponseStream() : MemoryStream("HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"u8.ToArray())
+{
+    public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
+}
 public sealed class ThrowingSink : IOperationSink { public void Write(OperationPackage package) => throw new Exception("Exporter unavailable"); }
 public sealed class SentinelException : Exception;
 public interface ITestService

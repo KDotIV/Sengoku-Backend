@@ -42,9 +42,11 @@ static class DispatcherChecks
     {
         await CheckConfigurationBinding();
         await CheckStartggBudget();
+        CheckSharedSchedulerConfiguration();
         await CheckPlayerCapture();
         await CheckScheduledTeamHold();
         await CheckScheduledDiscovery();
+        await CheckBracketPriorities();
         foreach (bool enabled in new[] { false, true })
         {
             var builder = WebApplication.CreateBuilder();
@@ -206,6 +208,7 @@ static class DispatcherChecks
         var processed = new List<int>();
         var players = BoundaryServiceProxy.For<IPlayerOperations>((_, args) =>
         {
+            Check(RequestThrottler.CurrentPriority == RequestPriority.Background, "historical standings run in the background");
             var id = (int)args![0]!;
             processed.Add(id);
             return id == 11 ? Task.FromException<int>(new UnsupportedTeamIntakeException()) : Task.FromResult(1);
@@ -218,6 +221,7 @@ static class DispatcherChecks
         }
         catch (UnsupportedTeamIntakeException) { }
         Check(processed.SequenceEqual([11, 12]), "a held team bracket cannot starve later singles refreshes");
+        Check(RequestThrottler.CurrentPriority == RequestPriority.High, "a failed schedule restores interactive priority");
         Console.WriteLine("PASS scheduled team hold preserves unrelated singles work and reports an incomplete run");
     }
 
@@ -228,6 +232,7 @@ static class DispatcherChecks
         var states = new List<IntakeEventsByLocationCommand>();
         var events = BoundaryServiceProxy.For<IEventOperations>((_, args) =>
         {
+            Check(RequestThrottler.CurrentPriority == RequestPriority.Normal, "scheduled discovery uses normal priority");
             switch (args![0])
             {
                 case IntakeOnlineEventsCommand search: online.Add(search); break;
@@ -252,6 +257,31 @@ static class DispatcherChecks
         Check(command.Validate() && junesGames.All(game => command.GameIDs.Count(id => id == game) == 1),
             "each of the eight Junes channels is explicitly included in online discovery exactly once");
         Console.WriteLine("PASS rolling 14-day UTC discovery across midnight, all 50 states and eight Junes games");
+    }
+
+    private static async Task CheckBracketPriorities()
+    {
+        var lease = new BracketRefreshLease(Guid.NewGuid(), Guid.NewGuid(), "tournament/test/event/singles", 10);
+        var priorities = new List<RequestPriority>();
+        var store = BoundaryServiceProxy.For<IBracketRunnerStore>((method, _) => method!.Name switch
+        {
+            nameof(IBracketRunnerStore.ClaimDue) => Task.FromResult<BracketRefreshLease?>(lease),
+            nameof(IBracketRunnerStore.Request) => Task.FromResult(new BracketRefreshClaim { Lease = lease }),
+            nameof(IBracketRunnerStore.Read) => Task.FromResult<BracketWatchResult?>(new() { WatchId = lease.WatchId }),
+            nameof(IBracketRunnerStore.Fail) => Task.CompletedTask,
+            _ => throw new InvalidOperationException("Unexpected bracket store call")
+        });
+        var query = BoundaryServiceProxy.For<IPlayerQueryService>((method, _) =>
+        {
+            Check(method!.Name == nameof(IPlayerQueryService.QueryBracketEvent), "expected the first bracket download");
+            priorities.Add(RequestThrottler.CurrentPriority);
+            throw new IncompleteIntakeException("Synthetic download failure");
+        });
+        var runner = new BracketRunnerService(query, store, new BracketRunnerOptions(), NullLogger<BracketRunnerService>.Instance);
+        await runner.RefreshNext(default);
+        await runner.Refresh(new BracketSnapshotRequest { EventSlug = lease.EventSlug, StartggPlayerId = lease.StartggPlayerId }, default);
+        Check(priorities.SequenceEqual([RequestPriority.Background, RequestPriority.High]),
+            "automatic and manual refreshes of one watch use separate priorities even after a failed capture");
     }
 
     private static async Task CheckStartggBudget()
@@ -327,6 +357,38 @@ static class DispatcherChecks
             catch (InvalidOperationException ex) when (ex.Message.Contains("GraphQLSettings:RequestsPerMinute")) { }
         }
         Console.WriteLine("PASS host-wide Start.gg budget, request authentication, cross-session cooldown and cancellation");
+    }
+
+    private static void CheckSharedSchedulerConfiguration()
+    {
+        foreach (var value in new[]
+        {
+            """{"Enabled":false}""", """{"Enabled":true}""",
+            """{"Enabled":true,"High":45,"Normal":35,"Background":20}"""
+        })
+        {
+            var config = JsonBuilder(Setting("GraphQLSettings", "SharedScheduler", value)).Configuration;
+            using var scheduler = new RequestThrottler(config);
+        }
+        foreach (var value in new[]
+        {
+            "null", "true", "{}", """{"Enabled":"maybe"}""", """{"Enabled":true,"Hgh":40}""",
+            """{"Enabled":true,"High":0,"Normal":75}""", """{"Enabled":true,"High":39}""",
+            """{"Enabled":true,"Background":25.5}""", """{"Enabled":true,"Normal":null}"""
+        })
+        {
+            var config = JsonBuilder(Setting("GraphQLSettings", "SharedScheduler", value)).Configuration;
+            try { using var bad = new RequestThrottler(config); throw new Exception("Accepted invalid scheduler configuration."); }
+            catch (InvalidOperationException ex) when (ex.Message.Contains("SharedScheduler")) { }
+        }
+        var missing = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            { ["GraphQLSettings:SharedScheduler:Enabled"] = "true" }).Build();
+        try { using var bad = new RequestThrottler(missing); throw new Exception("Shared scheduler without PostgreSQL."); }
+        catch (InvalidOperationException ex) when (ex.Message.Contains("Alexandria")) { }
+        try { using var bad = RequestThrottler.UsePriority((RequestPriority)3); throw new Exception("Invalid priority."); }
+        catch (ArgumentOutOfRangeException) { }
+        Check(RequestThrottler.CurrentPriority == RequestPriority.High, "The interactive default was preserved.");
+        Console.WriteLine("PASS shared scheduler configuration, weight totals and priority validation");
     }
 
     private sealed class StartggClock(DateTimeOffset? start = null) : TimeProvider

@@ -120,6 +120,10 @@ try {
     $outboxBundle=Expand-PrivateBootstrapSecret (Compress-TestManifest $catalogBundle)
     $outboxPackage=New-PrivateBootstrapPackage $outboxBundle (Join-Path $testRoot 'outbox') $version $revision
     Assert ($outboxPackage.Manifest.files.Count -eq 17 -and $outboxPackage.Manifest.files.path -ccontains 'database/migrations/006_PlayerIntakeOutbox.sql') 'The private bootstrap inventory preserves the outbox migration.'
+    $catalogBundle['database/migrations/007_RequestScheduler.sql']='-- Optional shared scheduler migration.'
+    $schedulerBundle=Expand-PrivateBootstrapSecret (Compress-TestManifest $catalogBundle)
+    $schedulerPackage=New-PrivateBootstrapPackage $schedulerBundle (Join-Path $testRoot 'scheduler') $version $revision
+    Assert ($schedulerPackage.Manifest.files.Count -eq 18 -and $schedulerPackage.Manifest.files.path -ccontains 'database/migrations/007_RequestScheduler.sql') 'Preserve the scheduler migration without breaking older exports.'
     $unknown=$catalogBundle.Clone()
     $unknown.Remove('database/migrations/006_PlayerIntakeOutbox.sql')
     $unknown['database/migrations/006_Unknown.sql']='-- Unreviewed migration.'

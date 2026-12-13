@@ -36,6 +36,8 @@ namespace SengokuDispatcher.Library.Services.Scheduling
         }
         public async Task RunTournamentUpdate(CancellationToken cancellationToken)
         {
+            // This schedule reloads player standings for every bracket in the league history.
+            using var priority = RequestThrottler.UsePriority(RequestPriority.Background);
             Console.WriteLine("Beginning TournamentStandingsUpdate");
             cancellationToken.ThrowIfCancellationRequested();
             var currentResults = await _legendQueryService.GetAvailableLeagues();
@@ -75,6 +77,7 @@ namespace SengokuDispatcher.Library.Services.Scheduling
         }
         public async Task RunCircuitScheduleUpdate(CancellationToken cancellationToken)
         {
+            using var priority = RequestThrottler.UsePriority(RequestPriority.Normal);
             Console.WriteLine("Beginning CircuitScheduleUpdate");
             var currentResult = new CircuitUpdateScheduleResult
             {
@@ -128,6 +131,7 @@ namespace SengokuDispatcher.Library.Services.Scheduling
         }
         public async Task RunEventIntakeScheduler(CancellationToken cancellationToken)
         {
+            using var priority = RequestThrottler.UsePriority(RequestPriority.Normal);
             Console.WriteLine("Beginning Scheduled Event Intake");
             // Keep the two prior UTC dates. Match Junes' rolling horizon from one
             // instant, even if the scheduler crosses midnight while queuing states.

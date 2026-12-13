@@ -89,6 +89,92 @@ Register custom configuration on the first `AddOperationLogging` call. Sensitive
 
 ## Application Insights queries
 
+### Request priorities and HTTP 429s
+
+Run the first query on each Backend Application Insights resource. For
+`Dependency.Http`, `Category` comes from an exact allowlist of HTTP activity
+server names. The resulting values are `Startgg`, `Discord`, `Dispatcher`,
+`Other` for unrecognized destinations and `Unknown` when the tag is absent.
+The instrumentation does not export the server name, URL, headers or request body.
+Earlier records without this field appear as `Unattributed`.
+
+```kusto
+customEvents
+| where timestamp > ago(24h) and name == "Sengoku.Operation"
+| mv-expand S=parse_json(tostring(customDimensions.Stages))
+| where tostring(S.Title)=="Dependency.Http"
+| extend Destination=coalesce(tostring(S.Data.Category),"Unattributed")
+| summarize Attempts=count(), Throttled=countif(toint(S.Data.HttpStatusCode)==429)
+    by Destination, bin(todatetime(S.StartTime), 15m)
+| order by Throttled desc
+```
+
+Run the next query on `sengoku-dispatcher` with read access to both resources.
+Set `budget` to the shared requests-per-minute target. This example considers
+a minute busy at or above the target, quiet at or below one quarter, and typical
+otherwise. Carryover includes completions without any new requests in that minute.
+A request can be submitted and admitted in different minutes. Idle minutes have
+no rows. Group a representative period of comparable traffic before revising
+the [allocation](service-bus-ingestion-audit.md#demand-and-allocation).
+
+```kusto
+let budget=70;
+let samples=materialize(
+    union customEvents, app("sengoku-alexandria-qa").customEvents
+    | where timestamp > ago(24h) and name == "Sengoku.Operation"
+    | mv-expand S=parse_json(tostring(customDimensions.Stages))
+    | extend Stage=tostring(S.Title), Priority=tostring(S.Data.Priority),
+        Outcome=tostring(S.Data.Outcome), Minute=bin(todatetime(S.StartTime),1m)
+    | where Stage in ("Startgg.Requested","Startgg.Admission","Startgg.Throttled")
+    | project Minute, Priority, Stage, Outcome, WaitMs=todouble(S.Data.WaitMs));
+let load=samples | where Stage=="Startgg.Requested"
+    | summarize Demand=count() by Minute;
+samples
+| join kind=leftouter load on Minute
+| extend Activity=case(isnull(Demand),"Carryover",Demand>=budget,"Busy",Demand<=budget/4,"Quiet","Typical")
+| summarize Attempts=countif(Stage=="Startgg.Requested"),
+    Granted=countif(Outcome=="Granted"), Rejected=countif(Outcome=="Rejected"),
+    Cancelled=countif(Outcome=="Cancelled"), Throttled=countif(Stage=="Startgg.Throttled"),
+    P95WaitMs=percentile(WaitMs,95) by Priority, Activity
+| order by Activity asc, Priority asc
+```
+
+`Startgg.Requested` counts attempted service queries including retries.
+`Startgg.Admission` reports wait time and outcome, including local rejection
+and cancellation. `Startgg.Throttled` reports an upstream 429 and the effective
+cooldown in milliseconds. The HTTP dependency records the same response, so
+never add those two counts together. Use dependency categories to investigate
+other destinations. Look for `Startgg.Cooldown` with `PublishFailed` if a
+database issue prevented a host from sharing a pause. Sampling or truncated
+exports can undercount attempts. Use these measurements for tuning only.
+
+### Historical demand estimate
+
+The [December 6–12 baseline](service-bus-ingestion-audit.md#demand-and-allocation)
+used this query separately on Dispatcher and Provider. It groups by the operation
+timestamp because older stages had no priority. `Weights` checks the reported
+item count against the observed stage count. The unclassified requests cannot
+establish interactive demand. Use the per-attempt queries above for new traffic.
+
+```kusto
+customEvents
+| where timestamp >= datetime(2026-12-06T00:00:00Z) and timestamp < datetime(2026-12-13T00:00:00Z)
+| where name == "Sengoku.Operation"
+| extend Title=tostring(customDimensions.Title)
+| mv-expand stage=parse_json(tostring(customDimensions.Stages))
+| where tostring(stage.Title) == "Dependency.Http"
+| extend Class=case(
+    Title == "EventReceived.Process" or Title == "Schedule.EventIntake" or Title startswith "Schedule.Circuit", "Normal",
+    Title == "PlayerReceived.Process" or Title == "LegendReceived.Process" or Title == "Schedule.TournamentStandings"
+        or Title startswith "BracketSnapshot", "Background",
+    "Unclassified")
+| summarize Attempts=count(), Throttled=countif(toint(stage.Data.HttpStatusCode)==429),
+    Weights=sum(itemCount) by Class, Minute=bin(timestamp,1m)
+| order by Minute asc
+```
+
+### Individual operations
+
 Completed executions:
 
 ```kusto

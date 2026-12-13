@@ -162,7 +162,8 @@ On December 12, 2026 the QA reader passed staging, activation and a separate TLS
 login with read-only defaults. The operator verified the secret-scoped assignment
 and used the vault password in memory. The existing database-wide `PUBLIC CONNECT`
 grant on `cade-archives` remains in place by owner decision. No other database was
-used for capture. A hosted workflow login still needs verification.
+used for capture. The [hosted snapshot job](https://github.com/KDotIV/Sengoku-Backend/actions/runs/49052229269/job/150885026530)
+subsequently verified the workflow login, capture and publication on `8faaca1`.
 
 These prerequisites are independent of the [host role cutover](service-bus-ingestion-audit.md#runtime-role-separation).
 The [first snapshot job](https://github.com/KDotIV/Sengoku-Backend/actions/runs/49030930559/job/150815819798)
@@ -210,8 +211,43 @@ reviewed policy version and checks both prepared SQL files against the verified
 manifest before accessing the reader secret. For a future policy change, review
 the schema, exercise the sanitizer and validator on the producer and source
 majors, and verify the private publication by fresh download before updating
-the pin and accepted version together. The next coordinated release must verify
-hosted Key Vault access, capture and publication separately.
+the pin and accepted version together.
+
+### Scheduler migration 007
+
+The private candidate `1.0.0-qa.20261212.4` is staged locally for review.
+Its manifest SHA-256 is
+`088eea3011afadd289b7b478fee4a00a402c93fa19a8d4f02c3454889c26d143`.
+The repository still pins `.3`. The candidate adds Backend migration
+`007_RequestScheduler.sql` to the 18 existing SQL assets and updates both
+private tools. The sanitized dump is byte-identical to the previous one.
+Importing the package alone does not migrate a database.
+
+With 007 in the verified manifest, capture requires policy
+`qa-schema-20261212-scheduler-v5`. The previous layout still requires v4.
+Both the scheduler state and queued tickets are transient. The sanitizer
+clears both tables and independent validation rejects residual rows. Isolated
+PostgreSQL 16.15 and 18 tests covered the migration, rate and cooldown sharing,
+sanitization, a second restore and rejection of schema drift. A clean package
+import and export round trip passed. No QA migration or publication was performed
+for this candidate.
+
+Before [enabling shared scheduling](service-bus-ingestion-audit.md#enabling-the-shared-scheduler),
+coordinate the following steps with the snapshot release.
+
+1. After approval, publish the reviewed private bytes and verify a fresh download
+   before updating the repository pin. Require 007 in the local launcher and
+   integration checks when the pin changes. Until then an older import skips
+   the scheduler integration checks explicitly.
+2. Apply 007 with scheduling disabled. Grant the snapshot reader `SELECT` on
+   both scheduler tables. Restricted Provider and Dispatcher roles need only
+   `EXECUTE` on the acquire, cancel and pause functions for scheduling.
+3. Check the reader and application privileges independently. The local role
+   rehearsal used synthetic grants. Verify inherited privileges and the legacy
+   `online_event_catalog_intake(jsonb)` permissions before changing host logins.
+   Verify hosted capture and restore against the migrated schema.
+
+### Snapshot policy requirements
 
 The private policies must cover the complete current schema and reject unexpected schema
 drift. In particular, replace account identities/password hashes with synthetic test

@@ -105,7 +105,7 @@ try {
     $assets=Join-Path $work 'database'
     $assetNames=@('schema/local-baseline.sql','schema/local-seed.sql','schema/event-feed-calendar-current.sql','schema/event-feed-tables-before.sql','schema/event-feed-functions-before.sql',
         'migrations/001_bracket_processing.sql','migrations/002_bracket_matchup_keys.sql','migrations/003_bracket_runner_snapshots.sql','migrations/004_league_scoring.sql','migrations/005_CatalogIntegrity.sql',
-        'migrations/006_PlayerIntakeOutbox.sql',
+        'migrations/006_PlayerIntakeOutbox.sql','migrations/007_RequestScheduler.sql',
         'migrations/20261006_user_startgg_profile.sql','migrations/20261009_user_authentication.sql','migrations/20261010_registration_bracket_e2e.sql','migrations/20261020_shared_event_feeds.sql','local/sanitize.sql','local/validate.sql')
     foreach ($name in $assetNames) { $path=Join-Path $assets $name; New-Item -ItemType Directory -Path (Split-Path $path) -Force | Out-Null; Set-Content $path '-- Synthetic release metadata test.' }
     Assert-SnapshotRequiredAssets $assets
@@ -162,7 +162,7 @@ try {
     Copy-Item -LiteralPath $assets -Destination (Join-Path $captureWork 'database') -Recurse
     $preparedPath=Join-Path $captureWork 'prepared.json'
     $prepared=@{version='1.2.3';sourceRevision=('a'*40);databaseRoot=(Join-Path $captureWork 'database')}
-    $reviewedPolicy='qa-schema-20261212-junes7-v4'
+    $reviewedPolicy='qa-schema-20261212-scheduler-v5'
     $script:policyManifest=$package.Manifest
     function Get-QaSnapshotPolicyManifest { return $script:policyManifest }
     $script:captureCommands=@(); $script:producerFails=$false; $script:captureFailure=$null
@@ -220,7 +220,7 @@ try {
         throw 'Unexpected external command in capture test.'
     }
     foreach ($policy in @($null,'',42,'qa-schema-20261206-v1','qa-schema-20261207-catalog-v2',
-            'qa-schema-20261212-player-outbox-v3','qa-schema-unreviewed-v5',$reviewedPolicy.ToUpperInvariant())) {
+            'qa-schema-20261212-player-outbox-v3','qa-schema-20261212-junes7-v4','qa-schema-unreviewed-v5',$reviewedPolicy.ToUpperInvariant())) {
         if ($null -ne $policy) { $prepared.policyVersion=$policy }
         $prepared | ConvertTo-Json | Set-Content $preparedPath
         Rejected { Invoke-QaSnapshotCapture '1.2.3' ('a'*40) $captureWork } 'reviewed private policy covering Junes replay data'
@@ -229,6 +229,13 @@ try {
     $prepared.policyVersion=$reviewedPolicy
     $prepared | ConvertTo-Json | Set-Content $preparedPath
     Rejected { Invoke-QaSnapshotCapture '1.2.3' ('a'*40) $captureWork } 'does not match the reviewed database artifact'
+    $script:policyManifest.sanitization.policyVersion=$reviewedPolicy
+    $allFiles=$script:policyManifest.files
+    $script:policyManifest.files=@($allFiles | Where-Object path -CNE 'database/migrations/007_RequestScheduler.sql')
+    Rejected { Assert-QaSnapshotPolicy $prepared $prepared.databaseRoot } 'reviewed private policy'
+    $script:policyManifest.sanitization.policyVersion='qa-schema-20261212-junes7-v4'
+    Assert-QaSnapshotPolicy ([pscustomobject]@{policyVersion='qa-schema-20261212-junes7-v4'}) $prepared.databaseRoot
+    $script:policyManifest.files=$allFiles
     $script:policyManifest.sanitization.policyVersion=$reviewedPolicy
     foreach ($name in 'sanitize.sql','validate.sql') {
         $file=Join-Path $prepared.databaseRoot "local/$name"

@@ -6,10 +6,22 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Sengoku.Observability;
 
-/// <summary>Capture only timing/type/status of dependencies. SQL and URLs are intentionally never read.</summary>
+/// <summary>Capture dependency timing, type, status and a bounded HTTP destination category.</summary>
 public sealed class OperationDiagnostics(IOperationSink? sink = null, ILogger<OperationDiagnostics>? logger = null) : IHostedService, IDisposable
 {
     private ActivityListener? listener;
+
+    // Match only exact server.address values. Never export the host or inspect URLs, headers or SQL.
+    private static string HttpCategory(Activity activity)
+    {
+        if (activity.GetTagItem("server.address") is not string host || string.IsNullOrWhiteSpace(host)) return "Unknown";
+        if (host.Equals("api.start.gg", StringComparison.OrdinalIgnoreCase)) return "Startgg";
+        if (host.Equals("discord.com", StringComparison.OrdinalIgnoreCase)) return "Discord";
+        if (host.Equals("sengoku-dispatcher-fvdfhpcrcdd3afag.eastus-01.azurewebsites.net", StringComparison.OrdinalIgnoreCase))
+            return "Dispatcher";
+        return "Other";
+    }
+
     public Task StartAsync(CancellationToken cancellationToken)
     {
         if (sink is AzureOperationSink { Enabled: false })
@@ -31,11 +43,13 @@ public sealed class OperationDiagnostics(IOperationSink? sink = null, ILogger<Op
             {
                 if (activity.GetCustomProperty("Sengoku.Operation") is not ValueTuple<OperationState, string> captured) return;
                 var dependency = activity.Source.Name == "Npgsql" ? "PostgreSQL" : activity.Source.Name == "System.Net.Http" ? "Http" : "ServiceBus";
+                var category = dependency == "Http" ? HttpCategory(activity) : null;
                 var statusCode = activity.GetTagItem("http.response.status_code") ?? activity.GetTagItem("http.status_code");
                 var failed = activity.Status == ActivityStatusCode.Error || (int.TryParse(statusCode?.ToString(), out var code) && code >= 400);
                 captured.Item1.AddStage(new(0, activity.SpanId.ToHexString(), captured.Item2, "Dependency." + dependency,
                     new DateTimeOffset(activity.StartTimeUtc), new DateTimeOffset(activity.StartTimeUtc + activity.Duration), activity.Duration.TotalMilliseconds,
-                    failed ? "Failed" : "Succeeded", captured.Item1.Policy.Sanitize(OperationFields.Of(("Dependency", dependency), ("HttpStatusCode", statusCode)))));
+                    failed ? "Failed" : "Succeeded", captured.Item1.Policy.Sanitize(OperationFields.Of(
+                        ("Dependency", dependency), ("HttpStatusCode", statusCode), ("Category", category)))));
             }
         };
         ActivitySource.AddActivityListener(listener);

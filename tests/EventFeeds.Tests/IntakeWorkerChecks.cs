@@ -9,6 +9,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Sengoku.Observability;
 using SengokuDispatcher.Library.Factories;
 using SengokuDispatcher.Library.Handlers;
+using SengokuDispatcher.Library.Workflows.Events;
 using SengokuDispatcher.Library.Workflows.Players;
 using SengokuProvider.Library.Models.Common;
 using SengokuProvider.Library.Models.Leagues;
@@ -21,6 +22,7 @@ static class IntakeWorkerChecks
     public static async Task Run()
     {
         var config = new ConfigurationBuilder().AddInMemoryCollection().Build();
+        config["ServiceBusSettings:EventReceivedQueue"] = "events";
         config["ServiceBusSettings:PlayerReceivedQueue"] = "players";
         config["ServiceBusSettings:LegendReceivedQueue"] = "legends";
         var sink = new Sink();
@@ -29,6 +31,13 @@ static class IntakeWorkerChecks
         var disposed = 0;
         Func<CancellationToken, Task<int>> handle = _ => Task.FromResult(0);
         var registrations = new ServiceCollection();
+        registrations.AddScoped<IEventHandlerFactory, EventHandlerFactory>();
+        registrations.AddScoped(_ => BoundaryServiceProxy.For<IEventOperations>((method, _) =>
+        {
+            Check(method!.Name == nameof(IEventOperations.IntakeTournamentIdData)
+                && RequestThrottler.CurrentPriority == RequestPriority.Normal, "event worker uses normal priority");
+            return Task.FromResult(1);
+        }));
         registrations.AddScoped<IPlayerHandlerFactory, PlayerHandlerFactory>();
         registrations.AddScoped(_ => new Probe(() => Interlocked.Increment(ref disposed)));
         registrations.AddScoped(scope =>
@@ -38,21 +47,28 @@ static class IntakeWorkerChecks
             return BoundaryServiceProxy.For<IPlayerOperations>((method, args) =>
             {
                 Check(!probe.Disposed && method!.Name == nameof(IPlayerOperations.IntakePlayerData), "unexpected player handler");
+                Check(RequestThrottler.CurrentPriority == RequestPriority.Background, "player ingestion uses background priority");
                 return handle((CancellationToken)args![1]!);
             });
         });
         registrations.AddScoped<ILegendHandlerFactory, LegendHandlerFactory>();
         registrations.AddScoped(_ => BoundaryServiceProxy.For<ILegendIntakeService>((_, _) =>
-            Task.FromResult(new TournamentOnboardResult { Response = "Partial", Successful = [1], Failures = [2] })));
+        {
+            Check(RequestThrottler.CurrentPriority == RequestPriority.Normal, "league tournament updates use normal priority");
+            return Task.FromResult(new TournamentOnboardResult { Response = "Partial", Successful = [1], Failures = [2] });
+        }));
         await using var services = registrations.BuildServiceProvider(validateScopes: true);
         var scopes = services.GetRequiredService<IServiceScopeFactory>();
         await using var client = new Client();
         await using var receiver = new Receiver();
+        using var events = new EventReceivedWorker(NullLogger<EventReceivedWorker>.Instance, config, client, scopes, operations);
         using var player = new PlayerReceivedWorker(NullLogger<PlayerReceivedWorker>.Instance, config, client, scopes, operations);
         using var legend = new LegendReceivedWorker(NullLogger<LegendReceivedWorker>.Instance, config, client, scopes, operations);
+        await events.StartAsync(default);
         await player.StartAsync(default);
         await legend.StartAsync(default);
-        await Task.WhenAll(client.Players.Started.Task, client.Legends.Started.Task).WaitAsync(TimeSpan.FromSeconds(5));
+        await Task.WhenAll(client.Events.Started.Task, client.Players.Started.Task, client.Legends.Started.Task)
+            .WaitAsync(TimeSpan.FromSeconds(5));
 
         Delivery Job(int id = 42) => new(receiver, new { Topic = CommandRegistry.IntakePlayersByTournament, TournamentLink = id });
         try
@@ -74,6 +90,7 @@ static class IntakeWorkerChecks
             {
                 if (Volatile.Read(ref created) == 2) entered.TrySetResult();
                 await release.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+                Check(RequestThrottler.CurrentPriority == RequestPriority.Background, "overlapping work preserves player priority");
                 return 0; // Valid empty capture.
             };
             var first = Job();
@@ -81,6 +98,10 @@ static class IntakeWorkerChecks
             var overlapping = Task.WhenAll(client.Players.Deliver(first), client.Players.Deliver(second));
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
             Check(created == 2 && disposed == 0, "independent scopes stay alive for both callbacks");
+            var refresh = new Delivery(receiver, new { Topic = CommandRegistry.LinkTournamentByEvent, EventLinkId = 2 });
+            await client.Events.Deliver(refresh);
+            Check(refresh.Actions.SequenceEqual(["Completed"]) && RequestThrottler.CurrentPriority == RequestPriority.High,
+                "queued event and player priorities never leak into interactive requests");
             release.SetResult();
             await overlapping;
             Check(disposed == 2 && first.Actions.SequenceEqual(["Completed"]) && second.Actions.SequenceEqual(["Completed"]),
@@ -135,13 +156,15 @@ static class IntakeWorkerChecks
             try { await client.Players.Deliver(lost); throw new Exception("Lost lock was ignored."); }
             catch (OperationCanceledException) { }
             Check(lost.Actions.Count == 0 && sink.Last == "Cancelled" && created == disposed, "lost lock cancels without explicit settlement");
+            Check(RequestThrottler.CurrentPriority == RequestPriority.High, "cancellation restores interactive priority");
         }
         finally
         {
+            await events.StopAsync(default);
             await player.StopAsync(default);
             await legend.StopAsync(default);
         }
-        Check(client.Players.Closed && client.Legends.Closed, "processor disposal after shutdown");
+        Check(client.Events.Closed && client.Players.Closed && client.Legends.Closed, "processor disposal after shutdown");
         foreach (var failure in new[] { "start", "stop" })
         {
             await using var broken = new Client();
@@ -177,13 +200,14 @@ static class IntakeWorkerChecks
 
     private sealed class Client : ServiceBusClient
     {
+        public Processor Events { get; } = new();
         public Processor Players { get; } = new();
         public Processor Legends { get; } = new();
         public override ServiceBusProcessor CreateProcessor(string queueName, ServiceBusProcessorOptions options)
         {
             Check(!options.AutoCompleteMessages && options.MaxConcurrentCalls == 1 && options.PrefetchCount == 0 &&
                 options.MaxAutoLockRenewalDuration == TimeSpan.FromMinutes(30), "manual settlement and bounded SDK lock renewal");
-            return queueName switch { "players" => Players, "legends" => Legends, _ => throw new InvalidOperationException() };
+            return queueName switch { "events" => Events, "players" => Players, "legends" => Legends, _ => throw new InvalidOperationException() };
         }
         public override ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }

@@ -165,7 +165,7 @@ passed staging and was enabled on December 12. After the three Junes inventory
 grants, a fresh read-only TLS session verified access to 486 columns across
 69 tables, plus 14 sequences and three views. The operator retrieved the reader
 credential from the Backend vault. The dedicated master-federated identity has
-one verified secret-scoped read assignment. Hosted OIDC and capture remain unverified.
+one verified secret-scoped read assignment.
 
 On December 12 the [Provider](https://github.com/KDotIV/Sengoku-Backend/actions/runs/49030319373)
 and [Dispatcher](https://github.com/KDotIV/Sengoku-Backend/actions/runs/49030319455)
@@ -176,14 +176,23 @@ pre-capture policy check. No QA data dump started.
 The subsequent [schema 7 policy release](local-database-artifacts.md#junes-schema-7-snapshot-policy)
 was verified locally against the QA migration 005 variant, replay and tournament
 inventory. All 23 files downloaded from the private Azure feed matched the reviewed
-package. The new pin retains the previous sanitized dataset. The next coordinated
-deployment must verify a fresh hosted capture and snapshot publication.
+package. The pin retains the previous sanitized dataset. After both hosts
+deployed `8faaca1`, the [hosted snapshot job](https://github.com/KDotIV/Sengoku-Backend/actions/runs/49052229269/job/150885026530)
+verified workflow access, capture and publication.
 
 The Dispatcher HTTP fix preserves response status when a gateway returns
 HTML, malformed JSON or an empty error. See the [feed and Admin error contract](event-feeds.md#dispatcher-errors)
 and [December 12 concurrency decision](service-bus-ingestion-audit.md#december-12-concurrency-decision).
 Keep intake at one callback per queue. The QA review found HTTP 429s during Player work
 and outstanding Event dead letters. Deployment slots were deferred.
+Track the remaining Connecticut capture, three blocked Player receipts and Comms
+retry work in the [open intake and delivery tasks](service-bus-ingestion-audit.md#open-intake-and-delivery-tasks).
+
+The [HTTP attribution and shared request scheduler](service-bus-ingestion-audit.md#p2-http-attribution-and-shared-request-scheduling)
+passed local PostgreSQL 16.15 and 18 tests. The shared budget defaults off.
+[Private migration 007](local-database-artifacts.md#scheduler-migration-007) and the
+updated snapshot policies are staged locally for review. QA and the repository
+pin are unchanged. Historical HTTP stages cannot identify the source of the 429s.
 
 The [P1 intake safeguards](service-bus-ingestion-audit.md#december-12-p1-intake-safeguards)
 deployed with `ee6bc27`. Each delivery gets a new scope, with no prefetch and a shared Start.gg

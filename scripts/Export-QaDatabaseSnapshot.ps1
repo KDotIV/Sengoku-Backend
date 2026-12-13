@@ -168,12 +168,16 @@ function Get-QaSnapshotPolicyManifest {
 }
 
 function Assert-QaSnapshotPolicy($Prepared, [string] $Assets) {
-    $reviewed='qa-schema-20261212-junes7-v4'
+    # The verified repository pin selects exactly one acceptable policy. Never
+    # let a prepared directory select the older policy for a scheduler package.
+    $manifest=Get-QaSnapshotPolicyManifest
+    $reviewed=if ($manifest.files.path -ccontains 'database/migrations/007_RequestScheduler.sql') {
+        'qa-schema-20261212-scheduler-v5'
+    } else { 'qa-schema-20261212-junes7-v4' }
     $policy=$Prepared.PSObject.Properties['policyVersion']
     if (!$policy -or $policy.Value -isnot [string] -or $policy.Value -cne $reviewed) {
         throw 'QA capture requires a reviewed private policy covering Junes replay data and tournament inventory.'
     }
-    $manifest=Get-QaSnapshotPolicyManifest
     if ($manifest.datasetKind -cne 'sanitized-qa' -or $manifest.sanitization.policyVersion -cne $reviewed) {
         throw 'Prepared policy does not match the reviewed database artifact.'
     }
