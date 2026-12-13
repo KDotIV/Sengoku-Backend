@@ -162,6 +162,9 @@ try {
     Copy-Item -LiteralPath $assets -Destination (Join-Path $captureWork 'database') -Recurse
     $preparedPath=Join-Path $captureWork 'prepared.json'
     $prepared=@{version='1.2.3';sourceRevision=('a'*40);databaseRoot=(Join-Path $captureWork 'database')}
+    $reviewedPolicy='qa-schema-20261212-junes7-v4'
+    $script:policyManifest=$package.Manifest
+    function Get-QaSnapshotPolicyManifest { return $script:policyManifest }
     $script:captureCommands=@(); $script:producerFails=$false; $script:captureFailure=$null
     $script:captureRecord=$null; $script:captureRemovals=0; $script:wrongCaptureOwner=$false; $script:cleanupFails=$false
     $script:vaultResponse=ConvertTo-Json -InputObject $marker -Compress
@@ -180,7 +183,7 @@ try {
     }
     function Invoke-QaSnapshotProducer { param($RawDump,$Assets,$ReleaseVersion,$PolicyVersion,$Revision,$Output)
         Assert (Test-Path $RawDump) 'Raw capture must exist only while the isolated sanitizer runs.'
-        Assert ($PolicyVersion -ceq 'qa-local-v1') 'The producer must reuse the pinned policy version.'
+        Assert ($PolicyVersion -ceq $reviewedPolicy) 'The producer must reuse the pinned policy version.'
         if ($script:producerFails) { throw 'synthetic sanitizer rejection' }
     }
     function Invoke-SnapshotProcess { param($Command,$Arguments,$Environment=@{},$OutputPath,$TimeoutSeconds)
@@ -216,14 +219,24 @@ try {
         }
         throw 'Unexpected external command in capture test.'
     }
-    foreach ($policy in @($null,'',42,'qa-schema-20261212-player-outbox-v3')) {
+    foreach ($policy in @($null,'',42,'qa-schema-20261206-v1','qa-schema-20261207-catalog-v2',
+            'qa-schema-20261212-player-outbox-v3','qa-schema-unreviewed-v5',$reviewedPolicy.ToUpperInvariant())) {
         if ($null -ne $policy) { $prepared.policyVersion=$policy }
         $prepared | ConvertTo-Json | Set-Content $preparedPath
         Rejected { Invoke-QaSnapshotCapture '1.2.3' ('a'*40) $captureWork } 'reviewed private policy covering Junes replay data'
         Assert ($readyCalls -eq 0 -and $captureCommands.Count -eq 0) 'Unusable policies must stop before readiness, Key Vault and Docker.'
     }
-    $prepared.policyVersion='qa-local-v1'
+    $prepared.policyVersion=$reviewedPolicy
     $prepared | ConvertTo-Json | Set-Content $preparedPath
+    Rejected { Invoke-QaSnapshotCapture '1.2.3' ('a'*40) $captureWork } 'does not match the reviewed database artifact'
+    $script:policyManifest.sanitization.policyVersion=$reviewedPolicy
+    foreach ($name in 'sanitize.sql','validate.sql') {
+        $file=Join-Path $prepared.databaseRoot "local/$name"
+        Add-Content -LiteralPath $file '-- simulated change after prepare'
+        Rejected { Invoke-QaSnapshotCapture '1.2.3' ('a'*40) $captureWork } 'policy SQL does not match the pinned manifest'
+        Copy-Item -LiteralPath (Join-Path $assets "local/$name") -Destination $file -Force
+    }
+    Assert ($readyCalls -eq 0 -and $captureCommands.Count -eq 0) 'A substituted policy must fail before hitting QA, the vault or Docker.'
     foreach ($code in @(204,302,403,503,0)) {
         $script:readyCodes=@($code); $script:readyCalls=0; $script:sleeps=0
         Rejected { Invoke-QaSnapshotCapture '1.2.3' ('a'*40) $captureWork } 'QA readiness request failed'
