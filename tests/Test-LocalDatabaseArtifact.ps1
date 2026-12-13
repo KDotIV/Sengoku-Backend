@@ -76,7 +76,8 @@ try {
     $catalogArgs=$exportArgs.Clone()
     $catalogArgs.SanitizationEvidencePath=Join-Path $source 'catalog-evidence.json'
     $catalogEvidence=Get-Content $evidencePath -Raw | ConvertFrom-Json
-    foreach ($catalogPolicy in 'qa-schema-20261213-bracket-v9','qa-schema-20261213-junes11-v10','qa-schema-20261213-junes13-v11') {
+    foreach ($catalogPolicy in @('qa-schema-20261213-bracket-v9','qa-schema-20261213-junes11-v10',
+            'qa-schema-20261213-junes13-v11','qa-schema-20261213-junes14-v12')) {
         $catalogArgs.DatabaseRoot=Join-Path $source $catalogPolicy
         Copy-Item -LiteralPath $sql -Destination $catalogArgs.DatabaseRoot -Recurse
         $catalogArgs.OutputDirectory=Join-Path $testRoot $catalogPolicy

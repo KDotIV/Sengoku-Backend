@@ -4,7 +4,7 @@
   "project": "Sengoku",
   "feed": "sengoku-private",
   "package": "sengoku-local-database",
-  "version": "1.0.0-qa.20261213.4",
-  "manifestSha256": "5a7cf3299e0201764920c4a319e06aa58288e7a276dc743500cd08816c4a1f26",
+  "version": "1.0.0-qa.20261213.5",
+  "manifestSha256": "ff2888d092b6a1e51d883c68b616b4a16656aa46d6d669385c2d068548494fbf",
   "postgresMajor": 18
 }

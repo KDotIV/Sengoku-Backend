@@ -504,9 +504,8 @@ outbound deliveries.
 hosts at `faa694b`. Its [snapshot job](https://github.com/KDotIV/Sengoku-Backend/actions/runs/49160095662/job/151228278647)
 published another Junes 011 dataset under v10. An independent download and
 PostgreSQL 18 restore passed all five checks. That release predates 012 and 013.
-The [repository pin](../dev/local-database.lock.json) selects private Azure
-DevOps package `sengoku-local-database` version `1.0.0-qa.20261213.4`. It
-contains the v11 policy and the revalidated
+Private Azure DevOps package `sengoku-local-database` version
+`1.0.0-qa.20261213.4` shipped the v11 policy and the revalidated
 [011 dataset from `24d1ba0`](#hosted-snapshot-from-24d1ba0).
 
 Junes 012 adds `poll_archives` to the existing source account table, a second
@@ -549,10 +548,10 @@ Only the sanitizer, validator and validation evidence changed in the file
 inventory. The repository pin passed a clean import of all 20 SQL assets,
 verification of both private tools and the pre-capture policy checks.
 The existing sanitized dump passed a fresh PostgreSQL 18 restore under v11.
-V10 rejects 012 and 013. A new Junes 013 dataset requires a successful
-hosted capture after the pin and capture checks reach `master`.
+V10 rejects 012 and 013. The [next hosted capture](#hosted-snapshot-from-d73b3ac)
+used v11 to publish a fresh Junes 013 dataset.
 
-For a repeat check after 013, open the private `02-verify-reader-as-owner.sql`
+For a repeat check on 013 only, open the private `02-verify-reader-as-owner.sql`
 in a fresh pgAdmin Query Tool tab connected directly as the QA database
 owner. Check the server and `qa` database, run the entire file and read the
 Messages tab. The expected result is a pass notice followed by an intentional
@@ -561,6 +560,94 @@ vault-backed reader. Both checks refuse schema drift, missing reads, writes
 and unexpected routine access. Investigate any failure before changing
 permissions. Do not replay the 011 grant script against a newer schema.
 
+### Hosted snapshot from d73b3ac
+
+On December 13, 2026, [Provider](https://github.com/KDotIV/Sengoku-Backend/actions/runs/49165704187)
+and [Dispatcher](https://github.com/KDotIV/Sengoku-Backend/actions/runs/49165704189)
+reported ready on `d73b3ac`. The [snapshot job](https://github.com/KDotIV/Sengoku-Backend/actions/runs/49166418463/job/151248387292)
+published `1.0.0-ci.1797197004.gd73b3ac42b67d706023562f9f9ecce786b6431cb`
+before the 014 migration. The [other deployment trigger](https://github.com/KDotIV/Sengoku-Backend/actions/runs/49166426090/job/151250510774)
+reused it. An independent download and isolated PostgreSQL 18 restore
+verified 001–013, all five validation categories, nine empty private tables,
+Backend 008 and the three protection triggers.
+
+| Verified file | SHA-256 |
+| --- | --- |
+| Manifest | `ee9d1cb0edc84e3d19adb7f85ceac116e4e91266059a9111afa25b95d709ada5` |
+| Sanitized snapshot | `efa2ee885e0c2ad4657886e0d941cdaaf8bf4482f135347baeaf5d31365252bb` |
+
+### Junes 014 snapshot policy
+
+At 21:43 UTC on December 13, the dedicated QA snapshot reader confirmed
+Junes 001–014 and Backend 008 on PostgreSQL 16.15. All 1,927 definitions
+matched the isolated rehearsal. The reader had 81 of 83 table reads and
+all 14 sequence reads. It could read none of the five restricted views or
+execute any of the 16 new or replaced routines. The read-only pgAdmin
+preflight passed against QA.
+
+The two new tables are private. Policy `qa-schema-20261213-junes14-v12`
+clears every live window, including unclaimed and expired intervals, and
+removes the activation row. A row in `live_policy` enables the policy even
+when inserted with defaults. The validator checks each base table separately.
+Keep the live capture triggers, overlap constraint and channel catalog intact.
+
+After the owner granted both reads, the dedicated login passed the read-only
+TLS verification at 21:57:26 UTC on December 13. All 83 tables and 14
+sequences were readable, including zero-row checks on both new tables.
+The five restricted views remained inaccessible. The login had no execution
+rights on the 16 changed routines, source review or bracket catalog functions.
+QA needs no further grants or migration rerun for 014.
+
+For another verification of the 014 layout, use the private reader scripts
+in fresh pgAdmin Query Tool tabs. Start as the database owner on `qa`.
+Confirm the server, execute each file in full and
+check Messages. Stop on errors and roll back any aborted transaction.
+
+1. Run `00-preflight-reader.sql`. Expect zero missing reads on the verified
+   QA database. Skip the grant if the count is zero.
+2. After reviewing the target, replace `REVIEW_REQUIRED` in the confirmation
+   declaration in `01-grant-reader.sql` with `grant_junes_014_snapshot_reader`.
+   It grants the existing `sengoku_qa_snapshot_reader` only missing `SELECT`
+   rights on `junes.live_policy` and `junes.live_window`. Confirm the new read
+   count and a successful commit.
+3. Run `02-verify-reader-as-owner.sql` and require a pass notice for 83
+   tables and 14 sequences. Steps 1 and 3 intentionally roll back.
+4. Verify `03-verify-reader-session.sql` using the separate vault-backed
+   reader login. Check direct reads with zero-row queries. Do not run the
+   Junes migration or grant the snapshot login Worker execution privileges.
+
+The isolated PostgreSQL 16.15 rehearsal checked the grant with two, one
+and zero missing reads, including rollback after an injected error. A dump
+under the restricted login restored on PostgreSQL 18. The v11 policy
+rejected 014. The v12 producer removed both claimed and standby windows
+and the activation row. A fresh restore passed all five validation checks
+and retained 2,342 definitions, five protection triggers and the exclusion
+constraint. Tests rejected overlapping windows, residual activation, hidden
+owner data, schema drift and unsafe permissions. Nine older layouts passed.
+
+The [repository pin](../dev/local-database.lock.json) selects private Azure
+DevOps package `sengoku-local-database` version `1.0.0-qa.20261213.5`.
+The manifest SHA-256 is
+`ff2888d092b6a1e51d883c68b616b4a16656aa46d6d669385c2d068548494fbf`.
+On December 13 a fresh download matched all 25 files. The pin passed a clean
+import of 20 SQL assets, both private tools and the pre-capture policy checks.
+Compared with the [hosted 013 dataset](#hosted-snapshot-from-d73b3ac), only
+the sanitizer, validator and validation evidence changed in the manifest
+inventory. The existing dump passed a fresh PostgreSQL 18 restore under v12.
+A new hosted 014 snapshot requires the v12 pin and policy checks on `master`
+and successful deployments of both Backend hosts at the same revision.
+
+**Watch Guide verification.** This pin supplies Backend development data at
+Junes 013. The [current Worker](https://github.com/KDotIV/Sengoku-Junes/blob/85aeb82/src/Junes.Infrastructure/Registration.cs#L81-L97)
+requires 014 and separate execution grants for `enable_exclusive_live()` and
+`read_private_guide(integer)`. API readiness alone does not check this.
+Even a sanitized 014 restore intentionally starts without activation or live
+owners. Use an isolated Junes 014 fixture with synthetic activation and
+windows for playback tests. Verify that an outage, failed roster read or
+restart retains the same owner and bounds, with standby until fresh proof
+returns or the window ends. Keep these cases separate from Backend catalog
+checks and never import production or QA live assignments.
+
 ### Preserve an older Docker volume
 
 To preserve a database from a different pin, run these commands from the
@@ -568,11 +655,11 @@ repository root in PowerShell 7.4 or later. Reuse the same state directory on
 subsequent starts.
 
 ```powershell
-$db = ./scripts/LocalDatabase.ps1 -Action Up -StateDirectory .local-e2e/database-junes13-v11
+$db = ./scripts/LocalDatabase.ps1 -Action Up -StateDirectory .local-e2e/database-junes14-v12
 ./tests/Run-LocalTests.ps1 -Snapshot -Serve -Configuration Release -DatabaseSettings $db.SettingsPath
 ```
 
-After stopping the hosts, use `./scripts/LocalDatabase.ps1 -Action Stop -StateDirectory .local-e2e/database-junes13-v11`
+After stopping the hosts, use `./scripts/LocalDatabase.ps1 -Action Stop -StateDirectory .local-e2e/database-junes14-v12`
 to stop that database and retain its volume.
 
 ### Snapshot policy requirements

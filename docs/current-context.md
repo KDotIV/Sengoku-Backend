@@ -83,7 +83,7 @@ passed hosted regression, synthetic session-handoff and CodeQL checks. The priva
 database job was skipped for the PR; isolated Docker/PostgreSQL/HTTPS passed locally.
 
 Local database scaffolding uses a persistent PostgreSQL 18 Docker volume backed by the
-[pinned private Azure package](local-database-artifacts.md#junes-012-and-013-snapshot-policy). Tests use fresh databases and the same
+[pinned private Azure package](local-database-artifacts.md#junes-014-snapshot-policy). Tests use fresh databases and the same
 artifact's SQL assets. Scaffold commit `69323d4` and scoring commit `99e7e06` are on
 master; both revisions passed hosted checks and matching QA deployments. The
 [one-time bootstrap](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47724015248)
@@ -127,8 +127,42 @@ extends the scheduled online and state searches to a rolling 14 days ahead in UT
 Fatal Fury (`73221`) completes online coverage of the eight pilot game IDs.
 Revision `ee6bc27` superseded the earlier ten-day cutoff on QA. Readiness alone
 does not confirm fresh editions for each game.
-Junes owns the [Watch Guide QA schedule](https://github.com/KDotIV/Sengoku-Junes/blob/c86ec2a324acf78e73212d2501bc86e302e1b267/docs/watch-guide-demo.md)
-and its polling controls. This Backend change leaves those controls untouched.
+
+Junes owns the [Watch Guide schedule and polling controls](https://github.com/KDotIV/Sengoku-Junes/blob/c86ec2a324acf78e73212d2501bc86e302e1b267/docs/watch-guide-demo.md)
+and the [exclusive playback contract](https://github.com/KDotIV/Sengoku-Junes/blob/85aeb82/docs/watch-guide-replay-handoff.md#exclusive-playback-contract-from-migration-014).
+For all eight channels, a locked live program owns its full interval, including
+breaks, late starts and outages. The [viewer](https://github.com/KDotIV/Sengoku-FrontEnd/blob/7d348c9/docs/watch-guide-integration-handoff.md#exclusive-live-windows)
+shows standby if the owner is unavailable. Never substitute another feed or
+recording. Only a fresh guide can authorize playback at recovery or slot end.
+Junes reported Worker `85aeb82` on QA at 22:03 UTC and confirmed that
+Strive went to standby and returned to the same live owner without a replay.
+Backend catalog rows supply identity and timing evidence only.
+
+Keep the [Junes read coalescing](https://github.com/KDotIV/Sengoku-Junes/blob/85aeb82/docs/watch-guide-request-limits.md#december-13-traffic-response)
+and Frontend request pacing (`c070d1c`) in place. On December 13 from 21:49
+through 21:59 UTC the Junes API reported seven 503s. Neither Backend host
+reported inbound 429s or 5xx responses. Azure reported zero PostgreSQL
+connection failures and a peak of 26 connections in that interval. Two of
+the seven 503s recorded an acquisition failure. The other five lacked
+database timings. The Junes acquisition timer combines pool waits and
+connection setup. Distinguish those paths before changing pool limits.
+
+At 22:10 UTC on December 13, Junes verified that one QA API instance
+counted the workstation and an Azure client separately. Both catalogue
+requests returned 200 and the instance retained two external address
+entries. This proves separation for that pair only. Viewers sharing a
+public address still share its limits.
+
+Junes also reported 42,960 successful local HTTP reads from 600 synthetic
+clients over five refresh waves with a four-connection pool and enforcement
+enabled. The rehearsal included a live, standby and recovery sequence at
+the same guide version. Hosted capacity for 600 viewers remains open.
+
+Frontend `7c1b10e` and Junes API `6000d3a` deployed later that evening.
+At 22:32 UTC Junes traced one startup 503 to two failed physical connection
+attempts before SQL execution. The server reported a peak of 15 connections
+and no failed connections that minute. Do not infer a cause for earlier
+failures from this single observation.
 
 The [Junes bracket catalog v1 handoff](junes-bracket-catalog.md) records the
 seven-day Guide's Worker-only lookup, including historical IDs and same-game
@@ -145,18 +179,29 @@ login verified all 81 table and 14 sequence reads at 19:36 UTC on December 13.
 The first [v10 package](local-database-artifacts.md#junes-011-snapshot-policy)
 shipped as `1.0.0-qa.20261213.3` with the revalidated Junes 010 dump.
 [PR #28](https://github.com/KDotIV/Sengoku-Backend/pull/28) deployed both
-QA hosts at `24d1ba0`. The [hosted Junes 011 snapshot](local-database-artifacts.md#hosted-snapshot-from-24d1ba0)
-from that revision remains the local dataset. The clean launcher and a separate persistent Docker volume
-passed local verification, including Backend 008 and synthetic Admin login.
+QA hosts at `24d1ba0`. Its [hosted Junes 011 snapshot](local-database-artifacts.md#hosted-snapshot-from-24d1ba0)
+passed the clean launcher and persistent Docker checks, including Backend 008
+and synthetic Admin login.
 
 [PR #29](https://github.com/KDotIV/Sengoku-Backend/pull/29) deployed both hosts
 at `faa694b` and published an 011 snapshot before Junes migrated. At 21:06 UTC
 on December 13, the dedicated QA reader verified Junes 001–013, all 81 table
 and 14 sequence reads, and no execution rights on the five changed routines.
-No new reader grant is needed. The [012 and 013 snapshot policy](local-database-artifacts.md#junes-012-and-013-snapshot-policy)
-is published and pinned as `1.0.0-qa.20261213.4`. All 25 downloaded files matched
-the reviewed package. The next hosted capture needs the v11 pin and updated
-capture checks on `master` to produce a fresh Junes 013 dataset.
+The [012 and 013 snapshot policy](local-database-artifacts.md#junes-012-and-013-snapshot-policy)
+shipped as `1.0.0-qa.20261213.4`. All 25 downloaded files matched
+the reviewed package. [PR #30](https://github.com/KDotIV/Sengoku-Backend/pull/30)
+deployed both hosts at `d73b3ac` and published the [verified 013 snapshot](local-database-artifacts.md#hosted-snapshot-from-d73b3ac).
+
+After the owner granted the two new reads, the QA snapshot login verified
+Junes 014, all 83 tables and 14 sequences at 21:57 UTC on December 13.
+The [014 policy](local-database-artifacts.md#junes-014-snapshot-policy)
+shipped as `1.0.0-qa.20261213.5`. All 25 downloaded files matched the reviewed
+package. The pin uses the revalidated 013 dataset from `d73b3ac` for Backend
+development. Coordinate with Junes to keep QA on 014 until the hosted release
+publishes the fresh 014 snapshot and Backend verifies the download. The v12
+policy rejects an unreviewed 015 schema. Live ownership and activation
+are private. Verify exclusive playback separately with the
+014 Worker grants and a synthetic activated schedule in isolation.
 
 Bracket format, online region
 and actual completion times are unknown in Backend storage. A stored status
