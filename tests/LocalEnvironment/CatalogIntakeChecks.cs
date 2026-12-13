@@ -128,6 +128,9 @@ static class CatalogIntakeChecks
             int[] attempts = incomplete == "errors" ? [1, 2] : [1, 2, 2, 2];
             Check(location.QueryCount == attempts.Length && location.RequestedPages.SequenceEqual(attempts),
                 "incomplete downloads retry only the failed page, explicit GraphQL errors propagate immediately");
+            Check(location.Rejections.Count == attempts.Length - 1 && location.Rejections.All(stage =>
+                stage.Data["StateCode"] == "GA" && stage.Data["Page"] == "2"),
+                "the rejection identifies the requested page even when no page metadata was returned");
             Check(await Snapshot(db) == before && queue.Children.Count == 0,
                 "incomplete later location page writes no addresses, parents or children and sends no player work");
         }
@@ -635,6 +638,84 @@ static class CatalogIntakeChecks
                 ends = cutoff.AddHours(2).ToUnixTimeSeconds(), childStart = cutoff.AddHours(-1).ToUnixTimeSeconds() });
         check(fatalFury.SequenceEqual([(onlineParent, true, false, 2), (local, false, true, 1)]),
             "Fatal Fury preserves each parent's dates, bracket starts and venue policy even when the end exceeds the search cutoff");
+
+        await CheckConnecticutIntake(connection, db, scheduleBus.LocationMessages.Single(item => item.Command.StateCode == "CT"), check);
+    }
+
+    private static async Task CheckConnecticutIntake(string connection, NpgsqlConnection db,
+        (IntakeEventsByLocationCommand Command, string Body) scheduled, Action<bool, string> check)
+    {
+        const int parent = FirstId + 910;
+        const string venue = "910 Test Street, Hartford, CT";
+        var local = Node(parent, parent + 1, venue, "Hartford");
+        local["events"] = new[] { Child(parent, parent + 1), Child(parent, parent + 2, "tekken", 49783) };
+        var empty = Node(parent + 3, parent + 4, venue, "Hartford");
+        empty["events"] = Array.Empty<object>();
+        // Start.gg also uses CT in Spain. Without a country filter this null list blocks the state search.
+        var foreign = Node(parent + 5, parent + 6, "5 Test Street", "Barcelona");
+        foreign["countryCode"] = "ES";
+        foreign["events"] = null;
+        local["addrState"] = empty["addrState"] = foreign["addrState"] = "CT";
+
+        var queue = new RecordingBus();
+        using var worker = new WorkflowFixture(connection, queue)
+        {
+            ExpectedLocation = scheduled.Command, FilterByCountry = true, Nodes = [foreign, local, empty]
+        };
+        var result = await worker.ProcessMessage(scheduled.Body);
+        check(worker.LocationFilter == ("CT", "US", false) && worker.RequestedPages.SequenceEqual([1])
+            && result.Failure is null && result.Receiver.Completed.SequenceEqual([result.Message])
+            && result.Receiver.Abandoned.Count == 0 && result.Receiver.DeadLetters.Count == 0,
+            "the scheduled CT search scopes the upstream result to the US and completes once");
+        check(worker.LocationsSaved is [var saved] && saved.Data["StateCode"] == "CT"
+            && saved.Data["ResultCount"] == "2" && saved.Data["ItemCount"] == "2" && worker.Rejections.Count == 0,
+            "the saved location stage reports parent and bracket counts after persistence");
+        var parents = await db.QueryAsync<(int Id, string Address)>("""
+            SELECT e.link_id, a.address FROM events e LEFT JOIN addresses a ON a.id=e.address_id
+            WHERE e.link_id>=@parent ORDER BY e.link_id
+            """, new { parent });
+        var children = await db.QueryAsync<(int Parent, int Child, int Game)>("""
+            SELECT event_link, id, game_id FROM tournament_links WHERE event_link>=@parent OR id>=@parent ORDER BY id
+            """, new { parent });
+        check(parents.SequenceEqual([(parent, venue), (parent + 3, venue)])
+            && children.SequenceEqual([(parent, parent + 1, 33945), (parent, parent + 2, 49783)]),
+            "both CT parents persist with their venue, and an explicit empty array creates no placeholder");
+        check(queue.Children.Count == 0 && await HasPendingWork(db, (parent, parent + 1), (parent, parent + 2))
+            && !await db.ExecuteScalarAsync<bool>("SELECT EXISTS(SELECT FROM public.player_intake_outbox WHERE event_link>@parent)", new { parent }),
+            "only the two actual CT brackets receive durable player jobs, with no inline sends");
+
+        var before = await Snapshot(db);
+        foreach (var scenario in new[] { "ChildrenNull", "ChildrenMissing", "ChildNull", "WrongCountry", "WrongState", "UnknownCountry" })
+        {
+            var invalid = new Dictionary<string, object?>(local) { ["name"] = "Rejected replacement" };
+            switch (scenario)
+            {
+                case "ChildrenNull": invalid["events"] = null; break;
+                case "ChildrenMissing": invalid.Remove("events"); break;
+                case "ChildNull": invalid["events"] = new object?[] { null }; break;
+                case "WrongCountry": invalid["countryCode"] = "ES"; break;
+                case "WrongState": invalid["addrState"] = "GA"; break;
+                case "UnknownCountry": invalid["countryCode"] = null; break;
+            }
+            var reason = scenario is "WrongCountry" or "WrongState" or "UnknownCountry" ? "LocationMismatch" : scenario;
+            using var refresh = new WorkflowFixture(connection, queue) { ExpectedLocation = scheduled.Command, Nodes = [empty, invalid] };
+            var failed = await refresh.ProcessMessage(scheduled.Body);
+            check(failed.Failure is IncompleteIntakeException && failed.Preserved(retryable: true)
+                && refresh.RequestedPages.SequenceEqual([1, 1, 1]), $"CT {scenario} exhausts bounded retries and preserves the message");
+            check(refresh.LocationsSaved.Count == 0 && refresh.Rejections.Count == 3 && refresh.Rejections.All(stage => stage.Data["ReasonCode"] == reason
+                && stage.Data["StateCode"] == "CT" && stage.Data["Page"] == "1" && stage.Data["EventLinkId"] == parent.ToString()),
+                $"CT {scenario} records the rejected parent and requested page");
+            check(await Snapshot(db) == before && queue.Children.Count == 0, $"CT {scenario} preserves the last complete capture and player work");
+        }
+
+        foreach (var (input, state, country) in new[] { (" ct ", "CT", "US"), ("QC", "QC", (string?)null) })
+        {
+            using var manual = new WorkflowFixture(connection, queue);
+            await manual.ImportLocation(input);
+            check(manual.LocationFilter == (state, country, false), $"manual {state} search uses the appropriate country scope");
+            await manual.ImportGame(input);
+            check(manual.LocationFilter == (state, country, true), $"game-filtered {state} search preserves its game and country scope");
+        }
     }
 
     private static EventData Parent(int id, string region, bool online) => new()
@@ -845,12 +926,7 @@ static class CatalogIntakeChecks
         public override ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
-    private sealed class NoOpOperationSink : IOperationSink
-    {
-        public void Write(OperationPackage package) { }
-    }
-
-    private sealed class WorkflowFixture : IDisposable
+    private sealed class WorkflowFixture : IDisposable, IOperationSink
     {
         private readonly HttpClient _http;
         private readonly GraphQLHttpClient _graphql;
@@ -861,6 +937,10 @@ static class CatalogIntakeChecks
         public Func<GraphQlPage, int, int, GraphQlPage>? PageResponse { get; init; }
         public IntakeOnlineEventsCommand? ExpectedOnline { get; init; }
         public IntakeEventsByLocationCommand? ExpectedLocation { get; init; }
+        public bool FilterByCountry { get; init; }
+        public (string? State, string? Country, bool ByGame) LocationFilter { get; private set; }
+        public List<OperationStage> Rejections { get; } = [];
+        public List<OperationStage> LocationsSaved { get; } = [];
         public bool GraphQlErrors { get; set; }
         public int QueryCount { get; private set; }
         public List<int> RequestedPages { get; } = [];
@@ -885,6 +965,11 @@ static class CatalogIntakeChecks
         }
 
         public Task<int> ImportParent(int id) => _operations.IntakeTournamentIdData(new LinkTournamentByEventIdCommand { EventLinkId = id, Topic = default });
+        public void Write(OperationPackage package)
+        {
+            Rejections.AddRange(package.Stages.Where(stage => stage.Title == "Catalog.PageRejected"));
+            LocationsSaved.AddRange(package.Stages.Where(stage => stage.Title == "Catalog.LocationSaved"));
+        }
         public Task<AddressData> ReadAddress(int id) => _query.GetAddressById(id);
         public Task DispatchScheduled(TimeProvider clock) => new ScheduledIntakeService(_operations, _query, null!, null!, null!, clock)
             .RunEventIntakeScheduler(CancellationToken.None);
@@ -904,7 +989,7 @@ static class CatalogIntakeChecks
             await using var client = new MemoryBus();
             await using var receiver = new SettlementReceiver();
             using var worker = new EventReceivedWorker(NullLogger<EventReceivedWorker>.Instance, new ConfigurationBuilder().Build(),
-                client, services.GetRequiredService<IServiceScopeFactory>(), new OperationLogger(new NoOpOperationSink(), new OperationDataPolicy()));
+                client, services.GetRequiredService<IServiceScopeFactory>(), new OperationLogger(this, new OperationDataPolicy()));
             var message = ServiceBusModelFactory.ServiceBusReceivedMessage(body: new BinaryData(body), messageId: "catalog-regression");
             // Reflection enters the production callback without starting a listener.
             // SDK args/settlement, command parsing, factory and workflow remain real.
@@ -915,14 +1000,19 @@ static class CatalogIntakeChecks
             catch (Exception ex) { failure = ex; }
             return new WorkerResult(message, receiver, failure);
         }
-        public async Task ImportLocation()
-        {
-            await _operations.IntakeTournamentData(new IntakeEventsByLocationCommand
+        public Task ImportLocation() => ImportLocation("GA");
+        public Task ImportLocation(string state) =>
+            _operations.IntakeTournamentData(new IntakeEventsByLocationCommand
             {
-                PerPage = 10, StateCode = "GA", StartDate = (int)new DateTimeOffset(Start.AddDays(-1)).ToUnixTimeSeconds(),
-                EndDate = (int)new DateTimeOffset(Start.AddDays(1)).ToUnixTimeSeconds(), Topic = default
+                PerPage = 10, StateCode = state, StartDate = (int)new DateTimeOffset(Start.AddDays(-1)).ToUnixTimeSeconds(),
+                EndDate = (int)new DateTimeOffset(Start.AddDays(1)).ToUnixTimeSeconds(), Topic = CommandRegistry.IntakeEventsByLocation
             });
-        }
+        public Task ImportGame(string state) =>
+            _operations.IntakeEventsByGameId(new IntakeEventsByGameIdCommand
+            {
+                Page = 10, StateCode = state, StartDate = (int)new DateTimeOffset(Start.AddDays(-1)).ToUnixTimeSeconds(),
+                EndDate = (int)new DateTimeOffset(Start.AddDays(1)).ToUnixTimeSeconds(), GameIDs = [33945], Topic = CommandRegistry.IntakeEventsByGames
+            });
         public void Dispose() { _graphql.Dispose(); _http.Dispose(); }
 
         private sealed class Transport(WorkflowFixture fixture) : HttpMessageHandler
@@ -937,9 +1027,20 @@ static class CatalogIntakeChecks
                     throw new Exception("Catalog query must request the attendance evidence used for venue validation.");
                 fixture.QueryCount++;
                 var variables = body.RootElement.GetProperty("variables");
+                var compact = string.Concat(query.Where(c => !char.IsWhiteSpace(c)));
+                if (variables.TryGetProperty("state", out var state))
+                {
+                    var country = variables.TryGetProperty("countryCode", out var code) ? code.GetString() : null;
+                    if (!compact.Contains("addrState:$state") || (country != null &&
+                        (!compact.Contains("$countryCode:String") || !compact.Contains("countryCode:$countryCode"))))
+                        throw new Exception("Location filters must use the supplied state and country variables.");
+                    fixture.LocationFilter = (state.GetString(), country, compact.Contains("videogameIds:$videogameIds")
+                        && variables.GetProperty("videogameIds").EnumerateArray().Select(id => id.GetInt32()).SequenceEqual([33945]));
+                }
+                else if (compact.Contains("countryCode:") || compact.Contains("addrState:") || variables.TryGetProperty("countryCode", out _))
+                    throw new Exception("Online and direct parent searches must remain worldwide.");
                 if (fixture.ExpectedOnline is { } expected)
                 {
-                    var compact = string.Concat(query.Where(c => !char.IsWhiteSpace(c)));
                     if (!compact.Contains("page:$pagenum") || !compact.Contains("hasOnlineEvents:true")
                         || !compact.Contains("videogameIds:$videogameIds") || compact.Contains("addrState:")
                         || !compact.Contains("afterDate:$yearStart") || !compact.Contains("beforeDate:$yearEnd")
@@ -951,9 +1052,9 @@ static class CatalogIntakeChecks
                 }
                 if (fixture.ExpectedLocation is { } location)
                 {
-                    var compact = string.Concat(query.Where(c => !char.IsWhiteSpace(c)));
-                    if (!compact.Contains("addrState:$state") || compact.Contains("videogameIds:")
+                    if (fixture.LocationFilter.Country != "US" || !compact.Contains("page:$pagenum") || compact.Contains("videogameIds:")
                         || !compact.Contains("afterDate:$yearStart") || !compact.Contains("beforeDate:$yearEnd")
+                        || variables.GetProperty("perPage").GetInt32() != location.PerPage
                         || variables.GetProperty("yearStart").GetInt32() != location.StartDate
                         || variables.GetProperty("yearEnd").GetInt32() != location.EndDate
                         || variables.GetProperty("state").GetString() != location.StateCode)
@@ -973,6 +1074,8 @@ static class CatalogIntakeChecks
                     return error;
                 }
                 var nodes = page?.Nodes ?? fixture.Nodes;
+                if (fixture.FilterByCountry && fixture.LocationFilter.Country is { } countryFilter)
+                    nodes = nodes.Where(node => Equals(node["countryCode"], countryFilter)).ToArray();
                 var total = fixture.Pages?.Sum(item => item.Nodes.Length) ?? nodes.Length;
                 var perPage = variables.TryGetProperty("perPage", out var sizeValue) ? sizeValue.GetInt32() : 10;
                 var response = new { data = page?.MissingData == true ? null : new { tournaments = new { nodes,
