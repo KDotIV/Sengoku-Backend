@@ -169,7 +169,8 @@ try {
     $catalogPolicy='qa-schema-20261213-bracket-v9'
     $sourceReviewPolicy='qa-schema-20261213-junes11-v10'
     $registeredLivePolicy='qa-schema-20261213-junes13-v11'
-    $reviewedPolicy='qa-schema-20261213-junes14-v12'
+    $exclusiveLivePolicy='qa-schema-20261213-junes14-v12'
+    $reviewedPolicy='qa-schema-20261213-junes15-v13'
     $script:policyManifest=$package.Manifest
     function Get-QaSnapshotPolicyManifest { return $script:policyManifest }
     $script:captureCommands=@(); $script:producerFails=$false; $script:captureFailure=$null
@@ -230,8 +231,10 @@ try {
             'qa-schema-20261212-player-outbox-v3','qa-schema-20261212-junes7-v4','qa-schema-20261212-scheduler-v5',
             'qa-schema-20261212-junes9-v6','qa-schema-20261212-junes9-v7','qa-schema-unreviewed-v8',
             'qa-schema-20261213-junes13-v12','qa-schema-20261213-junes14-v11','qa-schema-20261213-junes14-v13',
+            'qa-schema-20261213-junes15-v12','qa-schema-20261213-junes15-v14','qa-schema-20261213-junes16-v13',
             $baselinePolicy.ToUpperInvariant(),$sourceReviewPolicy.ToUpperInvariant(),
             $registeredLivePolicy.ToUpperInvariant(),@($registeredLivePolicy),
+            $exclusiveLivePolicy.ToUpperInvariant(),@($exclusiveLivePolicy),
             $reviewedPolicy.ToUpperInvariant(),@($reviewedPolicy))) {
         if ($null -ne $policy) { $prepared.policyVersion=$policy }
         $prepared | ConvertTo-Json | Set-Content $preparedPath
@@ -260,7 +263,7 @@ try {
     Set-Content -LiteralPath $catalogFile '-- Synthetic bracket catalog.'
     Rejected { Invoke-QaSnapshotCapture '1.2.3' ('a'*40) $captureWork } '008 requires the reviewed bracket catalog policy'
     $catalogInventory=@($allFiles)+@(@{path="database/$catalogPath";sha256=(Get-FileHash -LiteralPath $catalogFile).Hash})
-    foreach ($policy in $catalogPolicy,$sourceReviewPolicy,$registeredLivePolicy,$reviewedPolicy) {
+    foreach ($policy in $catalogPolicy,$sourceReviewPolicy,$registeredLivePolicy,$exclusiveLivePolicy,$reviewedPolicy) {
         # A prepared policy cannot get ahead of the pinned artifact, even with the same SQL inventory.
         $prepared.policyVersion=$policy
         $prepared | ConvertTo-Json | Set-Content $preparedPath
