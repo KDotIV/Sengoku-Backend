@@ -55,7 +55,7 @@ namespace SengokuProvider.Library.Services.Legends
                 List<LeaderboardData> result = new List<LeaderboardData>();
                 using (var conn = new NpgsqlConnection(_connectString))
                 {
-                    await conn.OpenAsync();
+                    await conn.OpenMeasuredAsync();
 
                     using (var cmd = new NpgsqlCommand(@"SELECT player_id, player_name, league_id, current_score, score_change, last_updated
                         FROM player_leagues WHERE league_id = ANY(@LeagueIds)
@@ -126,7 +126,7 @@ namespace SengokuProvider.Library.Services.Legends
             {
                 using (var conn = new NpgsqlConnection(_connectString))
                 {
-                    await conn.OpenAsync();
+                    await conn.OpenMeasuredAsync();
 
                     using (var cmd = new NpgsqlCommand(@"SELECT * FROM standings WHERE player_id = @Input;", conn))
                     {
@@ -253,7 +253,7 @@ namespace SengokuProvider.Library.Services.Legends
                 var result = new List<LeagueTournamentData>();
                 using (var conn = new NpgsqlConnection(_connectString))
                 {
-                    await conn.OpenAsync();
+                    await conn.OpenMeasuredAsync();
                     using (var cmd = new NpgsqlCommand(@"SELECT tlink.id, tleague.league_id, e.event_name, tlink.url_slug, tlink.viewership, tlink.player_ids, tlink.game_id, tlink.entrants_num, tlink.start_time,
                                                         tlink.last_updated FROM tournament_links tlink
                                                         JOIN tournament_leagues tleague ON tlink.id = tleague.tournament_id
@@ -305,7 +305,7 @@ namespace SengokuProvider.Library.Services.Legends
             {
                 using (var conn = new NpgsqlConnection(_connectString))
                 {
-                    await conn.OpenAsync();
+                    await conn.OpenMeasuredAsync();
                     using (var cmd = new NpgsqlCommand(@"SELECT * FROM public.leagues WHERE end_date > CURRENT_DATE;", conn))
                     {
                         using (var reader = await cmd.ExecuteReaderAsync())
@@ -352,7 +352,7 @@ namespace SengokuProvider.Library.Services.Legends
             {
                 using (var conn = new NpgsqlConnection(_connectString))
                 {
-                    await conn.OpenAsync();
+                    await conn.OpenMeasuredAsync();
 
                     using (var cmd = new NpgsqlCommand(@"SELECT * FROM legends WHERE player_link_id = ANY(@PlayerArray)", conn))
                     {
@@ -402,7 +402,7 @@ namespace SengokuProvider.Library.Services.Legends
                 var result = new List<LeaderboardData>();
 
                 using var conn = new NpgsqlConnection(_connectString);
-                await conn.OpenAsync();
+                await conn.OpenMeasuredAsync();
 
                 const string sql = @"SELECT * FROM league_scoring_results(@LeagueIds, @TopN);";
 
@@ -450,7 +450,7 @@ namespace SengokuProvider.Library.Services.Legends
             {
                 using (var conn = new NpgsqlConnection(_connectString))
                 {
-                    await conn.OpenAsync();
+                    await conn.OpenMeasuredAsync();
                     using (var cmd = new NpgsqlCommand(@"SELECT * FROM public.leagues WHERE id = ANY(@Input)", conn))
                     {
                         cmd.Parameters.AddWithValue("@Input", leagueIds);
@@ -497,7 +497,7 @@ namespace SengokuProvider.Library.Services.Legends
             {
                 using (var conn = new NpgsqlConnection(_connectString))
                 {
-                    await conn.OpenAsync();
+                    await conn.OpenMeasuredAsync();
                     using (var cmd = new NpgsqlCommand(@"SELECT * FROM leagues WHERE org_id = @Input", conn))
                     {
                         cmd.Parameters.AddWithValue("@Input", OrgId);
@@ -545,7 +545,7 @@ namespace SengokuProvider.Library.Services.Legends
             {
                 using (var conn = new NpgsqlConnection(_connectString))
                 {
-                    await conn.OpenAsync();
+                    await conn.OpenMeasuredAsync();
                     using (var cmd = new NpgsqlCommand(@"SELECT * FROM league_regions WHERE league_id = ANY(@Input) && active = true", conn))
                     {
                         cmd.Parameters.AddWithValue("@Input", leagueIds);
@@ -585,7 +585,7 @@ namespace SengokuProvider.Library.Services.Legends
             {
                 using (var conn = new NpgsqlConnection(_connectString))
                 {
-                    await conn.OpenAsync();
+                    await conn.OpenMeasuredAsync();
                     using (var cmd = new NpgsqlCommand(@"SELECT * FROM league_regions WHERE active = true", conn))
                     {
                         using (var reader = await cmd.ExecuteReaderAsync())

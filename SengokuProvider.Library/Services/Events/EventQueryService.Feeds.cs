@@ -2,6 +2,7 @@ using Dapper;
 using Npgsql;
 using Sengoku.Observability;
 using SengokuProvider.Library.Models.Feeds;
+using SengokuProvider.Library.Services.Common;
 
 namespace SengokuProvider.Library.Services.Events;
 
@@ -20,7 +21,7 @@ public partial class EventQueryService : IEventFeedQueryService
         try
         {
             await using var conn = new NpgsqlConnection(_connectionString);
-            await conn.OpenAsync(ct);
+            await conn.OpenMeasuredAsync(ct);
             await using var snapshot = await conn.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
             var result = await ReadEditions(snapshot, filter, nowUtc, tournamentIds, editionIds, subscriptionId, ct);
             await snapshot.CommitAsync(ct);

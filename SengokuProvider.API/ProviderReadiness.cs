@@ -2,6 +2,7 @@ using Dapper;
 using Npgsql;
 using SengokuDispatcher.Library.Services.Diagnostics;
 using SengokuDispatcher.Library.Services.Remote;
+using SengokuProvider.Library.Services.Common;
 
 namespace SengokuProvider.API;
 
@@ -18,7 +19,7 @@ public static class ProviderReadiness
             try
             {
                 await using var db = new NpgsqlConnection(config.GetConnectionString("AlexandriaConnectionString"));
-                await db.OpenAsync(timeout.Token);
+                await db.OpenMeasuredAsync(timeout.Token);
                 await db.ExecuteAsync(new CommandDefinition("SELECT token_hash,user_id,expires_at FROM user_sessions WHERE false", cancellationToken: timeout.Token));
                 checks["database"] = true;
                 using var response = await dispatcher.Send(HttpMethod.Get, "internal/health/ready", null, timeout.Token);

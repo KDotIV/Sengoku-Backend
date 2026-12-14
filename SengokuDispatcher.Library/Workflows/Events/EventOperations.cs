@@ -731,7 +731,7 @@ namespace SengokuDispatcher.Library.Workflows.Events
                 {
                     using (var conn = new NpgsqlConnection(_connectionString))
                     {
-                        await conn.OpenAsync();
+                        await conn.OpenMeasuredAsync();
 
                         var newQuery = @"SELECT link_id FROM events WHERE link_id = @Input;";
                         var result = await conn.QueryFirstOrDefaultAsync<int>(newQuery, new { Input = tournamentLinkId });

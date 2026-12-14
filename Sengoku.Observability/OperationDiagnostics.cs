@@ -45,7 +45,11 @@ public sealed class OperationDiagnostics(IOperationSink? sink = null, ILogger<Op
                 var dependency = activity.Source.Name == "Npgsql" ? "PostgreSQL" : activity.Source.Name == "System.Net.Http" ? "Http" : "ServiceBus";
                 var category = dependency == "Http" ? HttpCategory(activity) : null;
                 var statusCode = activity.GetTagItem("http.response.status_code") ?? activity.GetTagItem("http.status_code");
-                var failed = activity.Status == ActivityStatusCode.Error || (int.TryParse(statusCode?.ToString(), out var code) && code >= 400);
+                // Npgsql 9 can leave Activity.Status unset on a failed command. Read only its
+                // outcome marker, never the accompanying exception event or SQL text.
+                var failed = activity.Status == ActivityStatusCode.Error ||
+                    (dependency == "PostgreSQL" && activity.GetTagItem("otel.status_code") is "ERROR") ||
+                    (int.TryParse(statusCode?.ToString(), out var code) && code >= 400);
                 captured.Item1.AddStage(new(0, activity.SpanId.ToHexString(), captured.Item2, "Dependency." + dependency,
                     new DateTimeOffset(activity.StartTimeUtc), new DateTimeOffset(activity.StartTimeUtc + activity.Duration), activity.Duration.TotalMilliseconds,
                     failed ? "Failed" : "Succeeded", captured.Item1.Policy.Sanitize(OperationFields.Of(

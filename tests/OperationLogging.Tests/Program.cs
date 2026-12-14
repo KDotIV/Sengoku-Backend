@@ -188,6 +188,25 @@ sink.Items.Clear();
 using (var diagnostics = new OperationDiagnostics())
 {
     await diagnostics.StartAsync(default);
+    using var source = new ActivitySource("Npgsql");
+    using var root = logger.Begin("Database.DriverStatus");
+    foreach (var code in new[] { "ERROR", "OK" })
+    {
+        using var query = source.StartActivity(secret);
+        query!.SetTag("otel.status_code", code);
+        query.SetTag("db.statement", secret);
+        query.AddEvent(new ActivityEvent("exception", tags: new ActivityTagsCollection { { "exception.message", secret } }));
+    }
+    root.Complete();
+}
+Check(sink.Items.Single().Stages.Select(s => s.Status).SequenceEqual(["Failed", "Succeeded"]) &&
+    sink.Items.Single().FailedStageCount == 1 && !JsonSerializer.Serialize(sink.Items).Contains(secret),
+    "driver-only PostgreSQL error markers count once without reading exception events");
+
+sink.Items.Clear();
+using (var diagnostics = new OperationDiagnostics())
+{
+    await diagnostics.StartAsync(default);
     using var source = new ActivitySource("System.Net.Http");
     using var root = logger.Begin("Http.Attribution");
     // Exercise the runtime's actual HTTP activity tags. The handler returns an in-memory
@@ -252,6 +271,8 @@ Check(!httpPackage.Contains(secret) && !httpPackage.Contains("start.gg") && !htt
 Check(policy.Sanitize(OperationFields.Of(("Priority", secret), ("WaitMs", -1), ("RetryAfterMs", double.NaN))).Count == 0 &&
     policy.Sanitize(OperationFields.Of(("Priority", "high"), ("WaitMs", double.PositiveInfinity), ("RetryAfterMs", secret))).Count == 0,
     "scheduler telemetry rejects unreviewed priorities and invalid durations");
+
+await PostgresPoolChecks.Run(Check);
 
 // Validate the real composition, including interfaces sharing concrete EventQueryService/EventFeedStore.
 var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });

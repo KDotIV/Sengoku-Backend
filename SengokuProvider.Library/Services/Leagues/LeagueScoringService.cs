@@ -4,6 +4,7 @@ using System.Security.Claims;
 using Npgsql;
 using NpgsqlTypes;
 using SengokuProvider.Library.Models.Leagues;
+using SengokuProvider.Library.Services.Common;
 
 namespace SengokuProvider.Library.Services.Leagues;
 
@@ -53,7 +54,7 @@ public sealed class LeagueScoringService(NpgsqlDataSource source) : ILeagueScori
         {
             try
             {
-                await using var connection = await source.OpenConnectionAsync(ct);
+                await using var connection = await source.OpenMeasuredConnectionAsync(PostgresCheckout.LeagueScoring, ct);
                 await using var transaction = await connection.BeginTransactionAsync(ct);
                 await using var command = new NpgsqlCommand("SELECT league_standings_publish(@leagueIds)::text", connection, transaction);
                 command.Parameters.AddWithValue("leagueIds", NpgsqlDbType.Array | NpgsqlDbType.Integer, orderedIds);

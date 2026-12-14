@@ -9,6 +9,7 @@ using System.Text;
 using System.Text.Json;
 using SengokuProvider.Library.Models.User;
 using Sengoku.Observability;
+using SengokuProvider.Library.Services.Common;
 namespace SengokuProvider.Library.Services.Users;
 
 public sealed record VerifiedStartggLink(int UserId, int PlayerId, int StartggUserId, int StartggPlayerId, string Slug, DateTime VerifiedAt);
@@ -111,7 +112,7 @@ public sealed class StartggOAuthService(string connectionString, IConfiguration 
         return await OperationLog.RunAsync<VerifiedStartggLink>("StartggOAuthService.SaveVerifiedIdentity", async () =>
         {
             await using var conn = new NpgsqlConnection(connectionString);
-            await conn.OpenAsync(ct);
+            await conn.OpenMeasuredAsync(ct);
 
             await using var tx = await conn.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct);
             CommandDefinition Cmd(string sql, object? values = null) => new(sql, values, tx, cancellationToken: ct);

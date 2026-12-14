@@ -1,6 +1,7 @@
 using Dapper;
 using Npgsql;
 using SengokuProvider.Library.Models.Leagues;
+using SengokuProvider.Library.Services.Common;
 
 namespace SengokuProvider.Library.Services.Leagues;
 
@@ -25,7 +26,7 @@ public sealed class LeagueRegistrationService(string connectionString) : ILeague
     public async Task<LeagueRegistrationResult> Join(int leagueId, int userId, int playerId, CancellationToken ct)
     {
         await using var db = new NpgsqlConnection(connectionString);
-        await db.OpenAsync(ct);
+        await db.OpenMeasuredAsync(ct);
         await using var tx = await db.BeginTransactionAsync(ct);
 
         // Use the same user-first lock order as Start.gg linking. An adoption must not race a membership write.

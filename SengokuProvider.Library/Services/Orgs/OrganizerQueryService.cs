@@ -37,7 +37,7 @@ namespace SengokuProvider.Library.Services.Orgs
             {
                 using (var conn = new NpgsqlConnection(_connectionString))
                 {
-                    await conn.OpenAsync();
+                    await conn.OpenMeasuredAsync();
                     using (var cmd = new NpgsqlCommand(@"Select * FROM co_ops WHERE owner_userid = @UserInput OR collab_userids && @InputArray", conn))
                     {
                         cmd.Parameters.AddWithValue("@UserInput", userId);

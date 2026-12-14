@@ -8,6 +8,8 @@
   </PropertyGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <InternalsVisibleTo Include="OperationLogging.Tests" />
+    <InternalsVisibleTo Include="LocalEnvironment" />
     <ProjectReference Include="../SengokuProvider.Library/SengokuProvider.Library.csproj" />
     <PackageReference Include="Azure.Messaging.ServiceBus" Version="7.20.1" />
     <PackageReference Include="GraphQL.Client.Serializer.Newtonsoft" Version="6.1.0" />

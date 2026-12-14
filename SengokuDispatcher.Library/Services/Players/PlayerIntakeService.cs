@@ -41,7 +41,7 @@ public sealed class PlayerIntakeService : IPlayerIntakeService
         try
         {
             await using var connection = new NpgsqlConnection(_connectionString);
-            await connection.OpenAsync();
+            await connection.OpenMeasuredAsync();
             await using var transaction = await connection.BeginTransactionAsync();
             var result = await SaveVictoryPathData(processedData, connection, transaction);
             await transaction.CommitAsync();
@@ -200,7 +200,7 @@ public sealed class PlayerIntakeService : IPlayerIntakeService
     public async Task<DateTime> GetCaptureTimeAsync(CancellationToken cancellationToken)
     {
         await using var connection = new NpgsqlConnection(_connectionString);
-        await connection.OpenAsync(cancellationToken);
+        await connection.OpenMeasuredAsync(cancellationToken);
         return await connection.ExecuteScalarAsync<DateTime>(
             new CommandDefinition("SELECT clock_timestamp()", cancellationToken: cancellationToken));
     }
@@ -232,7 +232,7 @@ public sealed class PlayerIntakeService : IPlayerIntakeService
         int[] missingParents;
         await using (var connection = new NpgsqlConnection(_connectionString))
         {
-            await connection.OpenAsync(ct);
+            await connection.OpenMeasuredAsync(ct);
             await using var transaction = await connection.BeginTransactionAsync(ct);
             // Lock in the same order on each writer: tournaments, players, then entrant IDs.
             // Historical work can span multiple tournaments. Validate all references first.

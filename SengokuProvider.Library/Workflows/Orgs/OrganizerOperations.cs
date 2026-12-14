@@ -49,7 +49,7 @@ namespace SengokuProvider.Library.Workflows.Orgs
             {
                 using (var conn = new NpgsqlConnection(_connectionString))
                 {
-                    await conn.OpenAsync();
+                    await conn.OpenMeasuredAsync();
                     using (var cmd = new NpgsqlCommand(@"INSERT INTO co_ops (id, op_name, op_owner, funding_goal, 
                                                     current_funding, current_items, owner_userid, payledger_id, collab_userids, last_updated) 
                                                     VALUES (@InputId, @InputOpName, @InputOwnerName, @InputFundingGoal, 

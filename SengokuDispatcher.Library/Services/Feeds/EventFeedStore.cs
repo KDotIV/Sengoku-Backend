@@ -6,6 +6,7 @@ using SengokuProvider.Library.Models.Feeds;
 using Sengoku.Observability;
 using System.Globalization;
 using System.Text.Json;
+using SengokuProvider.Library.Services.Common;
 
 namespace SengokuDispatcher.Library.Services.Feeds;
 
@@ -35,7 +36,7 @@ public sealed partial class EventFeedStore(string connectionString, IDataProtect
         try
         {
             await using var conn = new NpgsqlConnection(connectionString);
-            await conn.OpenAsync(ct);
+            await conn.OpenMeasuredAsync(ct);
             return await action(conn);
         }
         // Only our explicit business-conflict SQLSTATE is translated to an API conflict.

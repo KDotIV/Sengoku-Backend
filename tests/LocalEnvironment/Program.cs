@@ -160,6 +160,7 @@ if (!snapshot)
         else
             Console.WriteLine("SKIP Junes bracket catalog v1 (private migration 008 unavailable).");
         await RequestSchedulerChecks.Run(connection);
+        await PostgresPoolChecks.Run(connection);
         await CatalogIntakeChecks.Run(connection);
         await PlayerIntakeOutboxChecks.Run(connection);
         await PlayerWriteChecks.Run(connection);

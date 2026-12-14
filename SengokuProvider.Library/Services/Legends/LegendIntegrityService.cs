@@ -2,6 +2,7 @@ using Npgsql;
 using Sengoku.Observability;
 using SengokuProvider.Library.Models.Common;
 using SengokuProvider.Library.Models.Legends;
+using SengokuProvider.Library.Services.Common;
 
 namespace SengokuProvider.Library.Services.Legends
 {
@@ -31,7 +32,7 @@ namespace SengokuProvider.Library.Services.Legends
             {
                 using (var conn = new NpgsqlConnection(_connectionString))
                 {
-                    await conn.OpenAsync();
+                    await conn.OpenMeasuredAsync();
 
                     using (var cmd = new NpgsqlCommand(@"SELECT p.id, p.player_name FROM public.players AS p
                                                         LEFT JOIN public.legends AS l ON l.player_id = p.id

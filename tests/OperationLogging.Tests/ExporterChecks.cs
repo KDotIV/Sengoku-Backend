@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Diagnostics.Metrics;
 using System.Diagnostics.Tracing;
 using System.Collections.Concurrent;
 using System.Net;
@@ -16,6 +17,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Sengoku.Observability;
+using SengokuDispatcher.Library.Services.Diagnostics;
 using SengokuProvider.Library.Models.Broadcasts;
 using SengokuProvider.Library.Services.Broadcasts;
 
@@ -39,7 +41,8 @@ internal static class ExporterChecks
             using var reader = new StreamReader(body);
             var batch = ReadEnvelopes(await reader.ReadToEndAsync());
             foreach (var item in batch) envelopes.Enqueue(item);
-            if (envelopes.Any(item => Title(item) == "Exporter.Contract") && envelopes.Any(item => Title(item) == "VipSourceSaved"))
+            if (envelopes.Any(item => Title(item) == "Exporter.Contract") && envelopes.Any(item => Title(item) == "VipSourceSaved") &&
+                envelopes.Any(item => Title(item) == "Database.Pool"))
                 received.TrySetResult();
             return Results.Json(new { itemsReceived = batch.Length, itemsAccepted = batch.Length, errors = Array.Empty<object>() });
         });
@@ -74,10 +77,33 @@ internal static class ExporterChecks
                     "request\r\nexporter\u2028check", default);
                 root.Complete();
             }
+            using (var monitor = new PostgresPoolMonitor(config, sink))
+            using (var meter = new Meter("Sengoku.PostgreSQL"))
+            {
+                await monitor.StartAsync(default);
+                var checkout = meter.CreateHistogram<double>("sengoku.checkout.duration", "s");
+                foreach (var outcome in new[] { "53300", "57P03", privateMetadata })
+                    checkout.Record(0.0125, new KeyValuePair<string, object?>("pool", privateMetadata),
+                        new KeyValuePair<string, object?>("outcome", outcome));
+                monitor.Collect(true);
+                await monitor.StopAsync(default);
+            }
             // Exercise the real exporter/serializer and its normal batching against a local fake ingestion endpoint.
             try { await received.Task.WaitAsync(TimeSpan.FromSeconds(20)); }
             catch (TimeoutException) { throw new InvalidOperationException("Exporter diagnostics: " + string.Join(" | ", diagnostics.Events) + "; failed writes=" + TelemetryHealth.FailedWrites); }
             var rootEnvelope = envelopes.Single(item => Title(item) == "Exporter.Contract");
+            var poolProperties = Properties(envelopes.Single(item => Title(item) == "Database.Pool"));
+            using var poolFields = JsonDocument.Parse(poolProperties.GetProperty("Data").GetString()!);
+            using var poolStages = JsonDocument.Parse(poolProperties.GetProperty("Stages").GetString()!);
+            var pool = poolFields.RootElement;
+            var stage = poolStages.RootElement.EnumerateArray().Single();
+            if (pool.GetProperty("Pool").GetString() != "unknown" || pool.TryGetProperty("Used", out _) ||
+                pool.GetProperty("TooMany").GetString() != "1" || pool.GetProperty("Unavailable").GetString() != "1" ||
+                pool.GetProperty("OtherFailures").GetString() != "1" || pool.GetProperty("Polls").GetString() != "0" ||
+                stage.GetProperty("Title").GetString() != "Pool.Checkout" ||
+                stage.GetProperty("Data").GetProperty("Samples").GetString() != "3" ||
+                stage.GetProperty("Data").GetProperty("P99Us").GetString() != "12500")
+                throw new InvalidOperationException("Azure exporter lost pool fields or supplied an unobserved gauge.");
             var auditEnvelope = envelopes.Single(item => Title(item) == "VipSourceSaved");
             var rootProperties = Properties(rootEnvelope);
             var auditProperties = Properties(auditEnvelope);
@@ -102,7 +128,7 @@ internal static class ExporterChecks
                 throw new InvalidOperationException("Azure exporter exposed a credential, unreviewed value or source document.");
         }
         await app.StopAsync();
-        Console.WriteLine("PASS real Azure Monitor exporter operation/VIP audit fields, correlation and redaction against local ingestion.");
+        Console.WriteLine("PASS real Azure Monitor exporter pool/operation/VIP audit fields, correlation and redaction against local ingestion.");
     }
     private static void VerifyVipAuditDataPolicy()
     {
