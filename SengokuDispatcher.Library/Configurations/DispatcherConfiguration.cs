@@ -29,6 +29,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using SengokuDispatcher.Library.Factories;
 using SengokuDispatcher.Library.Services.Scheduling;
+using SengokuDispatcher.Library.Services.Diagnostics;
 using SengokuDispatcher.Library.Services.Events;
 using Sengoku.Observability;
 namespace SengokuDispatcher.Library.Configurations;
@@ -38,8 +39,10 @@ public static class DispatcherConfiguration
     public static void AddDispatcher(this WebApplicationBuilder builder, bool backgroundHost = true)
     {
         if (backgroundHost) DispatcherEnvironmentGuard.Validate(builder.Configuration);
-        builder.Services.AddSingleton<SengokuDispatcher.Library.Services.Diagnostics.WorkerActivity>();
+        builder.Services.AddSingleton<WorkerActivity>();
         builder.Services.AddOperationLogging();
+        if (bool.TryParse(builder.Configuration["OperationLogging:PostgresPoolsEnabled"], out var poolsEnabled) && poolsEnabled)
+            builder.Services.AddHostedService<PostgresPoolMonitor>();
         builder.Services.AddSingleton<OperationResultPolicy>(_ => OperationResultConfiguration.Create());
         //constant config variables
         var connectionString = builder.Configuration.GetConnectionString("AlexandriaConnectionString")
@@ -65,7 +68,7 @@ public static class DispatcherConfiguration
             var pool=new NpgsqlConnectionStringBuilder(connectionString);
             pool.MaxPoolSize=Math.Min(pool.MaxPoolSize,10);
             pool.MinPoolSize=Math.Min(pool.MinPoolSize,pool.MaxPoolSize);
-            return NpgsqlDataSource.Create(pool.ConnectionString);
+            return new NpgsqlDataSourceBuilder(pool.ConnectionString) { Name = PostgresCheckout.BracketRunner }.Build();
         });
         builder.Services.AddScoped<IBracketRunnerStore>(sp => new BracketRunnerStore(sp.GetRequiredKeyedService<NpgsqlDataSource>("bracket-runner")));
         builder.Services.AddScoped<IBracketRunnerService, BracketRunnerService>();
@@ -73,7 +76,7 @@ public static class DispatcherConfiguration
             var pool = new NpgsqlConnectionStringBuilder(connectionString);
             pool.MaxPoolSize = Math.Min(pool.MaxPoolSize, 5);
             pool.MinPoolSize = Math.Min(pool.MinPoolSize, pool.MaxPoolSize);
-            return NpgsqlDataSource.Create(pool.ConnectionString);
+            return new NpgsqlDataSourceBuilder(pool.ConnectionString) { Name = PostgresCheckout.LeagueScoring }.Build();
         });
         builder.Services.AddScoped<ILeagueScoringService>(sp => new LeagueScoringService(sp.GetRequiredKeyedService<NpgsqlDataSource>("league-scoring")));
         if (backgroundHost) builder.Services.AddScoped<BracketSnapshotWorker>();
@@ -105,7 +108,7 @@ public static class DispatcherConfiguration
         {
             builder.Services.AddSingleton(sp =>
             {
-                var sourceBuilder = new NpgsqlDataSourceBuilder(customerPoolConnection);
+                var sourceBuilder = new NpgsqlDataSourceBuilder(customerPoolConnection) { Name = PostgresCheckout.Customer };
                 return sourceBuilder.Build();
             });
             builder.Services.AddSingleton<IDiscordRegistry, DiscordRegistry>();

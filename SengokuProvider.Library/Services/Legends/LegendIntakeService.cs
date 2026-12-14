@@ -59,7 +59,7 @@ namespace SengokuProvider.Library.Services.Legends
 
             using (var conn = new NpgsqlConnection(_connectionString))
             {
-                await conn.OpenAsync();
+                await conn.OpenMeasuredAsync();
                 using (var transaction = await conn.BeginTransactionAsync())
                 {
                     foreach (var tournamentId in tournamentIds)
@@ -117,7 +117,7 @@ namespace SengokuProvider.Library.Services.Legends
 
             using (var conn = new NpgsqlConnection(_connectionString))
             {
-                await conn.OpenAsync();
+                await conn.OpenMeasuredAsync();
                 using (var transaction = await conn.BeginTransactionAsync())
                 {
                     try
@@ -202,7 +202,7 @@ namespace SengokuProvider.Library.Services.Legends
             {
                 using (var conn = new NpgsqlConnection(_connectionString))
                 {
-                    await conn.OpenAsync();
+                    await conn.OpenMeasuredAsync();
                     await using var transaction = await conn.BeginTransactionAsync();
                     await conn.ExecuteAsync("SELECT pg_advisory_xact_lock(hashtextextended(@key, 2))",
                         new { key = $"legend:{newLegend.PlayerId}" }, transaction);
@@ -280,7 +280,7 @@ namespace SengokuProvider.Library.Services.Legends
             {
                 using (var conn = new NpgsqlConnection(_connectionString))
                 {
-                    await conn.OpenAsync();
+                    await conn.OpenMeasuredAsync();
                     using (var cmd = new NpgsqlCommand(@"INSERT INTO leagues (id, name, org_id, start_date, end_date, description, game, last_updated) 
                                                         VALUES (@LeagueId, @LeagueName, @OrgId, @StartDate, @EndDate, @Description, @Game, @LastUpdated) 
                                                         ON CONFLICT (id) DO UPDATE SET
@@ -337,7 +337,7 @@ namespace SengokuProvider.Library.Services.Legends
             {
                 using (var conn = new NpgsqlConnection(_connectionString))
                 {
-                    await conn.OpenAsync();
+                    await conn.OpenMeasuredAsync();
                     using (var cmd = new NpgsqlCommand(@"WITH new_ids AS (
                                                             SELECT ARRAY[@NewTournaments]::int[] AS new_tournament_ids
                                                         ),
@@ -385,7 +385,7 @@ namespace SengokuProvider.Library.Services.Legends
             {
                 using (var conn = new NpgsqlConnection(_connectionString))
                 {
-                    await conn.OpenAsync();
+                    await conn.OpenMeasuredAsync();
 
                     var newQuery = @"SELECT id FROM legends WHERE player_id = @Input";
                     var databaseResult = await conn.QueryFirstOrDefaultAsync<int>(newQuery, new { Input = playerId });
@@ -414,7 +414,7 @@ namespace SengokuProvider.Library.Services.Legends
             {
                 using (var conn = new NpgsqlConnection(_connectionString))
                 {
-                    await conn.OpenAsync();
+                    await conn.OpenMeasuredAsync();
                     using (var cmd = new NpgsqlCommand(@"SELECT * FROM players where id = ANY(@PlayerInput);", conn))
                     {
                         cmd.Parameters.AddWithValue("@PlayerInput", playerIds);
@@ -454,7 +454,7 @@ namespace SengokuProvider.Library.Services.Legends
         {
             using (var conn = new NpgsqlConnection(_connectionString))
             {
-                await conn.OpenAsync();
+                await conn.OpenMeasuredAsync();
                 while (true)
                 {
                     var newId = _rand.Next(100000, 1000000);
@@ -480,7 +480,7 @@ namespace SengokuProvider.Library.Services.Legends
             {
                 using (var conn = new NpgsqlConnection(_connectionString))
                 {
-                    await conn.OpenAsync();
+                    await conn.OpenMeasuredAsync();
                     using (var cmd = new NpgsqlCommand(@"SELECT l.id, l.name, l.start_date, l.end_date, l.last_updated 
                                                         FROM leagues l 
                                                         JOIN organization_leagues ol ON l.id = ol.league_id 
@@ -523,7 +523,7 @@ namespace SengokuProvider.Library.Services.Legends
         {
             using (var conn = new NpgsqlConnection(_connectionString))
             {
-                await conn.OpenAsync();
+                await conn.OpenMeasuredAsync();
                 while (true)
                 {
                     var newId = _rand.Next(100000, 1000000);

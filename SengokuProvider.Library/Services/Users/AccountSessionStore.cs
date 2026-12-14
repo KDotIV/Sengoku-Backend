@@ -6,6 +6,7 @@ using System.Security.Cryptography;
 using System.Text;
 using SengokuProvider.Library.Services.Users;
 using Sengoku.Observability;
+using SengokuProvider.Library.Services.Common;
 
 namespace SengokuProvider.Library.Services.Users;
 
@@ -41,7 +42,7 @@ public sealed class AccountSessionStore(string connectionString)
                 var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
                 await using var conn = new NpgsqlConnection(connectionString);
 
-                await conn.OpenAsync(ct);
+                await conn.OpenMeasuredAsync(ct);
                 await using var tx = await conn.BeginTransactionAsync(ct);
 
                 if (ValidToken(previousToken))

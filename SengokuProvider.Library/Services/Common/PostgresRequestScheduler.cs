@@ -129,7 +129,7 @@ internal sealed class PostgresRequestScheduler : IDisposable
     private async Task<int> Poll(Guid ticket, RequestPriority priority, CancellationToken ct)
     {
         await using var db = new NpgsqlConnection(_connectionString);
-        await db.OpenAsync(ct);
+        await db.OpenMeasuredSchedulerAsync(ct);
         await using var command = new NpgsqlCommand(
             "SELECT public.request_scheduler_acquire($1,$2,$3,$4,$5,$6)", db) { CommandTimeout = CommandSeconds };
         command.Parameters.AddWithValue(ticket);
@@ -167,7 +167,7 @@ internal sealed class PostgresRequestScheduler : IDisposable
     private async Task Execute(string sql, object value, CancellationToken ct)
     {
         await using var db = new NpgsqlConnection(_connectionString);
-        await db.OpenAsync(ct);
+        await db.OpenMeasuredSchedulerAsync(ct);
         await using var command = new NpgsqlCommand(sql, db) { CommandTimeout = CommandSeconds };
         command.Parameters.AddWithValue(value);
         await command.ExecuteNonQueryAsync(ct);

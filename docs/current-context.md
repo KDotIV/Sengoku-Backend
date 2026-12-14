@@ -164,6 +164,19 @@ attempts before SQL execution. The server reported a peak of 15 connections
 and no failed connections that minute. Do not infer a cause for earlier
 failures from this single observation.
 
+The [AUD-03 infrastructure baseline](aud-03-capacity.md) and
+[aggregate queries](aud-03-queries.md) cover 21:25–00:25 UTC on December
+13–14. All 11 guide 503s fell outside the eight server connection failure
+minutes. A subsequent configuration check found both Backend main pools
+allow 10–100 connections each against 35 ordinary server slots. Measure
+actual demand and restart overlap before assigning a combined budget.
+Hosted capacity for 600 browsers and idle-reopen recovery remain open.
+The first Backend P0 change adds [optional per-pool telemetry](operation-logging.md#postgresql-pool-telemetry)
+and [dashboard queries for pools and job overlap](aud-03-queries.md#backend-pool-windows).
+The monitor is off by default. No QA settings or pool budgets changed.
+Explicit checkouts and driver-wide commands have different coverage.
+Historical command failure counts can miss driver-only error markers.
+
 The [Junes bracket catalog v1 handoff](junes-bracket-catalog.md) records the
 seven-day Guide's Worker-only lookup, including historical IDs and same-game
 siblings. The [v9 package](local-database-artifacts.md#junes-bracket-catalog-rollout)

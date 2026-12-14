@@ -13,6 +13,7 @@
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <ProjectReference Include="../Sengoku.Observability/Sengoku.Observability.csproj" />
     <InternalsVisibleTo Include="BracketPathQuery.Tests" />
+    <InternalsVisibleTo Include="OperationLogging.Tests" />
   </ItemGroup>
 
   <ItemGroup>

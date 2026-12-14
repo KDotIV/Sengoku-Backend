@@ -7,6 +7,7 @@ using SengokuProvider.Library.Models.Regions;
 using SengokuDispatcher.Library.Workflows.Events;
 using System.Text.RegularExpressions;
 using Sengoku.Observability;
+using SengokuProvider.Library.Services.Common;
 
 namespace SengokuDispatcher.Library.Services.Events
 {
@@ -33,7 +34,7 @@ namespace SengokuDispatcher.Library.Services.Events
             {
                 using (var conn = new NpgsqlConnection(_connectionString))
                 {
-                    await conn.OpenAsync();
+                    await conn.OpenMeasuredAsync();
                     var newQuery = @"SELECT id FROM events
                             WHERE closing_registration_date IS NULL 
                             OR registration_open IS NULL 
@@ -69,7 +70,7 @@ namespace SengokuDispatcher.Library.Services.Events
                 var eventToUpdate = new EventData { LastUpdate = DateTime.UtcNow };
                 using (var connection = new NpgsqlConnection(_connectionString))
                 {
-                    await connection.OpenAsync();
+                    await connection.OpenMeasuredAsync();
 
                     var query = @"SELECT id, event_name, region, address_id, closing_registration_date, registration_open, link_id, online_tournament, url_slug
                           FROM events 
@@ -218,7 +219,7 @@ namespace SengokuDispatcher.Library.Services.Events
             {
                 using (var conn = new NpgsqlConnection(_connectionString))
                 {
-                    await conn.OpenAsync();
+                    await conn.OpenMeasuredAsync();
 
                     var newQuery = @"Select url_slug, game_id from tournament_links
                                    WHERE id = @Input";
@@ -249,7 +250,7 @@ namespace SengokuDispatcher.Library.Services.Events
             {
                 using (var conn = new NpgsqlConnection(_connectionString))
                 {
-                    await conn.OpenAsync();
+                    await conn.OpenMeasuredAsync();
 
                     var linkQuery = @"Select id FROM tournament_links WHERE url_slug IS NULL OR last_updated IS NULL OR event_link IS NULL OR last_updated >= NOW() - INTERVAL '1 HOURS'";
                     using (var reader = await conn.ExecuteReaderAsync(linkQuery))

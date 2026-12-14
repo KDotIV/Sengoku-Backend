@@ -12,6 +12,7 @@ Set these application settings on **both** App Services, then deploy the code:
 | `APPLICATIONINSIGHTS_CONNECTION_STRING` | Connection string of the intended Application Insights resource |
 | `OperationLogging__ServiceName` | `SengokuProvider.API` or `SengokuDispatcher.API` (defaults to the entry assembly name) |
 | `OperationLogging__StorageDirectory` | Optional writable directory for the exporter's offline retry storage; use a separate directory for each host |
+| `OperationLogging__PostgresPoolsEnabled` | Optional. Only `true` enables [PostgreSQL pool telemetry](#postgresql-pool-telemetry). Off by default. |
 
 Do not commit connection strings or other credentials. With no connection string the application runs locally without exporting; startup logs a configuration warning. Tests inject an in-memory sink.
 
@@ -58,6 +59,63 @@ Small operations emit one final record. Large operations stream numbered parts, 
 - Feed delivery results and bracket/league/tournament onboarding results have explicit adapters so failures returned as data are visible.
 
 Concrete classes called outside a request, decorated interface, or explicit root do not invent a global logging destination. Start a root scope for those entry points. Direct `new` bypasses DI decoration. Unawaited work must create its own root boundary (`forceNew: true`); work that outlives a finished package is not appended to it. A root that returns while recorded children remain active is marked `Incomplete` with `Data.ActiveStageCount`. Open generic DI registrations and lazy synchronous enumerables need an explicit scope around actual execution/enumeration.
+
+## PostgreSQL pool telemetry
+
+The [monitor](../SengokuDispatcher.Library/Services/Diagnostics/PostgresPoolMonitor.cs)
+uses the existing operation sink. With the flag off or the Azure sink disabled
+there is no hosted listener. Use **one Backend host per process**. Npgsql
+meters are process-wide, so leave this off in the combined local harness.
+The listener does not open a connection, run SQL, initialize a lazy pool
+or change connection limits. Changing the setting requires a host restart.
+
+With telemetry enabled, each observed pool produces one final
+`Database.Pool` event per 12 five-second polls. Group by service,
+instance, `Data.Revision`, `Data.StartedMs` (monitor creation, Unix ms) and
+`Data.Pool`. A missing or non-commit build identifier becomes `unknown`.
+`WindowMs` measures actual elapsed time. The event's own duration measures
+packaging. A partial final window can be lost at shutdown.
+
+Labels are `main`, `scheduler` (non-enlisted, folded into main if identical),
+`bracket-runner`, `league-scoring`, `customer` and `unknown`. Unmatched
+driver labels share the last bucket. Verify the customer target separately
+before including it in a server budget. Raw driver pool names can contain
+connection details. Never export them, exception messages, SQL or tags
+from the driver. The monitor uses a separate field allowlist.
+
+| Field on the final event | How to interpret it |
+| --- | --- |
+| `Min`, `Max` | Configured minimum and last observed driver ceiling. The minimum does not measure open sessions. |
+| `Used`, `Idle`, `Polls`, `PeakUsed` | Last observed busy and idle counts, polls with a busy count, and highest sampled busy count. Short spikes may be missed. Absent gauges remain null. |
+| `Pending`, `PeakPending`, `Unpaired` | Outstanding and peak pending requests across window boundaries, plus exits without a matched entry. Treat wait timing as incomplete if any exits are unpaired. |
+| `PoolTimeouts`, `CommandFailures` | Driver counts for pool exhaustion and failed commands. |
+| `Timeouts`, `Cancelled`, `TooMany`, `Unavailable`, `OtherFailures` | Explicit open outcomes. Only SQLSTATE 53300 and 57P03 map to the two server refusal counters. A timeout alone cannot identify the phase. A pool timeout can also appear in `Timeouts`. Do not add the two counts. |
+
+The optional stages carry `Samples`, `MaxUs`, `P95Us` and `P99Us` in
+`stage.Data`. Durations use rounded microseconds and fixed-size histograms.
+The maximum is measured directly. Percentiles use the nearest-rank bucket
+ceiling, exact through 15 µs, at most 12.5% above the rounded sample and
+capped at the maximum. Omitted stages mean no samples. Do not average
+percentiles, add overlapping timings or sum per-pool peaks as simultaneous use.
+
+| Stage | Scope |
+| --- | --- |
+| `Pool.Checkout` | End-to-end [explicit opens](../SengokuProvider.Library/Services/Common/PostgresCheckout.cs), including failures and cancellations. Dapper's implicit opens are outside this sample. |
+| `Pool.Wait` | Time between paired driver pending entry and exit, including cancelled and expired waits. A replacement connection can contribute to that time. |
+| `Pool.Create` | Driver-reported successful physical opens. A failed handshake may leave no creation sample. |
+| `Pool.Command` | Client-observed command time, including implicit Dapper paths. Use server metrics separately for execution cost. |
+
+Recheck the [Npgsql 9.0.4 instruments](https://github.com/npgsql/npgsql/blob/v9.0.4/src/Npgsql/MetricsReporter.cs)
+and [wait semantics](https://github.com/npgsql/npgsql/blob/v9.0.4/src/Npgsql/PoolingDataSource.cs#L103-L180)
+on driver upgrades. Independently of the flag, `Dependency.PostgreSQL` now
+counts a driver `otel.status_code=ERROR` as failure even when the activity
+status is unset. Older dependency records may undercount failed commands.
+
+For an approved rollout, compare the two hosts separately using the
+[pool and job queries](aud-03-queries.md#backend-pool-windows).
+Verify labels, revisions, cadence, missing samples and export volume before
+changing any limits. Disable the flag on the affected host and restart it
+to stop collection. No schema, role or sampling change is needed.
 
 ## New operations and fields
 

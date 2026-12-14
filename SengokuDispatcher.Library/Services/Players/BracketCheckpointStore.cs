@@ -5,6 +5,7 @@ using SengokuProvider.Library.Models.Common;
 using SengokuProvider.Library.Models.Players;
 using SengokuDispatcher.Library.Models.Messaging;
 using Sengoku.Observability;
+using SengokuProvider.Library.Services.Common;
 
 namespace SengokuDispatcher.Library.Services.Players;
 
@@ -13,13 +14,13 @@ public sealed class BracketRunnerStore(NpgsqlDataSource source) : IBracketRunner
 {
     private async Task<T?> ReadJson<T>(string sql, object args, CancellationToken ct)
     {
-        await using var db = await source.OpenConnectionAsync(ct);
+        await using var db = await source.OpenMeasuredConnectionAsync(PostgresCheckout.BracketRunner, ct);
         var json = await db.QuerySingleOrDefaultAsync<string>(new CommandDefinition(sql, args, cancellationToken: ct));
         return json == null ? default : JsonConvert.DeserializeObject<T>(json);
     }
     private async Task<bool> Write(string sql, object args, CancellationToken ct)
     {
-        await using var db = await source.OpenConnectionAsync(ct);
+        await using var db = await source.OpenMeasuredConnectionAsync(PostgresCheckout.BracketRunner, ct);
         return await db.ExecuteScalarAsync<bool>(new CommandDefinition(sql, args, cancellationToken: ct));
     }
     public async Task<BracketRefreshClaim> Request(BracketSnapshotRequest request, int cooldown, int leaseSeconds, CancellationToken ct) =>
@@ -44,7 +45,7 @@ public sealed class BracketRunnerStore(NpgsqlDataSource source) : IBracketRunner
         new { playerId, token, payload = JsonConvert.SerializeObject(card), ttlSeconds }, ct);
     public async Task ReleaseCard(int playerId, Guid token, CancellationToken ct)
     {
-        await using var db = await source.OpenConnectionAsync(ct);
+        await using var db = await source.OpenMeasuredConnectionAsync(PostgresCheckout.BracketRunner, ct);
         await db.ExecuteAsync(new CommandDefinition("UPDATE bracket_runner_player_cards SET lease_token=NULL,lease_until=NULL WHERE player_id=@playerId AND lease_token=@token",
             new { playerId, token }, cancellationToken: ct));
     }
@@ -89,7 +90,7 @@ public sealed class BracketCheckpointStore(string connectionString) : IBracketCh
         try
         {
             await using var connection = new NpgsqlConnection(connectionString);
-            await connection.OpenAsync();
+            await connection.OpenMeasuredAsync();
             await using var transaction = await connection.BeginTransactionAsync();
 
             // Serializes initial requests as well as resumes across API/worker replicas.

@@ -23,7 +23,7 @@ namespace SengokuProvider.Library.Services.Users
                 throw new ArgumentException("Enter a valid username and email address.");
             var passwordHash = AccountPassword.Hash(password);
             await using var conn = new NpgsqlConnection(_connectionString);
-            await conn.OpenAsync();
+            await conn.OpenMeasuredAsync();
             await using var tx = await conn.BeginTransactionAsync();
             // Serialize registration for the same normalized email, including legacy mixed-case rows.
             await conn.ExecuteAsync("SELECT pg_advisory_xact_lock(hashtext(@email))", new { email }, tx);
@@ -73,7 +73,7 @@ namespace SengokuProvider.Library.Services.Users
             try
             {
                 await using var conn = new NpgsqlConnection(_connectionString);
-                await conn.OpenAsync();
+                await conn.OpenMeasuredAsync();
                 return await conn.QuerySingleOrDefaultAsync<UserData>(
                     @"SELECT id, user_name AS UserName, email, password,
                              player_id AS PlayerId, user_link AS UserLink
@@ -92,7 +92,7 @@ namespace SengokuProvider.Library.Services.Users
             try
             {
                 await using var conn = new NpgsqlConnection(_connectionString);
-                await conn.OpenAsync();
+                await conn.OpenMeasuredAsync();
                 return await conn.ExecuteScalarAsync<bool>(
                     "SELECT EXISTS (SELECT 1 FROM users WHERE id = @userId)", new { userId });
             }

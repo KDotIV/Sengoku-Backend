@@ -9,6 +9,7 @@ using System.Text;
 using System.Text.Json;
 using System.Globalization;
 using Sengoku.Observability;
+using SengokuProvider.Library.Services.Common;
 
 namespace SengokuProvider.Library.Services.Events;
 
@@ -38,7 +39,7 @@ public sealed class EventIntakeService : IEventIntakeService
         var rows = currentBatch.OrderBy(t => t.Id).ToArray();
         var ids = rows.Select(t => t.Id).ToArray();
         await using var connection = new NpgsqlConnection(_connectionString);
-        await connection.OpenAsync(cancellationToken);
+        await connection.OpenMeasuredAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await using var command = new NpgsqlCommand("""
             INSERT INTO public.tournament_links (id,url_slug,game_id,event_link,entrants_num,last_updated,start_time)
@@ -79,7 +80,7 @@ public sealed class EventIntakeService : IEventIntakeService
             address = address.Address!.Trim(), latitude = address.Latitude, longitude = address.Longitude
         }));
         await using var connection = new NpgsqlConnection(_connectionString);
-        await connection.OpenAsync();
+        await connection.OpenMeasuredAsync();
         await using var transaction = await connection.BeginTransactionAsync();
         await using var command = new NpgsqlCommand(
             "SELECT ordinal, address_id, created FROM public.event_catalog_resolve_addresses(@records)", connection, transaction);
@@ -134,7 +135,7 @@ public sealed class EventIntakeService : IEventIntakeService
         }));
 
         await using var connection = new NpgsqlConnection(_connectionString);
-        await connection.OpenAsync(cancellationToken);
+        await connection.OpenMeasuredAsync(cancellationToken);
 
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
 
@@ -192,7 +193,7 @@ public sealed class EventIntakeService : IEventIntakeService
             {
                 using (var conn = new NpgsqlConnection(_connectionString))
                 {
-                    await conn.OpenAsync();
+                    await conn.OpenMeasuredAsync();
                     using (var cmd = new NpgsqlCommand(@"INSERT INTO regions (id, name, latitude, longitude, Province)
                                                     VALUES (@ZipCode, @NameInput, @LatInput, @LongInput, @ProvInput)
                                                     ON CONFLICT (id) DO NOTHING", conn))
@@ -232,7 +233,7 @@ public sealed class EventIntakeService : IEventIntakeService
         {
             using (var conn = new NpgsqlConnection(_connectionString))
             {
-                await conn.OpenAsync();
+                await conn.OpenMeasuredAsync();
 
                 var updateCommand = new StringBuilder("UPDATE public.events SET ");
                 var parameters = new List<NpgsqlParameter>();

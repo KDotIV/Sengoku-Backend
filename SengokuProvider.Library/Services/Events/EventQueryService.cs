@@ -35,7 +35,7 @@ namespace SengokuProvider.Library.Services.Events
 
                 using (var conn = new NpgsqlConnection(_connectionString))
                 {
-                    await conn.OpenAsync();
+                    await conn.OpenMeasuredAsync();
 
                     using (var cmd = new NpgsqlCommand())
                     {
@@ -76,7 +76,7 @@ namespace SengokuProvider.Library.Services.Events
 
                 using (var conn = new NpgsqlConnection(_connectionString))
                 {
-                    await conn.OpenAsync();
+                    await conn.OpenMeasuredAsync();
 
                     using (var cmd = new NpgsqlCommand())
                     {
@@ -120,7 +120,7 @@ namespace SengokuProvider.Library.Services.Events
                 }
                 using (var conn = new NpgsqlConnection(_connectionString))
                 {
-                    await conn.OpenAsync();
+                    await conn.OpenMeasuredAsync();
 
                     // Ensure the column name is safe to use
                     var columnName = command.QueryParameter.Item1;
@@ -192,7 +192,7 @@ namespace SengokuProvider.Library.Services.Events
             {
                 using (var conn = new NpgsqlConnection(_connectionString))
                 {
-                    await conn.OpenAsync();
+                    await conn.OpenMeasuredAsync();
                     using (var cmd = new NpgsqlCommand(@"SELECT id, name, latitude, longitude, province FROM regions WHERE id = ANY(@Input)", conn))
                     {
                         // Passing the list as an array parameter
@@ -239,7 +239,7 @@ namespace SengokuProvider.Library.Services.Events
                 var addressData = new AddressData();
                 using (var conn = new NpgsqlConnection(_connectionString))
                 {
-                    await conn.OpenAsync();
+                    await conn.OpenMeasuredAsync();
                     using (var cmd = new NpgsqlCommand(@"Select * From addresses WHERE id = @Input", conn))
                     {
                         cmd.Parameters.AddWithValue("@Input", addressId);
@@ -278,7 +278,7 @@ namespace SengokuProvider.Library.Services.Events
                 var tournamentResults = new List<TournamentData>();
                 using (var conn = new NpgsqlConnection(_connectionString))
                 {
-                    await conn.OpenAsync();
+                    await conn.OpenMeasuredAsync();
                     using (var cmd = new NpgsqlCommand(@"Select * From tournament_links WHERE id = ANY(@Input)", conn))
                     {
                         cmd.Parameters.AddWithValue("@Input", tournamentLinkId);
@@ -316,7 +316,7 @@ namespace SengokuProvider.Library.Services.Events
             try
             {
                 await using var connection = new NpgsqlConnection(_connectionString);
-                await connection.OpenAsync();
+                await connection.OpenMeasuredAsync();
 
                 using (var cmd = new NpgsqlCommand(@"Select * FROM tournament_links WHERE event_link = ANY(@Input)", connection))
                 {
@@ -378,7 +378,7 @@ namespace SengokuProvider.Library.Services.Events
 
                 using (var conn = new NpgsqlConnection(_connectionString))
                 {
-                    await conn.OpenAsync();
+                    await conn.OpenMeasuredAsync();
 
                     var regionData = await GetRegionData(currentRegions);
                     if (regionData == null || regionData.Count == 0) return sortedAddresses;
@@ -532,7 +532,7 @@ namespace SengokuProvider.Library.Services.Events
             try
             {
                 await using var connection = new NpgsqlConnection(_connectionString);
-                await connection.OpenAsync();
+                await connection.OpenMeasuredAsync();
 
                 var sql = @"SELECT * FROM get_nearby_events_for_leagues(@LeagueIds, @RegionIds, @PerPage)";
                 await using var sqlcmd = new NpgsqlCommand(sql, connection);
@@ -593,7 +593,7 @@ namespace SengokuProvider.Library.Services.Events
             {
                 var result = new List<TournamentData>();
                 await using var connection = new NpgsqlConnection(_connectionString);
-                await connection.OpenAsync();
+                await connection.OpenMeasuredAsync();
 
                 var sql = @"select tl.id, tl.url_slug, tl.game_id, tl.event_link, tl.entrants_num, tl.last_updated 
                             FROM tournament_leagues l 
@@ -646,7 +646,7 @@ namespace SengokuProvider.Library.Services.Events
                 var result = new List<TournamentData>();
                 using (var conn = new NpgsqlConnection(_connectionString))
                 {
-                    await conn.OpenAsync();
+                    await conn.OpenMeasuredAsync();
 
                     using (var cmd = new NpgsqlCommand("SELECT * FROM get_tournament_links_by_url(@urlTextInput, @GameArrInput)", conn))
                     {
@@ -695,7 +695,7 @@ namespace SengokuProvider.Library.Services.Events
                 var result = new TournamentData { Id = 0, UrlSlug = string.Empty, EventId = 0, LastUpdated = DateTime.MinValue };
                 using (var conn = new NpgsqlConnection(_connectionString))
                 {
-                    await conn.OpenAsync();
+                    await conn.OpenMeasuredAsync();
                     using (var cmd = new NpgsqlCommand("SELECT id, url_slug, game_id, event_link, last_updated, entrants_num FROM public.tournament_links where url_slug like @urlTextInput;", conn))
                     {
                         cmd.Parameters.AddWithValue("@urlTextInput", tournamentLinkSlug);

@@ -5,6 +5,7 @@ using Npgsql;
 using SengokuDispatcher.Library.Workflows.Players;
 using SengokuProvider.Library.Services.Players;
 using Sengoku.Observability;
+using SengokuProvider.Library.Services.Common;
 
 namespace SengokuDispatcher.Library.Handlers;
 
@@ -52,7 +53,7 @@ public sealed class BracketOutboxWorker(IConfiguration configuration, ServiceBus
             try
             {
                 await using var connection = new NpgsqlConnection(_connectionString);
-                await connection.OpenAsync(stoppingToken);
+                await connection.OpenMeasuredAsync(stoppingToken);
                 var expired = await connection.QueryAsync<Guid>("""
                     SELECT operation_id FROM bracket_processing_checkpoints
                     WHERE status = 'Pending' AND expires_at <= now() LIMIT 100

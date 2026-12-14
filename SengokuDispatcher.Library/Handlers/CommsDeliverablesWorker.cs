@@ -4,6 +4,7 @@ using Dapper;
 using Npgsql;
 using SengokuDispatcher.Library.Workflows.Events;
 using SengokuDispatcher.Library.Services.Diagnostics;
+using SengokuProvider.Library.Services.Common;
 
 namespace SengokuDispatcher.Library.Handlers;
 
@@ -52,7 +53,7 @@ public sealed class CommsDeliverablesWorker(IConfiguration config,
     private async Task<bool> PublishBatch(ServiceBusSender sender, CancellationToken ct)
     {
         await using var conn = OpenDatabase();
-        await conn.OpenAsync(ct);
+        await conn.OpenMeasuredAsync(ct);
         await using var tx = await conn.BeginTransactionAsync(ct);
         var changes = (await conn.QueryAsync<Change>(new CommandDefinition("""
             SELECT id,entity,entity_id AS EntityId,edition_id AS EditionId,operation,occurred_at AS OccurredAt
@@ -104,7 +105,7 @@ public sealed class MajorCalendarRefreshWorker(IConfiguration config, IServiceSc
             try
             {
                 await using var conn = new NpgsqlConnection(config.GetConnectionString("AlexandriaConnectionString"));
-                await conn.OpenAsync(ct);
+                await conn.OpenMeasuredAsync(ct);
                 await using var tx = await conn.BeginTransactionAsync(ct);
                 var id = await conn.QuerySingleOrDefaultAsync<int?>(new CommandDefinition("""
                     SELECT c.startgg_id FROM major_circuit_calendar c LEFT JOIN events e ON e.link_id=c.startgg_id

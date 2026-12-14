@@ -154,7 +154,7 @@ public class LegendsOperations : ILegendsOperations
         var league = leagues.First(x => x.LeagueId == leagueId);
 
         await using var conn = new NpgsqlConnection(_connectionString);
-        await conn.OpenAsync();
+        await conn.OpenMeasuredAsync();
         await using var cmd = new NpgsqlCommand(@"INSERT INTO user_leagues (user_id, user_name, league_id, league_name, last_updated)
             VALUES (@UserInput, @UserName, @LeagueInput, @LeagueName, @LastUpdated) ON CONFLICT DO NOTHING;", conn);
         cmd.Parameters.AddWithValue("@UserInput", userId);
@@ -192,7 +192,7 @@ public class LegendsOperations : ILegendsOperations
     {
         if (userId < 0 || ids.Count == 0) return false;
         await using var conn = new NpgsqlConnection(_connectionString);
-        await conn.OpenAsync();
+        await conn.OpenMeasuredAsync();
         await using var cmd = new NpgsqlCommand(@"INSERT INTO bracket_boards (user_id, user_name, tournament_links, organization_id, organization_name, last_updated)
             VALUES (@UserInput, @UserName, @TournamentLinks, @OrgId, @OrgName, @LastUpdated) ON CONFLICT DO NOTHING RETURNING user_id;", conn);
         cmd.Parameters.AddWithValue("@UserInput", userId);

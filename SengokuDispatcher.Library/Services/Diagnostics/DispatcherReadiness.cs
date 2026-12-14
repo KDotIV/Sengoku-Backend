@@ -5,6 +5,7 @@ using Dapper;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
+using SengokuProvider.Library.Services.Common;
 
 namespace SengokuDispatcher.Library.Services.Diagnostics;
 
@@ -38,7 +39,7 @@ public sealed class DispatcherReadiness(IConfiguration config, IDataProtectionPr
         try
         {
             await using var db = new NpgsqlConnection(config.GetConnectionString("AlexandriaConnectionString"));
-            await db.OpenAsync(ct);
+            await db.OpenMeasuredAsync(ct);
             checks["database"] = true;
             string[] signatures = ["event_feed_claim_current()", "event_feed_edition_maintenance()",
                 "event_feed_next_edition_due()", "event_feed_accept_change(integer,timestamp with time zone)",

@@ -92,7 +92,7 @@ namespace SengokuProvider.Library.Services.Players
             {
                 using (var conn = new NpgsqlConnection(_connectionString))
                 {
-                    await conn.OpenAsync();
+                    await conn.OpenMeasuredAsync();
                     using (var cmd = new NpgsqlCommand(@"SELECT standings.entrant_id, standings.player_id, standings.tournament_link, 
                                                         standings.placement, standings.entrants_num, standings.active, standings.last_updated,
                                                         players.player_name, tournament_links.event_link, tournament_links.id, tournament_links.url_slug, 
@@ -142,7 +142,7 @@ namespace SengokuProvider.Library.Services.Players
             {
                 using (var conn = new NpgsqlConnection(_connectionString))
                 {
-                    await conn.OpenAsync();
+                    await conn.OpenMeasuredAsync();
                     using (var cmd = new NpgsqlCommand(@"SELECT standings.entrant_id, standings.player_id, standings.tournament_link, 
                                                         standings.placement, standings.entrants_num,
                                                         players.player_name, tournament_links.event_link,
@@ -201,7 +201,7 @@ namespace SengokuProvider.Library.Services.Players
             {
                 using (var conn = new NpgsqlConnection(_connectionString))
                 {
-                    await conn.OpenAsync();
+                    await conn.OpenMeasuredAsync();
                     const string sql = @"SELECT * FROM get_player_standings(@PlayerIds)";
 
                     var flatRows = await conn.QueryAsync<FlatPlayerStandings>(sql, new { PlayerIds = playerIds });
@@ -303,7 +303,7 @@ namespace SengokuProvider.Library.Services.Players
             try
             {
                 using var conn = new NpgsqlConnection(_connectionString);
-                await conn.OpenAsync();
+                await conn.OpenMeasuredAsync();
 
                 const string sql = @"SELECT * FROM public.players where id = @PlayerId;";
                 using var cmd = new NpgsqlCommand(sql, conn);
@@ -347,7 +347,7 @@ namespace SengokuProvider.Library.Services.Players
             try
             {
                 using var conn = new NpgsqlConnection(_connectionString);
-                await conn.OpenAsync();
+                await conn.OpenMeasuredAsync();
                 using (var cmd = new NpgsqlCommand(@"SELECT player_id, entrant_id FROM standings WHERE entrant_id = ANY(@entrantIds)", conn))
                 {
                     cmd.Parameters.AddWithValue("entrantIds", entrantIds);
@@ -394,7 +394,7 @@ namespace SengokuProvider.Library.Services.Players
             {
                 using (var conn = new NpgsqlConnection(_connectionString))
                 {
-                    await conn.OpenAsync();
+                    await conn.OpenMeasuredAsync();
                     using (var cmd = new NpgsqlCommand(@"SELECT s.entrant_id, p.startgg_link, s.player_id, s.tournament_link, s.placement, s.entrants_num, 
                                                         s.active, tl.url_slug, tl.event_link, s.last_updated 
                                                         FROM standings s 
@@ -459,7 +459,7 @@ namespace SengokuProvider.Library.Services.Players
             {
                 using (var conn = new NpgsqlConnection(_connectionString))
                 {
-                    await conn.OpenAsync();
+                    await conn.OpenMeasuredAsync();
                     using (var cmd = new NpgsqlCommand(@"SELECT s.entrant_id, s.player_id, s.tournament_link, s.placement, s.entrants_num, s.active, tl.url_slug, tl.event_link, s.last_updated
                                                             FROM standings s JOIN tournament_links tl ON s.tournament_link = tl.id 
                                                             WHERE player_id = ANY(@playerIds) 
@@ -518,7 +518,7 @@ namespace SengokuProvider.Library.Services.Players
             try
             {
                 using var conn = new NpgsqlConnection(_connectionString);
-                await conn.OpenAsync();
+                await conn.OpenMeasuredAsync();
 
                 const string sql = @"SELECT * FROM public.players where player_name like '%@PlayerName%';";
                 using var cmd = new NpgsqlCommand(sql, conn);
@@ -570,7 +570,7 @@ namespace SengokuProvider.Library.Services.Players
             using var conn = new NpgsqlConnection(_connectionString);
             try
             {
-                await conn.OpenAsync();
+                await conn.OpenMeasuredAsync();
 
                 using var cmd = new NpgsqlCommand(@"SELECT * FROM players where startgg_link = @Input", conn);
                 cmd.Parameters.AddWithValue("@Input", playerLinkId);
@@ -625,7 +625,7 @@ namespace SengokuProvider.Library.Services.Players
             try
             {
                 using var conn = new NpgsqlConnection(_connectionString);
-                await conn.OpenAsync();
+                await conn.OpenMeasuredAsync();
 
                 const string sql = @"SELECT users.user_name, users.email, users.user_link, p.id, p.player_name FROM users 
                                         JOIN players p ON users.player_id = p.id 
@@ -1180,7 +1180,7 @@ namespace SengokuProvider.Library.Services.Players
         {
             using (var conn = new NpgsqlConnection(_connectionString))
             {
-                await conn.OpenAsync();
+                await conn.OpenMeasuredAsync();
                 using (var cmd = new NpgsqlCommand(@"SELECT * FROM get_players_by_tournament_link(@TournamentLinks)", conn))
                 {
                     cmd.Parameters.Add(_commonDatabaseServices.CreateDBIntArrayType("@TournamentLinks", tournamentLinks));

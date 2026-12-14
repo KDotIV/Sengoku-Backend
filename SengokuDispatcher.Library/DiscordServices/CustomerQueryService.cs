@@ -3,6 +3,7 @@ using SengokuDispatcher.Library.DiscordModels;
 using Microsoft.Extensions.Logging;
 using Npgsql;
 using Sengoku.Observability;
+using SengokuProvider.Library.Services.Common;
 
 namespace SengokuDispatcher.Library.DiscordServices
 {
@@ -28,7 +29,7 @@ namespace SengokuDispatcher.Library.DiscordServices
                 DbGate.Release();
             }
         }
-        private async Task<NpgsqlConnection> OpenAsync(CancellationToken ct = default) => await _dataSource.OpenConnectionAsync(ct);
+        private async Task<NpgsqlConnection> OpenAsync(CancellationToken ct = default) => await _dataSource.OpenMeasuredConnectionAsync(PostgresCheckout.Customer, ct);
         public async Task<(string customer_id, int gender, decimal shoe_size)> VerifyCustomerFromRoleMap(ulong guildId, ulong discordId)
         {
             if (guildId <= 0 || discordId <= 0) throw new ArgumentOutOfRangeException(nameof(guildId));

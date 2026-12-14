@@ -6,6 +6,7 @@ using Microsoft.Extensions.Logging;
 using Npgsql;
 using System.Text;
 using Sengoku.Observability;
+using SengokuProvider.Library.Services.Common;
 
 namespace SengokuDispatcher.Library.DiscordServices
 {
@@ -34,7 +35,7 @@ namespace SengokuDispatcher.Library.DiscordServices
                 DbGate.Release();
             }
         }
-        private async Task<NpgsqlConnection> OpenAsync(CancellationToken ct = default) => await _dataSource.OpenConnectionAsync(ct);
+        private async Task<NpgsqlConnection> OpenAsync(CancellationToken ct = default) => await _dataSource.OpenMeasuredConnectionAsync(PostgresCheckout.Customer, ct);
         public async Task<IReadOnlyList<int>> ApplyRoleDiffAsync(ulong guildId, ulong discordId, IEnumerable<long> added, IEnumerable<long> removed, CancellationToken ct = default)
         {
             var auditIds = new List<int>(8);

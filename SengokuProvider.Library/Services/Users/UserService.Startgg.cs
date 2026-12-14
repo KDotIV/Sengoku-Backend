@@ -4,6 +4,7 @@ using Npgsql;
 using Sengoku.Observability;
 using SengokuProvider.Library.Models.User;
 using System.Data;
+using SengokuProvider.Library.Services.Common;
 
 namespace SengokuProvider.Library.Services.Users;
 
@@ -25,7 +26,7 @@ public partial class UserService
         try
         {
             await using var conn = new NpgsqlConnection(_connectionString);
-            await conn.OpenAsync(cancellationToken);
+            await conn.OpenMeasuredAsync(cancellationToken);
             await using var transaction = await conn.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
             CommandDefinition Command(string sql, object? parameters = null) =>
                 new(sql, parameters, transaction, cancellationToken: cancellationToken);
