@@ -15,6 +15,7 @@ function Get-LocalArtifactCatalogPolicy {
     'qa-schema-20261213-junes13-v11'
     'qa-schema-20261213-junes14-v12'
     'qa-schema-20261213-junes15-v13'
+    'qa-schema-20261218-junes16-v14'
 }
 
 function New-ArtifactToolTransferException([string] $Operation,[string] $PrivateError) {
