@@ -83,7 +83,7 @@ passed hosted regression, synthetic session-handoff and CodeQL checks. The priva
 database job was skipped for the PR; isolated Docker/PostgreSQL/HTTPS passed locally.
 
 Local database scaffolding uses a persistent PostgreSQL 18 Docker volume backed by the
-[pinned private Azure package](local-database-artifacts.md#junes-016-snapshot-policy). Tests use fresh databases and the same
+[pinned private Azure package](local-database-artifacts.md#hosted-snapshot-from-848433f). Tests use fresh databases and the same
 artifact's SQL assets. Scaffold commit `69323d4` and scoring commit `99e7e06` are on
 master; both revisions passed hosted checks and matching QA deployments. The
 [one-time bootstrap](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47724015248)
@@ -226,12 +226,16 @@ was restored and revalidated locally for the v14 policy review.
 
 On December 18 the dedicated QA reader verified [Junes 016](local-database-artifacts.md#junes-016-snapshot-policy)
 and the same 85 table and 14 sequence reads. Existing access covers all five
-new live-window columns. No grants are needed. The [repository pin](../dev/local-database.lock.json)
-selects `1.0.0-qa.20261218.1` with the v14 policy and sanitized **015 dataset**.
-All 25 downloaded files matched the reviewed package. The capture check
-accepted v14 and rejected a stale v13 preparation. Keep older releases
-from capturing 016. Coordinate the first hosted 016 capture with Junes
-after the pin and checks merge and both QA hosts are ready on that revision.
+new live-window columns. No grants were needed. The v14 policy release
+`1.0.0-qa.20261218.1` carried the sanitized 015 dataset. All 25 files
+matched on download. The capture check rejected a stale v13 preparation.
+
+On December 19, [PR #34](https://github.com/KDotIV/Sengoku-Backend/pull/34)
+deployed both QA hosts at `848433f`. The [repository pin](../dev/local-database.lock.json)
+now selects the [hosted 016 dataset](local-database-artifacts.md#hosted-snapshot-from-848433f)
+with the same v14 policy. Use a [separate state directory](local-database-artifacts.md#preserve-an-older-docker-volume)
+to keep existing Docker volumes. The sanitized data excludes private live
+and backup assignments. Review any later Junes schema change before capture.
 
 Bracket format, online region
 and actual completion times are unknown in Backend storage. A stored status

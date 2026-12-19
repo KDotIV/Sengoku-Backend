@@ -6,9 +6,9 @@ one game. Backend owns the read contract. Junes owns exact media matching,
 online competition rules, broadcast evidence, corrections to its schedule and
 playback rotation across 3 PM. See the [Junes planning handoff](https://github.com/KDotIV/Sengoku-Junes/blob/dbbd500/docs/watch-guide-week.md#backend-data-handoff).
 
-**Release status on December 18, 2026.** The [pinned v14 package](local-database-artifacts.md#junes-016-snapshot-policy)
-supports Junes 016 sanitization. Its [015 dataset](local-database-artifacts.md#hosted-snapshot-from-c6c5b6d)
-from `c6c5b6d` includes the Backend 008 function. Snapshot serve mode
+**Release status on December 19, 2026.** The [pinned 016 dataset](local-database-artifacts.md#hosted-snapshot-from-848433f)
+from `848433f` includes the Backend 008 function. The [v14 policy](local-database-artifacts.md#junes-016-snapshot-policy)
+clears live windows and backup assignments. Snapshot serve mode
 reapplies the packaged migration. The catalog supplies bracket evidence only.
 The [exclusive live contract](https://github.com/KDotIV/Sengoku-Junes/blob/85aeb82/docs/watch-guide-replay-handoff.md#exclusive-playback-contract-from-migration-014)
 requires Junes 014. A stored stream link or scheduled start cannot authorize
