@@ -35,7 +35,7 @@ public sealed class JunesOperationsController(JunesOperationsService service) : 
     private ValueTask<T> Read<T>(CancellationToken ct) where T : class
     {
         if (Request.ContentLength > MaximumRequestBytes)
-            throw new JunesOperationsException(413, "The operator request exceeds 32 KiB.");
+            throw new BadHttpRequestException("The operator request exceeds 32 KiB.", StatusCodes.Status413PayloadTooLarge);
         if (!Request.HasJsonContentType()) throw new JunesOperationsException(415, "Send a JSON document.");
         return OperatorContracts.ReadAsync<T>(Request.Body, ct);
     }
@@ -49,9 +49,13 @@ public sealed class JunesOperationsController(JunesOperationsService service) : 
         }
         catch (UnauthorizedAccessException) { return Forbid(); }
         catch (JsonException) { return Problem(statusCode: 400, title: "Invalid TV operator request."); }
-        catch (BadHttpRequestException e) when (e.StatusCode == 413)
+        catch (BadHttpRequestException e) when (e.StatusCode == StatusCodes.Status413PayloadTooLarge)
         {
-            return Problem(statusCode: 413, title: "The operator request exceeds 32 KiB.");
+            // Kestrel cannot drain an over-limit body. Prevent the next HTTP/1 request
+            // from racing teardown of this connection. HTTP/2 and HTTP/3 use separate streams.
+            if (HttpProtocol.IsHttp11(Request.Protocol) || HttpProtocol.IsHttp10(Request.Protocol))
+                Response.Headers.Connection = "close";
+            return Problem(statusCode: e.StatusCode, title: "The operator request exceeds 32 KiB.");
         }
         catch (JunesOperationsException e) { return Problem(statusCode: e.Status, title: e.Message); }
     }

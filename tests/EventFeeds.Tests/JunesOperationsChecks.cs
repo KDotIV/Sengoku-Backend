@@ -93,7 +93,8 @@ static class JunesOperationsChecks
         }
 
         async Task<string> Expect(HttpStatusCode expected, string route, string? body = null, string? role = "Admin",
-            (string Cookie, string Token)? csrf = null, bool forwarded = false, string contentType = "application/json")
+            (string Cookie, string Token)? csrf = null, bool forwarded = false, string contentType = "application/json",
+            bool chunked = false)
         {
             int before = transport.Calls;
             var method = route.StartsWith("receipts/") || route == "status" ? HttpMethod.Get : HttpMethod.Post;
@@ -109,8 +110,12 @@ static class JunesOperationsChecks
                 request.Headers.Add("X-CSRF-TOKEN", pair.Token);
             }
             if (body != null) request.Content = new StringContent(body, Encoding.UTF8, contentType);
+            if (chunked) request.Headers.TransferEncodingChunked = true;
             using var response = await client.SendAsync(request);
             Check(response.StatusCode == expected, $"{route} ({role ?? "anonymous"}) expected {expected}, got {response.StatusCode}");
+            if (expected == HttpStatusCode.RequestEntityTooLarge)
+                Check(response.Version == HttpVersion.Version11 && response.Headers.ConnectionClose == true,
+                    "An HTTP/1.1 size rejection must tell the client the connection cannot be reused");
             Check(transport.Calls == before + (forwarded ? 1 : 0), $"{route} forwarded an unexpected number of times");
             if (forwarded)
                 Check(transport.Path == "/internal/v1/operations/" + route && transport.Method == method, "Unexpected Junes destination or method");
@@ -162,7 +167,16 @@ static class JunesOperationsChecks
         await Expect(HttpStatusCode.BadRequest, "receipts/invalid");
         await Expect(HttpStatusCode.BadRequest, $"receipts/{Guid.Empty}");
         await Expect(HttpStatusCode.UnsupportedMediaType, "commands", Delayed, csrf: admin, contentType: "text/plain");
-        await Expect(HttpStatusCode.RequestEntityTooLarge, "commands", Delayed + new string(' ', 32768), csrf: admin);
+        foreach (var (route, valid) in posts)
+        {
+            // Exercise both an early Content-Length rejection and Kestrel's streaming limit.
+            foreach (var chunked in new[] { false, true })
+            {
+                await Expect(HttpStatusCode.RequestEntityTooLarge, route, valid + new string(' ', 32768),
+                    csrf: admin, chunked: chunked);
+                await Expect(HttpStatusCode.BadRequest, route, "{}", csrf: admin);
+            }
+        }
         foreach (var field in JsonNode.Parse(Delayed)!.AsObject().Select(pair => pair.Key))
         {
             var incomplete = JsonNode.Parse(Delayed)!.AsObject();
