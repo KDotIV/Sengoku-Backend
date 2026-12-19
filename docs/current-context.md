@@ -83,7 +83,7 @@ passed hosted regression, synthetic session-handoff and CodeQL checks. The priva
 database job was skipped for the PR; isolated Docker/PostgreSQL/HTTPS passed locally.
 
 Local database scaffolding uses a persistent PostgreSQL 18 Docker volume backed by the
-[pinned private Azure package](local-database-artifacts.md#junes-017-snapshot-policy). Tests use fresh databases and the same
+[pinned private Azure package](local-database-artifacts.md#hosted-snapshot-from-a81cac6). Tests use fresh databases and the same
 artifact's SQL assets. Scaffold commit `69323d4` and scoring commit `99e7e06` are on
 master; both revisions passed hosted checks and matching QA deployments. The
 [one-time bootstrap](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47724015248)
@@ -241,10 +241,16 @@ After [PR #35](https://github.com/KDotIV/Sengoku-Backend/pull/35),
 the [hosted 016 publication](https://github.com/KDotIV/Sengoku-Backend/actions/runs/50517072062/job/155875353525)
 at `20162c9` completed before the owner applied Junes 017. At 17:53 UTC on
 December 19 the dedicated reader confirmed [017 and its existing access](local-database-artifacts.md#junes-017-snapshot-policy).
-No additional reader grants were needed. The [repository pin](../dev/local-database.lock.json)
-selects `1.0.0-qa.20261219.1`, the verified v15 policy with the sanitized
-016 dataset from `20162c9`. Only capture from a revision containing the
-new policy checks and pin. A hosted 017 dataset is still pending.
+No additional reader grants were needed. The initial v15 policy package
+`1.0.0-qa.20261219.1` retained the sanitized 016 dataset from `20162c9`.
+
+[PR #36](https://github.com/KDotIV/Sengoku-Backend/pull/36) deployed both
+QA hosts at `a81cac6`. The [repository pin](../dev/local-database.lock.json)
+now selects the [hosted 017 dataset](local-database-artifacts.md#hosted-snapshot-from-a81cac6)
+with the same v15 policy. Use a [separate state directory](local-database-artifacts.md#preserve-an-older-docker-volume)
+to preserve older volumes. Keep captures and releases that trigger them
+on hold after a later Junes migration until the installed schema and
+snapshot policy have been reviewed together.
 
 Bracket format, online region
 and actual completion times are unknown in Backend storage. A stored status

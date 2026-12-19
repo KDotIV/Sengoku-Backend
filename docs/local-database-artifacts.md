@@ -851,8 +851,8 @@ policy rejected 017. The v15 tests verified a clean second restore,
 rejected residual roster data and unexpected schema or access changes,
 and passed all 12 earlier schema profiles in the rehearsal.
 
-**Published policy.** The [repository pin](../dev/local-database.lock.json)
-selects `sengoku-local-database` version `1.0.0-qa.20261219.1` from the
+**Published policy.** PR #36 selected
+`sengoku-local-database` version `1.0.0-qa.20261219.1` from the
 private Azure DevOps feed. At 18:06 UTC on December 19, a fresh download
 matched all 25 staged files. A clean import loaded 20 SQL assets and both
 private tools. The package retains the sanitized **016** dataset from
@@ -870,21 +870,52 @@ A clean PostgreSQL 18 restore of the downloaded package passed all five
 data checks. It retained Junes 001–016 with empty roster, source,
 assignment and observation tables.
 
-Keep captures on older revisions on hold. A fresh 017 dataset requires
-a hosted capture from a revision containing the v15 policy checks and pin.
+### Hosted snapshot from a81cac6
+
+On December 19, 2026, [Provider](https://github.com/KDotIV/Sengoku-Backend/actions/runs/50523544289/job/155895569896)
+and [Dispatcher](https://github.com/KDotIV/Sengoku-Backend/actions/runs/50523544290/job/155895486546)
+passed QA readiness at `a81cac6`. The [first release](https://github.com/KDotIV/Sengoku-Backend/actions/runs/50524270885/job/155897760435)
+published and verified the sanitized Junes 017 dataset. The
+[second release](https://github.com/KDotIV/Sengoku-Backend/actions/runs/50524276803/job/155900084236)
+verified the same version and skipped QA capture.
+
+The [repository pin](../dev/local-database.lock.json) selects
+`1.0.0-ci.1797704819.ga81cac67ed8f2f14e854e01f8f5aed29adb6f382`.
+Only the dump and validation evidence changed. The 20 SQL files and both
+private tools match the initial v15 policy package.
+
+| Verified file | SHA-256 |
+| --- | --- |
+| Manifest | `97f4a60009be02baa2e153bae64b32752754999b13302ced316d792f99a02765` |
+| Sanitized snapshot | `ddc31093e4592383ea0b4c742288d32f5d30666b52ac952bfd4ba5afb0f13299` |
+
+An isolated PostgreSQL 18 restore passed all five sanitization checks.
+The persistent Docker volume retained its restore marker, Junes 001–017,
+both late registration columns, the usage constraint and six enabled
+triggers across a restart. All 14 inspected private tables were empty.
+Backend 008 returned the expected Granblue and both SNK Sundays brackets.
+
+The default launcher in a clean checkout used all 20 packaged SQL files.
+The working checkout retained its local migration 005 override. Both
+starts applied migrations 004–008 and passed Provider and Dispatcher
+readiness. Dispatcher rejected a missing internal key. The synthetic
+Admin signed in and out with CSRF protection. The API returned 324
+schedule rows and 14 historical leagues. None were active on the test
+date. All 14 standings responses were pending as expected because
+sanitization clears scoring publications.
 
 ### Preserve an older Docker volume
 
-If an older dataset already occupies the default volume, start the 016
+If an older dataset already occupies the default volume, start the 017
 snapshot in its own directory. Run these commands from the repository
 root in PowerShell 7.4 or later. Reuse this directory on subsequent starts.
 
 ```powershell
-$db = ./scripts/LocalDatabase.ps1 -Action Up -StateDirectory .local-e2e/database-junes17-policy
+$db = ./scripts/LocalDatabase.ps1 -Action Up -StateDirectory .local-e2e/database-a81cac6
 ./tests/Run-LocalTests.ps1 -Snapshot -Serve -Configuration Release -DatabaseSettings $db.SettingsPath
 ```
 
-After stopping the hosts, use `./scripts/LocalDatabase.ps1 -Action Stop -StateDirectory .local-e2e/database-junes17-policy`
+After stopping the hosts, use `./scripts/LocalDatabase.ps1 -Action Stop -StateDirectory .local-e2e/database-a81cac6`
 to stop that database and retain its volume.
 
 ### Snapshot policy requirements
