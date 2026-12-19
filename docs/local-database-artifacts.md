@@ -779,32 +779,56 @@ The synthetic restricted export restored 2,402 definitions on PostgreSQL 18.
 The previous policy rejected 016. The v14 producer passed a fresh restore
 and all five data checks.
 
-**Published policy.** The [repository pin](../dev/local-database.lock.json)
-selects `sengoku-local-database` version `1.0.0-qa.20261218.1` with manifest
+**Published policy.** The initial v14 policy release used the
+[015 dataset](#hosted-snapshot-from-c6c5b6d) in `sengoku-local-database`
+version `1.0.0-qa.20261218.1` with manifest
 SHA-256 `35e6e09b6bb8683ce58e27e2430b83d0a39696c7a013dcb098aad1e68a3c8ef4`.
 At 21:45 UTC on December 18 a fresh download matched all 25 reviewed files.
 A clean import verified 20 SQL assets and both private tools. The capture
 check accepted the pinned policy and rejected a stale v13 preparation.
 
-The package contains the [015 dataset](#hosted-snapshot-from-c6c5b6d).
-No 016 QA data was captured. Keep captures on hold for revisions using
-v13. Coordinate the first 016 capture with Junes around live handoffs.
-It requires the v14 pin and capture checks on `master` and both QA hosts
-ready on the same revision.
+### Hosted snapshot from 848433f
+
+On December 19, 2026, [Provider](https://github.com/KDotIV/Sengoku-Backend/actions/runs/50434900224)
+and [Dispatcher](https://github.com/KDotIV/Sengoku-Backend/actions/runs/50434900090)
+passed QA readiness at `848433f`. The [snapshot job](https://github.com/KDotIV/Sengoku-Backend/actions/runs/50435799082/job/155621667911)
+published and verified the Junes 016 dataset. The [repository pin](../dev/local-database.lock.json)
+selects `1.0.0-ci.1797649191.g848433f1a1f1d55dfef110a31b9856e0cbbae172`.
+Only the dump and its validation evidence changed from the initial v14
+release. All 20 SQL files and both private tools match.
+
+| Verified file | SHA-256 |
+| --- | --- |
+| Manifest | `e679e845b7bc62ca214d1985005be5dccac8e26e1ee860fd20327088e44bde55` |
+| Sanitized snapshot | `d76a8e588eed2b1cfcd360c1a16d5dd407156172217b15ba26e8739ddeb9b513` |
+
+An independent PostgreSQL 18 restore passed all five sanitization checks.
+The database retained Junes 001–016, the five missed-start columns, four
+new routines, validated constraint, live-window overlap protection and
+five triggers. All 13 inspected private tables were empty. Playback tests
+need synthetic live windows and alternate sources.
+
+The persistent volume retained its restore marker and Backend 008 catalog
+mappings for Granblue and both SNK Sundays brackets across a restart.
+The default launcher in a clean checkout used all 20 packaged SQL files.
+The existing checkout retained its local migration 005 override. In both
+tests, Provider and Dispatcher passed readiness, Dispatcher rejected a
+missing internal key, and the synthetic Admin signed in and out using CSRF
+protection. All 14 leagues returned pending standings because sanitization
+clears scoring publications. The schedule returned 324 rows.
 
 ### Preserve an older Docker volume
 
-The v14 pin changes both the manifest and the dataset from the previous
-repository pin. Keep older volumes intact with a separate state directory. From the
-repository root in PowerShell 7.4 or later, reuse the same directory on
-subsequent starts.
+If an older dataset already occupies the default volume, start the 016
+snapshot in its own directory. Run these commands from the repository
+root in PowerShell 7.4 or later. Reuse this directory on subsequent starts.
 
 ```powershell
-$db = ./scripts/LocalDatabase.ps1 -Action Up -StateDirectory .local-e2e/database-junes16-v14
+$db = ./scripts/LocalDatabase.ps1 -Action Up -StateDirectory .local-e2e/database-848433f
 ./tests/Run-LocalTests.ps1 -Snapshot -Serve -Configuration Release -DatabaseSettings $db.SettingsPath
 ```
 
-After stopping the hosts, use `./scripts/LocalDatabase.ps1 -Action Stop -StateDirectory .local-e2e/database-junes16-v14`
+After stopping the hosts, use `./scripts/LocalDatabase.ps1 -Action Stop -StateDirectory .local-e2e/database-848433f`
 to stop that database and retain its volume.
 
 ### Snapshot policy requirements
