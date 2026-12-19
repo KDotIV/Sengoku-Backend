@@ -30,6 +30,15 @@ var snapshot = args.Contains("--snapshot");
 var validateDatabase = args.Contains("--validate-database");
 if (snapshot && !serve) throw new ArgumentException("Snapshot mode is serve-only; regression checks require a fresh database.");
 var liveIndex = Array.IndexOf(args, "--live-startgg-settings");
+var operatorIndex = Array.IndexOf(args, "--junes-operator-connection");
+LocalOperatorConnection? localOperator = null;
+if (operatorIndex >= 0 && (!serve || snapshot || validateDatabase || liveIndex >= 0 || operatorIndex + 1 >= args.Length ||
+    !LocalOperatorConnection.TryLoad(args[operatorIndex + 1], out localOperator)))
+{
+    Console.Error.WriteLine("Use -Serve with a disposable Docker database, synthetic Start.gg and a valid local Junes HTTPS handoff.");
+    Environment.ExitCode = 1;
+    return;
+}
 string? liveToken = null;
 if (liveIndex >= 0)
 {
@@ -235,7 +244,12 @@ await dispatcher.StartAsync();
 var dispatcherUrl = Address(dispatcher);
 var providerBuilder = Builder(false, serve ? 7028 : 0);
 providerBuilder.Configuration["Dispatcher:BaseUrl"] = dispatcherUrl;
-await using var provider = ProviderApplication.Build(providerBuilder, ExternalOverrides);
+localOperator?.Configure(providerBuilder.Configuration);
+await using var provider = ProviderApplication.Build(providerBuilder, services =>
+{
+    ExternalOverrides(services);
+    localOperator?.PinTransport(services);
+});
 provider.MapGet("/_local/messages", () => Results.Ok(external.Digests.ToArray()));
 provider.MapGet("/_local/environment", () => Results.Ok(new {
     startgg = liveToken == null ? "synthetic" : "live", database = "isolated", deliveries = "captured",
@@ -247,8 +261,9 @@ artworkHost = Address(provider);
 dispatcher.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<DiscordFeedPresentationOptions>>().Value.AssetsBaseUrl = artworkHost;
 // This route and all mock transports exist only in the test executable, never in either deployment.
 Console.WriteLine($"Local Provider: {Address(provider)}; Dispatcher: {dispatcherUrl}");
-Console.WriteLine(snapshot ? "Use the synthetic account supplied by the snapshot policy; Discord and Service Bus remain captured locally."
-    : "Synthetic login: admin@local.test / LocalOnly-12345!; Discord and Service Bus remain captured locally.");
+if (localOperator == null)
+    Console.WriteLine(snapshot ? "Use the synthetic account supplied by the snapshot policy; Discord and Service Bus remain captured locally."
+        : "Synthetic login: admin@local.test / LocalOnly-12345!; Discord and Service Bus remain captured locally.");
 Console.WriteLine(liveToken == null ? "Start.gg transport: synthetic." : "Start.gg transport: LIVE read-only GraphQL; OAuth remains synthetic.");
 
 try
@@ -260,6 +275,11 @@ try
         await LeagueReadChecks.Run(leagueClient);
     if (serve)
     {
+        if (localOperator != null)
+        {
+            await LocalOperatorConnection.ServeAsync(provider, dispatcher, Address(provider), certificate);
+            return;
+        }
         Console.WriteLine(snapshot
             ? "Use the Local Postman environment. Ctrl+C stops the hosts; the snapshot database persists. Use LocalDatabase.ps1 -Action Stop to stop it."
             : "Use the Local Postman environment. Stop with Ctrl+C; the launcher shuts down its database.");

@@ -8,9 +8,16 @@ param(
     [ValidateSet('Debug','Release')][string] $Configuration = 'Debug',
     [switch] $Serve,
     [switch] $Snapshot,
-    [switch] $NoBuild
+    [switch] $NoBuild,
+    [string] $JunesOperatorConnection
 )
 $ErrorActionPreference = 'Stop'
+if ($PSBoundParameters.ContainsKey('JunesOperatorConnection')) {
+    if (!$Serve -or $Snapshot -or $DatabaseSettings -or $DatabaseRuntime -ne 'Docker' -or $LiveStartggSettings) {
+        throw 'The local Junes operator exercise requires -Serve, a disposable Docker database and synthetic Start.gg.'
+    }
+    $JunesOperatorConnection = (Resolve-Path -LiteralPath $JunesOperatorConnection).Path
+}
 if ($Snapshot -and (!$Serve -or !$DatabaseSettings)) { throw 'Snapshot mode requires -Serve and settings from LocalDatabase.ps1. Regression tests require a fresh database.' }
 if ($DatabaseSettings) {
     $DatabaseSettings = (Resolve-Path -LiteralPath $DatabaseSettings).Path
@@ -134,6 +141,7 @@ try {
     }
     $arguments = @('run','--project','tests/LocalEnvironment/LocalEnvironment.csproj','--configuration',$Configuration,'--no-build','--no-launch-profile','--',$DatabaseSettings)
     if ($Serve) { $arguments += '--serve' }
+    if ($JunesOperatorConnection) { $arguments += @('--junes-operator-connection', $JunesOperatorConnection) }
     if ($Snapshot) { $arguments += '--snapshot' }
     if ($LiveStartggSettings) { $arguments += @('--live-startgg-settings', $LiveStartggSettings) }
     & dotnet @arguments

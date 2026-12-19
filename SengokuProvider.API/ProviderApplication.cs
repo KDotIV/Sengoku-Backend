@@ -35,6 +35,13 @@ public static class ProviderApplication
         app.UseSwaggerUI();
         app.UseCors("AccountFrontend");
         app.UseHttpsRedirection();
+        // Include challenges, CSRF failures and actor-scoped receipt misses.
+        app.Use((context, next) =>
+        {
+            if (context.Request.Path.StartsWithSegments("/api/admin/junes/operations"))
+                context.Response.Headers.CacheControl = "no-store";
+            return next(context);
+        });
         app.UseAuthentication();
         app.UseRateLimiter();
         app.UseAuthorization();
