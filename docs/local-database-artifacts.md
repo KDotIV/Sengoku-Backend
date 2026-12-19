@@ -1029,8 +1029,8 @@ category evidence, mismatched 019 and 020 markers and an unreviewed 021
 marker. The v16 policy rejected 020 as expected. The v17 checks also
 passed on 018, 019 and thirteen earlier schema profiles.
 
-**Published policy.** The [repository pin](../dev/local-database.lock.json)
-selects `sengoku-local-database` version `1.0.0-qa.20261219.3` from the
+**Published policy.** The initial v17 package was
+`sengoku-local-database` version `1.0.0-qa.20261219.3` from the
 private Azure DevOps feed. At 21:44 UTC on December 19 a fresh download
 matched all 25 staged files. A clean import loaded 20 SQL files and both
 private tools without overrides. Only the sanitizer, validator and
@@ -1048,23 +1048,55 @@ observation tables. The capture checks accepted v17 and rejected stale
 v16 inputs. The producer separately built and validated a synthetic 020
 package.
 
-**Release hold.** Keep captures on hold until the v17 pin and capture
-checks pass CI and merge together. The first hosted 020 capture requires
-both QA hosts to pass readiness on that revision.
+### Hosted snapshot from 138ffc2
+
+On December 19, 2026, [Dispatcher](https://github.com/KDotIV/Sengoku-Backend/actions/runs/50545226563/job/155963342141)
+and [Provider](https://github.com/KDotIV/Sengoku-Backend/actions/runs/50545226541/job/155963332886)
+passed QA readiness on the PR #38 merge revision. The [first release](https://github.com/KDotIV/Sengoku-Backend/actions/runs/50545949682/job/155965645495)
+captured, sanitized and published the 020 snapshot and verified the Azure
+DevOps download. The [second release](https://github.com/KDotIV/Sengoku-Backend/actions/runs/50545951659/job/155967831634)
+verified the existing package and skipped the QA read and upload.
+
+The [repository pin](../dev/local-database.lock.json) selects
+`1.0.0-ci.1797717695.g138ffc2440025031889ffcfacb9032bee0c02151`.
+Only the dump and its validation evidence changed from the initial v17
+package. All 20 SQL files and both private tools matched.
+
+| Verified file | SHA-256 |
+| --- | --- |
+| Manifest | `4abec73bfd58a728028fa3330ef76199948679f7a75f79c437c527f30211446f` |
+| Sanitized snapshot | `ff137b02f7b774f5871f1a35bd8e7620b0b0e3ac920dee517a89d565a73e87dc` |
+
+An independent PostgreSQL 18 restore passed all five sanitization
+checks and matched all 2,421 reviewed definitions. Before and after a
+restart, the dedicated Docker volume had the same restore marker,
+Junes 001–020, the three Twitch category routines, nine polling routines,
+six enabled triggers, the overlap constraint and 14 empty private tables.
+Backend 008 returned the expected Granblue and both SNK Sundays brackets.
+
+The default launcher loaded all 20 packaged SQL files in a clean copy.
+The working checkout retained all three local SQL overrides, including
+migration 005. Both starts applied Backend migrations 004–008 and passed
+Provider and Dispatcher readiness. Dispatcher rejected a request without
+its internal key. The synthetic Admin login and logout passed with CSRF.
+
+Both runs returned 14 historical leagues and 324 schedule rows. None of
+the leagues were active on the test date. All 14 standings responses
+were pending because sanitization clears scoring publications.
 
 ### Preserve an older Docker volume
 
 Docker state is tied to both the package version and the manifest hash.
-The v17 package needs a separate directory to preserve older volumes,
-even though its 019 dump is unchanged. Run these commands from the repository root in
-PowerShell 7.4 or later. Reuse this directory on subsequent starts.
+To keep an earlier volume, start the 020 snapshot in its own directory.
+Run these commands from the repository root in PowerShell 7.4 or later.
+Reuse this directory on subsequent starts.
 
 ```powershell
-$db = ./scripts/LocalDatabase.ps1 -Action Up -StateDirectory .local-e2e/database-91cb196-v17
+$db = ./scripts/LocalDatabase.ps1 -Action Up -StateDirectory .local-e2e/database-138ffc2
 ./tests/Run-LocalTests.ps1 -Snapshot -Serve -Configuration Release -DatabaseSettings $db.SettingsPath
 ```
 
-After stopping the hosts, use `./scripts/LocalDatabase.ps1 -Action Stop -StateDirectory .local-e2e/database-91cb196-v17`
+After stopping the hosts, use `./scripts/LocalDatabase.ps1 -Action Stop -StateDirectory .local-e2e/database-138ffc2`
 to stop that database and retain its volume.
 
 ### Snapshot policy requirements
