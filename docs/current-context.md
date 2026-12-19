@@ -83,7 +83,7 @@ passed hosted regression, synthetic session-handoff and CodeQL checks. The priva
 database job was skipped for the PR; isolated Docker/PostgreSQL/HTTPS passed locally.
 
 Local database scaffolding uses a persistent PostgreSQL 18 Docker volume backed by the
-[pinned private Azure package](local-database-artifacts.md#hosted-snapshot-from-91cb196). Tests use fresh databases and the same
+[pinned private Azure package](local-database-artifacts.md#junes-020-snapshot-policy). Tests use fresh databases and the same
 artifact's SQL assets. Scaffold commit `69323d4` and scoring commit `99e7e06` are on
 master; both revisions passed hosted checks and matching QA deployments. The
 [one-time bootstrap](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47724015248)
@@ -253,13 +253,16 @@ were needed. The initial v16 package retained the 017 dataset.
 
 [PR #37](https://github.com/KDotIV/Sengoku-Backend/pull/37) deployed both
 QA hosts at `91cb196`. The [repository pin](../dev/local-database.lock.json)
-selects the [verified 019 snapshot](local-database-artifacts.md#hosted-snapshot-from-91cb196)
-from that release. Use a [separate state directory](local-database-artifacts.md#preserve-an-older-docker-volume)
+selects `1.0.0-qa.20261219.3`, which combines the [verified 019 snapshot](local-database-artifacts.md#hosted-snapshot-from-91cb196)
+from that release with the [Junes 020 policy](local-database-artifacts.md#junes-020-snapshot-policy).
+The dedicated reader confirmed 020 on December 19 without additional
+grants. The private v17 download passed file comparison and an isolated
+PostgreSQL 18 restore. Use a [separate state directory](local-database-artifacts.md#preserve-an-older-docker-volume)
 to preserve earlier Docker volumes.
 
-The 019 release cleared the owner to apply Junes 020. Once 020 is
-installed, hold new captures and releases that trigger them until the
-private policy covers the new routine definitions and version marker.
+**QA capture hold.** Keep captures on hold until [PR #38](https://github.com/KDotIV/Sengoku-Backend/pull/38)
+includes the v17 pin and capture checks, passes CI and merges. Verify
+both QA hosts on the merge revision before the first hosted 020 capture.
 
 Bracket format, online region
 and actual completion times are unknown in Backend storage. A stored status

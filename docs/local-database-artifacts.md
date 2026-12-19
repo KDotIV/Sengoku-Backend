@@ -968,7 +968,7 @@ passed QA readiness on the same merge revision. The [first release](https://gith
 skipped capture while Provider was deploying. The [second release](https://github.com/KDotIV/Sengoku-Backend/actions/runs/50533687870/job/155927081034)
 captured, sanitized, published and verified the Junes 019 snapshot.
 
-The [repository pin](../dev/local-database.lock.json) selects
+The original hosted 019 package was
 `1.0.0-ci.1797710357.g91cb196ba009cd7c91d8bc41fd515da766ce3022`.
 Only the snapshot and its validation evidence changed from the initial
 v16 package. All 20 SQL files and both private tools matched.
@@ -994,19 +994,77 @@ returned 14 historical leagues and 324 schedule rows. None of the
 leagues were active on the test date. All 14 standings responses were
 pending because sanitization clears scoring publications.
 
+### Junes 020 snapshot policy
+
+On December 19, 2026 at 21:28:19 UTC the dedicated snapshot reader
+confirmed Junes 001–020 on QA PostgreSQL 16.15. Compared with 019,
+the schema changed only in `registered_live_until`,
+`complete_broadcast_source` and `live_candidates`. Both versions have
+1,997 definitions. The private `qa-schema-20261219-junes20-v17` policy
+checks the exact restored definitions against the complete migration
+sequence. It also checks the type and collation of
+`junes.stream_assignment.program_key`. Sanitization clears all stream
+assignments and observations, including Twitch category evidence.
+
+**No reader grants are needed.** The snapshot login retained SELECT
+on all 85 tables and 14 sequences, including the existing program key
+column. Neither the reader nor PUBLIC can execute any of the three
+changed routines. Of those three, the Worker and its runtime login
+can execute only `complete_broadcast_source`. The final read-only TLS
+session at 21:38:09 UTC confirmed all 41 restricted routines and 18
+role checks across the three changed signatures.
+
+For an optional pgAdmin recheck, connect directly to `qa` as the database
+owner. In a fresh Query Tool tab run the complete private 020
+`00-verify-reader-as-owner.sql` script. Expect a pass notice for 85 tables
+and 14 sequences followed by an intentional rollback. If the check fails,
+review the exact mismatch before changing access. Do not rerun the
+migration or apply older grant scripts.
+
+**Local verification.** The isolated PostgreSQL 16 rehearsal matched all
+1,997 QA definitions. After export with a restricted reader, the PostgreSQL
+18 restore matched all 2,421 expected definitions. The synthetic category
+assignment and observation were removed. Validation rejected reintroduced
+category evidence, mismatched 019 and 020 markers and an unreviewed 021
+marker. The v16 policy rejected 020 as expected. The v17 checks also
+passed on 018, 019 and thirteen earlier schema profiles.
+
+**Published policy.** The [repository pin](../dev/local-database.lock.json)
+selects `sengoku-local-database` version `1.0.0-qa.20261219.3` from the
+private Azure DevOps feed. At 21:44 UTC on December 19 a fresh download
+matched all 25 staged files. A clean import loaded 20 SQL files and both
+private tools without overrides. Only the sanitizer, validator and
+validation evidence changed among the 24 payloads.
+
+| Verified file | SHA-256 |
+| --- | --- |
+| Manifest | `cd0e3234eaacdb6bb8d546985962bbce16f398f1c13054b8dce86d90c20cbe8d` |
+| Sanitized snapshot | `168af512f7f2ebf3fa984ae67b77caf448a0b431718c4e61d9f4d31a79608bb0` |
+
+The package retains the [hosted 019 dataset](#hosted-snapshot-from-91cb196)
+byte for byte. An isolated PostgreSQL 18 restore of the download passed all
+five checks with Junes 001–019 and empty roster, source, assignment and
+observation tables. The capture checks accepted v17 and rejected stale
+v16 inputs. The producer separately built and validated a synthetic 020
+package.
+
+**Release hold.** Keep captures on hold until the v17 pin and capture
+checks pass CI and merge together. The first hosted 020 capture requires
+both QA hosts to pass readiness on that revision.
+
 ### Preserve an older Docker volume
 
 Docker state is tied to both the package version and the manifest hash.
-To preserve an existing volume, start the 019 snapshot in a separate
-directory. Run these commands from the repository root in
+The v17 package needs a separate directory to preserve older volumes,
+even though its 019 dump is unchanged. Run these commands from the repository root in
 PowerShell 7.4 or later. Reuse this directory on subsequent starts.
 
 ```powershell
-$db = ./scripts/LocalDatabase.ps1 -Action Up -StateDirectory .local-e2e/database-91cb196
+$db = ./scripts/LocalDatabase.ps1 -Action Up -StateDirectory .local-e2e/database-91cb196-v17
 ./tests/Run-LocalTests.ps1 -Snapshot -Serve -Configuration Release -DatabaseSettings $db.SettingsPath
 ```
 
-After stopping the hosts, use `./scripts/LocalDatabase.ps1 -Action Stop -StateDirectory .local-e2e/database-91cb196`
+After stopping the hosts, use `./scripts/LocalDatabase.ps1 -Action Stop -StateDirectory .local-e2e/database-91cb196-v17`
 to stop that database and retain its volume.
 
 ### Snapshot policy requirements

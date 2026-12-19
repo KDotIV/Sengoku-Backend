@@ -19,6 +19,7 @@ function Get-LocalArtifactCatalogPolicy {
     'qa-schema-20261219-junes17-v15'
     # A single policy covers the two reviewed polling migrations, 018 and 019.
     'qa-schema-20261219-junes19-v16'
+    'qa-schema-20261219-junes20-v17'
 }
 
 function New-ArtifactToolTransferException([string] $Operation,[string] $PrivateError) {
@@ -156,7 +157,8 @@ function Assert-LocalArtifactEvidence([hashtable] $Evidence, [hashtable] $Manife
         if (!$Evidence.ContainsKey($key)) { throw 'Snapshot validation evidence is incomplete.' }
     }
     if ($Evidence.formatVersion -ne 1 -or $Evidence.datasetKind -ne $Manifest.datasetKind -or
-        $Evidence.policyVersion -isnot [string] -or $Evidence.policyVersion -cne $Manifest.sanitization.policyVersion -or
+        $Evidence.policyVersion -isnot [string] -or
+        !$Evidence.policyVersion.Equals($Manifest.sanitization.policyVersion,[StringComparison]::Ordinal) -or
         $Evidence.sourceRevision -ne $Manifest.sourceRevision -or $Evidence.snapshotSha256 -cne $SnapshotHash -or
         $Evidence.postgresMajor -ne 18) { throw 'Snapshot validation evidence does not match this artifact.' }
     $validationText = if ($Evidence.validatedAt -is [DateTime]) { $Evidence.validatedAt.ToString('o') } else { [string]$Evidence.validatedAt }
@@ -205,7 +207,7 @@ function Test-LocalDatabaseArtifact {
     if ($ExpectedVersion -and $manifest.packageVersion -cne $ExpectedVersion) { throw 'The artifact package version does not match the requested version.' }
     if ($manifest.sanitization -isnot [hashtable] -or !$manifest.sanitization.ContainsKey('policyVersion') -or
         $manifest.sanitization.policyVersion -isnot [string] -or
-        $manifest.sanitization.policyVersion -cnotmatch '^[a-z0-9][a-z0-9._-]{0,99}$' -or
+        $manifest.sanitization.policyVersion -cnotmatch '^[a-z0-9][a-z0-9._-]{0,99}\z' -or
         !$manifest.sanitization.ContainsKey('evidenceFile') -or $manifest.sanitization.evidenceFile -cne 'sanitization.json') {
         throw 'Artifact sanitization policy and evidence are required.'
     }
@@ -230,7 +232,7 @@ function Test-LocalDatabaseArtifact {
         if ($relative -ceq 'snapshot.dump') { $snapshotHash = $file.sha256 }
     }
     if (!$seen.Contains('snapshot.dump') -or !$seen.Contains('sanitization.json')) { throw 'Artifact snapshot and validation evidence are required.' }
-    if ($manifest.sanitization.policyVersion -cin (Get-LocalArtifactCatalogPolicy) -and
+    if (@(Get-LocalArtifactCatalogPolicy).Contains($manifest.sanitization.policyVersion) -and
         @($manifest.files | Where-Object { $_.path -ceq 'database/migrations/008_JunesBracketCatalog.sql' -and $_.size -gt 0 }).Count -ne 1) {
         throw 'The bracket catalog package requires private migration 008_JunesBracketCatalog.sql.'
     }

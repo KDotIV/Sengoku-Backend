@@ -7,9 +7,9 @@ online competition rules, broadcast evidence, corrections to its schedule and
 playback rotation across 3 PM. See the [Junes planning handoff](https://github.com/KDotIV/Sengoku-Junes/blob/dbbd500/docs/watch-guide-week.md#backend-data-handoff).
 
 **Release status on December 19, 2026.** The [pinned 019 dataset](local-database-artifacts.md#hosted-snapshot-from-91cb196)
-from `91cb196` includes the Backend 008 function. The [v16 policy](local-database-artifacts.md#junes-018-and-019-snapshot-policy)
+from `91cb196` includes the Backend 008 function. The [v17 policy](local-database-artifacts.md#junes-020-snapshot-policy)
 clears the broadcast roster, late registration keys, prior usage,
-live windows and backup assignments. Snapshot serve mode
+live windows, backup assignments and Twitch category evidence. Snapshot serve mode
 reapplies the packaged migration. The catalog supplies bracket evidence only.
 The [exclusive live contract](https://github.com/KDotIV/Sengoku-Junes/blob/85aeb82/docs/watch-guide-replay-handoff.md#exclusive-playback-contract-from-migration-014)
 requires Junes 014. A stored stream link or scheduled start cannot authorize
@@ -88,10 +88,10 @@ cannot establish live coverage, the last set or the moment a recording expires.
 1. Check the Junes schema version before using these instructions. The installer
    and grants-only script target Junes 010. V9 accepts the reviewed Junes 010
    schema with or without Backend 008. V8 rejects the new function.
-   The [018 and 019 reader checks](local-database-artifacts.md#junes-018-and-019-snapshot-policy)
-   confirmed that QA retained the required snapshot access after both
-   migrations. Skip the earlier grant scripts. Keep catalog and polling
-   execution rights separate from the snapshot login.
+   The [020 reader check](local-database-artifacts.md#junes-020-snapshot-policy)
+   confirmed that QA retained the required snapshot access after the
+   Twitch category update. Skip the earlier grant scripts. Keep catalog
+   and polling execution rights separate from the snapshot login.
 2. On QA PostgreSQL 16, open a new pgAdmin Query Tool connected directly to
    `qa` as the owner who installed 008. For the existing function run the entire
    private `01-grant-existing-008.sql`. It validates the signature, owner, body,
