@@ -11,6 +11,7 @@ namespace LocalEnvironment;
 internal sealed class VipSessionChecks : HttpMessageHandler
 {
     private const string Route = "/api/admin/vip-sources";
+    private const string OperatorRoute = "/api/admin/junes/operations/";
     public const string GatewayKey = "synthetic-junes-session-integration-credential";
     private static readonly VipSourceDefinition Initial = new("synthetic-weekly", "Synthetic weekly", "twitch",
         "syntheticlocal", "America/New_York", true, [new(3, "19:00", 120, null)], 0);
@@ -44,6 +45,14 @@ internal sealed class VipSessionChecks : HttpMessageHandler
                 }
                 using var read = await client.GetAsync(Route);
                 Check(read.StatusCode == expected && calls == before, "Denied sessions must never reach Junes");
+                foreach (var path in new[] { "status", "receipts/invalid", "commands", "adjustments/preview", "adjustments/commit" })
+                {
+                    using var result = path is "status" or "receipts/invalid"
+                        ? await client.GetAsync(OperatorRoute + path)
+                        : await client.PostAsync(OperatorRoute + path, new StringContent("{", Encoding.UTF8, "application/json"));
+                    Check(result.StatusCode == expected && result.Headers.CacheControl?.NoStore == true,
+                        "TV controls must reject untrusted sessions before parsing input and prevent caching");
+                }
             }
             finally
             {
@@ -70,6 +79,9 @@ internal sealed class VipSessionChecks : HttpMessageHandler
         await Login(subscriber, "subscriber@local.test");
         await Denied(subscriber, HttpStatusCode.Forbidden);
         await Login(admin, "admin@local.test");
+        using (var status = await admin.GetAsync(OperatorRoute + "status"))
+            Check(status.StatusCode == HttpStatusCode.ServiceUnavailable,
+                "A real VIP administrator cannot activate unconfigured TV controls");
         var session = adminCookies.GetCookies(address)[SessionAuthenticationHandler.CookieName]!;
         Check(session.Secure && session.HttpOnly, "Real secure session cookie required");
         var replay = session.Value;
@@ -113,12 +125,13 @@ internal sealed class VipSessionChecks : HttpMessageHandler
     {
         ct.ThrowIfCancellationRequested();
         calls++;
-        Check(request.RequestUri?.Scheme == "https" && request.RequestUri.Host == "junes.example.test" &&
+        var uri = request.RequestUri ?? throw new InvalidOperationException("Missing Junes URI");
+        Check(uri.Scheme == "https" && uri.Host == "junes.example.test" &&
             request.Headers.GetValues("X-Junes-Admin-Key").Single() == GatewayKey &&
             !request.Headers.Contains("Cookie") && !request.Headers.Contains("X-CSRF-TOKEN"), "Fixed service boundary");
-        if (request.Method == HttpMethod.Get && request.RequestUri.AbsolutePath == "/internal/v1/vip-sources/")
+        if (request.Method == HttpMethod.Get && uri.AbsolutePath == "/internal/v1/vip-sources/")
             return new(HttpStatusCode.OK) { Content = JsonContent.Create(saved is null ? Array.Empty<VipSourceDefinition>() : [saved]) };
-        Check(request.Method == HttpMethod.Put && request.RequestUri.AbsolutePath == "/internal/v1/vip-sources/" + Initial.Key,
+        Check(request.Method == HttpMethod.Put && uri.AbsolutePath == "/internal/v1/vip-sources/" + Initial.Key,
             "Only expected upstream routes");
         var source = (await request.Content!.ReadFromJsonAsync<VipSourceDefinition>(cancellationToken: ct))!;
         if (source.Version != (saved?.Version ?? 0)) return new(HttpStatusCode.Conflict);

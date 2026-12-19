@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Options;
 using Sengoku.Observability;
 using SengokuProvider.Library.Services.Broadcasts;
 
@@ -28,5 +29,19 @@ public static class JunesVipConfiguration
                 PooledConnectionLifetime = TimeSpan.FromMinutes(5)
             }).RemoveAllLoggers();
         builder.Services.AddScoped<VipAdminService>();
+
+        // The VIP editor can be enabled independently of schedule controls.
+        builder.Services.AddOptions<JunesOperationsOptions>().BindConfiguration("Junes:Operations")
+            .Validate<IOptions<JunesVipOptions>>((options, vip) => options.IsValid(vip.Value),
+                "Junes operations require a configured gateway and a separate 32-byte hexadecimal operator alias key.")
+            .ValidateOnStart();
+        builder.Services.AddHttpClient("JunesOperations", client => client.Timeout = Timeout.InfiniteTimeSpan)
+            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+            {
+                AllowAutoRedirect = false,
+                UseCookies = false,
+                PooledConnectionLifetime = TimeSpan.FromMinutes(5)
+            }).RemoveAllLoggers();
+        builder.Services.AddScoped<JunesOperationsService>();
     }
 }

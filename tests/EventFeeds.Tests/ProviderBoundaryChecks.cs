@@ -130,6 +130,7 @@ static class ProviderBoundaryChecks
         Console.WriteLine("PASS Provider frontend ownership, remote communications, private authentication and no automatic send retries");
         await CheckHttpSecurity();
         await VipAdminProxyChecks.Run();
+        await JunesOperationsChecks.Run();
     }
 
     private static async Task CheckDispatcherFailures(Transport transport, DispatcherClient client, RemoteBusApiService publisher)
@@ -537,8 +538,14 @@ static class ProviderBoundaryChecks
             var anonymous = action.EndpointMetadata.OfType<IAllowAnonymous>().Any();
             if (methods.Any(m => m is not ("GET" or "HEAD" or "OPTIONS" or "TRACE")) && !publicPosts.Contains(id))
                 Check(auth.Length > 0 && !anonymous, "Unreviewed public write action: " + id);
-            if (bulkActions.Contains(id) || id == "EventFeeds.History" || action.ControllerName is "ExclusiveInsights" or "VipSources")
+            if (bulkActions.Contains(id) || id == "EventFeeds.History" || action.ControllerName is "ExclusiveInsights" or "VipSources" or "JunesOperations")
                 Check(auth.Any(a => a.Roles?.Split(',').Contains("Admin") == true) && !anonymous, "Admin protection missing: " + id);
+            if (action.ControllerName is "VipSources" or "JunesOperations")
+            {
+                Check(auth.Any(a => a.Policy == "JunesVipAdmin"), "Trusted Junes administrator policy missing: " + id);
+                if (methods.Any(m => m is not ("GET" or "HEAD" or "OPTIONS")))
+                    Check(action.FilterDescriptors.Any(f => f.Filter is ValidateAntiForgeryTokenAttribute), "Explicit Junes CSRF validation missing: " + id);
+            }
             if (id == "League.UpdateLeaderboardStandingsByLeagueId")
                 Check(auth.Any(a => a.Policy == "LeagueScoringAdmin"), "Scoring requires a trusted administrator before model validation");
         }
@@ -579,7 +586,7 @@ public sealed class BoundaryAuthentication(IOptionsMonitor<AuthenticationSchemeO
     protected override Task<AuthenticateResult> HandleAuthenticateAsync()
     {
         var role = Request.Headers["X-Test-Role"].ToString();
-        if (role is not ("User" or "Admin" or "MissingId" or "MalformedId" or "ZeroId" or "NegativeId" or "OverflowId" or
+        if (role is not ("User" or "Admin" or "AdminOther" or "MissingId" or "MalformedId" or "ZeroId" or "NegativeId" or "OverflowId" or
             "AdminMissingId" or "AdminMalformedId" or "AdminZeroId" or "AdminNegativeId" or "AdminOverflowId" or "AdminDuplicateId"))
             return Task.FromResult(AuthenticateResult.NoResult());
         var identityVariant = role.StartsWith("Admin", StringComparison.Ordinal) && role != "Admin" ? role[5..] : role;

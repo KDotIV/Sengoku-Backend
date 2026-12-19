@@ -41,7 +41,7 @@ static class VipAdminProxyChecks
             ["Junes:VipAdmin:GatewayKey"] = Key
         });
         builder.Logging.ClearProviders();
-        var audit = new VipAuditCapture();
+        var audit = new AdminAuditCapture(typeof(VipAdminService), 8401);
         builder.Logging.AddProvider(audit);
         var exported = new VipOperationCapture();
         var policy = new OperationDataPolicy();
@@ -310,18 +310,18 @@ public sealed class VipTestAuthentication(IOptionsMonitor<AuthenticationSchemeOp
     }
 }
 
-sealed class VipAuditCapture : ILoggerProvider
+sealed class AdminAuditCapture(Type service, int auditId) : ILoggerProvider
 {
     public readonly List<IReadOnlyDictionary<string, object?>> Entries = [];
-    public ILogger CreateLogger(string categoryName) => new CaptureLogger(this, categoryName);
+    public ILogger CreateLogger(string categoryName) => new CaptureLogger(this, categoryName == service.FullName, auditId);
     public void Dispose() { }
-    private sealed class CaptureLogger(VipAuditCapture owner, string category) : ILogger
+    private sealed class CaptureLogger(AdminAuditCapture owner, bool matchesCategory, int expectedId) : ILogger
     {
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
         public bool IsEnabled(LogLevel level) => true;
         public void Log<TState>(LogLevel level, EventId eventId, TState state, Exception? error, Func<TState, Exception?, string> formatter)
         {
-            if (category == typeof(VipAdminService).FullName && eventId.Id == 8401 &&
+            if (matchesCategory && eventId.Id == expectedId &&
                 state is IEnumerable<KeyValuePair<string, object?>> properties)
                 owner.Entries.Add(properties.ToDictionary(pair => pair.Key, pair => pair.Value));
         }

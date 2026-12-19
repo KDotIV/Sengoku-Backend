@@ -264,6 +264,19 @@ The second release reused the same package. Local PostgreSQL 18 retained
 the verified dataset across a restart. Use a [separate state directory](local-database-artifacts.md#preserve-an-older-docker-volume)
 to preserve earlier Docker volumes.
 
+[PR #39](https://github.com/KDotIV/Sengoku-Backend/pull/39) deployed
+[Dispatcher](https://github.com/KDotIV/Sengoku-Backend/actions/runs/50549745223/job/155977369128)
+and [Provider](https://github.com/KDotIV/Sengoku-Backend/actions/runs/50549745238/job/155977416341)
+at `fce33dc`. The [fresh 020 capture](https://github.com/KDotIV/Sengoku-Backend/actions/runs/50550458529/job/155979557555)
+passed sanitization, private publication and download verification at 23:00 UTC on December 19.
+The repository still pins the verified `138ffc2` dataset.
+
+The [TV_FGC operator workflow](tv-fgc-operator-controls.md) uses a separate synthetic
+Junes fixture. Provider owns session, Admin, CSRF, alias and audit handling. Junes owns
+delayed-start evidence, recovery, active broadcast protection and atomic schedule changes.
+Keep hosted controls disabled. The private operator migrations require their own grants,
+snapshot and viewer compatibility review before any hosted rollout.
+
 Bracket format, online region
 and actual completion times are unknown in Backend storage. A stored status
 has no independent observation time. Junes reconciles exact provider evidence
