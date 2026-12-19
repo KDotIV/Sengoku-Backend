@@ -248,9 +248,13 @@ No additional reader grants were needed. The initial v15 policy package
 QA hosts at `a81cac6`. The [repository pin](../dev/local-database.lock.json)
 now selects the [hosted 017 dataset](local-database-artifacts.md#hosted-snapshot-from-a81cac6)
 with the same v15 policy. Use a [separate state directory](local-database-artifacts.md#preserve-an-older-docker-volume)
-to preserve older volumes. Keep captures and releases that trigger them
-on hold after a later Junes migration until the installed schema and
-snapshot policy have been reviewed together.
+to preserve older volumes.
+
+**QA capture hold.** The owner reported applying Junes 018 and 019
+after the 017 capture. The local dataset remains usable. The v15 policy
+only covers schemas through 017. Before the next capture or a release
+that triggers one, verify the new QA definitions and reader privileges,
+then publish, download, verify and pin the updated private policy.
 
 Bracket format, online region
 and actual completion times are unknown in Backend storage. A stored status

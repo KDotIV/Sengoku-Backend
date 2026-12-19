@@ -87,10 +87,11 @@ cannot establish live coverage, the last set or the moment a recording expires.
 
 1. Check the Junes schema version before using these instructions. The installer
    and grants-only script target Junes 010. V9 accepts the reviewed Junes 010
-   schema with or without Backend 008. V8 rejects the new function. QA has
-   since advanced to Junes 017. The [017 reader check](local-database-artifacts.md#junes-017-snapshot-policy)
-   confirmed existing snapshot access. Skip the earlier grant scripts on
-   this layout. The snapshot login has no catalog execution rights.
+   schema with or without Backend 008. V8 rejects the new function.
+   The [017 reader check](local-database-artifacts.md#junes-017-snapshot-policy)
+   confirmed snapshot access for that version only. The owner has since
+   reported 018 and 019 in QA. Skip the earlier grant scripts on these
+   layouts. The snapshot login does not need catalog execution rights.
 2. On QA PostgreSQL 16, open a new pgAdmin Query Tool connected directly to
    `qa` as the owner who installed 008. For the existing function run the entire
    private `01-grant-existing-008.sql`. It validates the signature, owner, body,
