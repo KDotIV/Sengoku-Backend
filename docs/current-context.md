@@ -83,7 +83,7 @@ passed hosted regression, synthetic session-handoff and CodeQL checks. The priva
 database job was skipped for the PR; isolated Docker/PostgreSQL/HTTPS passed locally.
 
 Local database scaffolding uses a persistent PostgreSQL 18 Docker volume backed by the
-[pinned private Azure package](local-database-artifacts.md#junes-015-snapshot-policy). Tests use fresh databases and the same
+[pinned private Azure package](local-database-artifacts.md#junes-016-snapshot-policy). Tests use fresh databases and the same
 artifact's SQL assets. Scaffold commit `69323d4` and scoring commit `99e7e06` are on
 master; both revisions passed hosted checks and matching QA deployments. The
 [one-time bootstrap](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47724015248)
@@ -220,9 +220,18 @@ on December 13. After the owner granted the two new reads, the 23:44 UTC
 check passed for all 85 tables and 14 sequences. The five restricted views
 and 21 checked routines remained inaccessible. All 25 files in the private
 v13 release `1.0.0-qa.20261213.6` matched the reviewed package on download.
-The [repository pin](../dev/local-database.lock.json) carries the 015 policy
-and revalidated 014 dataset. A fresh 015 dataset requires a successful hosted
-capture after both QA hosts deploy the merged revision.
+That release carried the revalidated 014 dataset. The later
+[hosted 015 dataset](local-database-artifacts.md#hosted-snapshot-from-c6c5b6d)
+was restored and revalidated locally for the v14 policy review.
+
+On December 18 the dedicated QA reader verified [Junes 016](local-database-artifacts.md#junes-016-snapshot-policy)
+and the same 85 table and 14 sequence reads. Existing access covers all five
+new live-window columns. No grants are needed. The [repository pin](../dev/local-database.lock.json)
+selects `1.0.0-qa.20261218.1` with the v14 policy and sanitized **015 dataset**.
+All 25 downloaded files matched the reviewed package. The capture check
+accepted v14 and rejected a stale v13 preparation. Keep older releases
+from capturing 016. Coordinate the first hosted 016 capture with Junes
+after the pin and checks merge and both QA hosts are ready on that revision.
 
 Bracket format, online region
 and actual completion times are unknown in Backend storage. A stored status
