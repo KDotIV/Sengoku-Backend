@@ -71,6 +71,9 @@ try {
     Assert-Rejected { Test-LocalDatabaseArtifact $validPackage.PackagePath -ExpectedVersion '1.2.4' } 'version does not match'
     Assert-Rejected { Test-LocalDatabaseArtifact $validPackage.PackagePath -ExpectedManifestSha256 ('0' * 64) } 'manifest does not match'
     Assert-Rejected { & $exportScript @exportArgs } 'already exists'
+    $invalidPolicy=Copy-Package 'trailing-line-break'
+    Change-Manifest $invalidPolicy { param($m) $m.sanitization.policyVersion+="`n" }
+    Assert-Rejected { Test-LocalDatabaseArtifact $invalidPolicy } 'sanitization policy and evidence are required'
 
     # Every catalog policy needs a nonempty 008, even when the dump predates that migration.
     $catalogArgs=$exportArgs.Clone()
@@ -78,7 +81,8 @@ try {
     $catalogEvidence=Get-Content $evidencePath -Raw | ConvertFrom-Json
     foreach ($catalogPolicy in @('qa-schema-20261213-bracket-v9','qa-schema-20261213-junes11-v10',
             'qa-schema-20261213-junes13-v11','qa-schema-20261213-junes14-v12','qa-schema-20261213-junes15-v13',
-            'qa-schema-20261218-junes16-v14','qa-schema-20261219-junes17-v15','qa-schema-20261219-junes19-v16')) {
+            'qa-schema-20261218-junes16-v14','qa-schema-20261219-junes17-v15','qa-schema-20261219-junes19-v16',
+            'qa-schema-20261219-junes20-v17')) {
         $catalogArgs.DatabaseRoot=Join-Path $source $catalogPolicy
         Copy-Item -LiteralPath $sql -Destination $catalogArgs.DatabaseRoot -Recurse
         $catalogArgs.OutputDirectory=Join-Path $testRoot $catalogPolicy
@@ -91,7 +95,7 @@ try {
         [IO.File]::WriteAllText($catalogFile,'')
         Assert-Rejected { & $exportScript @catalogArgs } '008_JunesBracketCatalog.sql'
         Set-Content -LiteralPath $catalogFile '-- Synthetic bracket catalog.'
-        foreach ($invalid in @($catalogPolicy.ToUpperInvariant(),@($catalogPolicy))) {
+        foreach ($invalid in @($catalogPolicy.ToUpperInvariant(),@($catalogPolicy),$catalogPolicy.Insert(2,[char]0x200B))) {
             $catalogEvidence.policyVersion=$invalid
             Write-Json $catalogEvidence $catalogArgs.SanitizationEvidencePath
             Assert-Rejected { & $exportScript @catalogArgs } 'evidence does not match'

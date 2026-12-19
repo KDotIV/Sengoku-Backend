@@ -171,20 +171,21 @@ function Assert-QaSnapshotPolicy($Prepared, [string] $Assets) {
     # Only the original Junes 010 package predates the bracket catalog.
     # The private SQL checks the exact schema versions reviewed for each policy.
     $baseline='qa-schema-20261213-junes10-v8'
-    $catalogPolicies=Get-LocalArtifactCatalogPolicy
+    # Use ordinal string equality. PowerShell's linguistic comparisons can ignore invisible characters.
+    $catalogPolicies=@(Get-LocalArtifactCatalogPolicy)
     $policy=$Prepared.PSObject.Properties['policyVersion']
     if (!$policy -or $policy.Value -isnot [string] -or
-        ($policy.Value -cne $baseline -and $policy.Value -cnotin $catalogPolicies)) {
-        throw 'QA capture requires a reviewed private policy covering Junes 010, 011, 013, 014, 015, 016, 017 or the combined 018 and 019 release. Check the exact policy identifier in the pinned artifact.'
+        (!$baseline.Equals($policy.Value,[StringComparison]::Ordinal) -and !$catalogPolicies.Contains($policy.Value))) {
+        throw 'QA capture requires a reviewed private policy covering Junes 010, 011, 013, 014, 015, 016, 017, the combined 018 and 019 release, or 020. Check the exact policy identifier in the pinned artifact.'
     }
     $manifest=Get-QaSnapshotPolicyManifest
     if ($manifest.datasetKind -cne 'sanitized-qa' -or $manifest.sanitization.policyVersion -isnot [string] -or
-        $manifest.sanitization.policyVersion -cne $policy.Value) {
+        !$manifest.sanitization.policyVersion.Equals($policy.Value,[StringComparison]::Ordinal)) {
         throw 'Prepared policy does not match the reviewed database artifact.'
     }
     $required=@('local/sanitize.sql','local/validate.sql','migrations/007_RequestScheduler.sql')
     $projection='migrations/008_JunesBracketCatalog.sql'
-    if ($policy.Value -cin $catalogPolicies) {
+    if ($catalogPolicies.Contains($policy.Value)) {
         $required+=$projection
     } elseif ($manifest.files.path -contains "database/$projection" -or
               (Test-Path -LiteralPath (Resolve-LocalArtifactFile $Assets $projection))) {

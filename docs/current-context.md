@@ -83,7 +83,7 @@ passed hosted regression, synthetic session-handoff and CodeQL checks. The priva
 database job was skipped for the PR; isolated Docker/PostgreSQL/HTTPS passed locally.
 
 Local database scaffolding uses a persistent PostgreSQL 18 Docker volume backed by the
-[pinned private Azure package](local-database-artifacts.md#junes-018-and-019-snapshot-policy). Tests use fresh databases and the same
+[pinned private Azure package](local-database-artifacts.md#junes-020-snapshot-policy). Tests use fresh databases and the same
 artifact's SQL assets. Scaffold commit `69323d4` and scoring commit `99e7e06` are on
 master; both revisions passed hosted checks and matching QA deployments. The
 [one-time bootstrap](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47724015248)
@@ -249,16 +249,20 @@ QA hosts at `a81cac6` and produced the [hosted 017 dataset](local-database-artif
 On December 19 the dedicated snapshot reader verified
 [Junes 018 and then 019](local-database-artifacts.md#junes-018-and-019-snapshot-policy)
 in QA. All 85 tables and 14 sequences remain readable. No reader grants
-are needed. The [repository pin](../dev/local-database.lock.json) now
-selects the verified private v16 package `1.0.0-qa.20261219.2` with
-that same 017 dataset. Use a [separate state directory](local-database-artifacts.md#preserve-an-older-docker-volume)
-to preserve older volumes.
+were needed. The initial v16 package retained the 017 dataset.
 
-**Next QA capture.** [PR #37](https://github.com/KDotIV/Sengoku-Backend/pull/37)
-pairs the v16 pin with the capture checks required for 019. After merge,
-verify both QA deployments at the same revision, then verify publication
-and download of the hosted 019 snapshot. Older v15 revisions cannot
-capture the current schema.
+[PR #37](https://github.com/KDotIV/Sengoku-Backend/pull/37) deployed both
+QA hosts at `91cb196`. The [repository pin](../dev/local-database.lock.json)
+selects `1.0.0-qa.20261219.3`, which combines the [verified 019 snapshot](local-database-artifacts.md#hosted-snapshot-from-91cb196)
+from that release with the [Junes 020 policy](local-database-artifacts.md#junes-020-snapshot-policy).
+The dedicated reader confirmed 020 on December 19 without additional
+grants. The private v17 download passed file comparison and an isolated
+PostgreSQL 18 restore. Use a [separate state directory](local-database-artifacts.md#preserve-an-older-docker-volume)
+to preserve earlier Docker volumes.
+
+**QA capture hold.** Keep captures on hold until [PR #38](https://github.com/KDotIV/Sengoku-Backend/pull/38)
+includes the v17 pin and capture checks, passes CI and merges. Verify
+both QA hosts on the merge revision before the first hosted 020 capture.
 
 Bracket format, online region
 and actual completion times are unknown in Backend storage. A stored status
