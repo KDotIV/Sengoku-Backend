@@ -171,7 +171,8 @@ try {
     $registeredLivePolicy='qa-schema-20261213-junes13-v11'
     $exclusiveLivePolicy='qa-schema-20261213-junes14-v12'
     $bracketBroadcastPolicy='qa-schema-20261213-junes15-v13'
-    $reviewedPolicy='qa-schema-20261218-junes16-v14'
+    $missedStartPolicy='qa-schema-20261218-junes16-v14'
+    $reviewedPolicy='qa-schema-20261219-junes17-v15'
     $script:policyManifest=$package.Manifest
     function Get-QaSnapshotPolicyManifest { return $script:policyManifest }
     $script:captureCommands=@(); $script:producerFails=$false; $script:captureFailure=$null
@@ -234,10 +235,13 @@ try {
             'qa-schema-20261213-junes13-v12','qa-schema-20261213-junes14-v11','qa-schema-20261213-junes14-v13',
             'qa-schema-20261213-junes15-v12','qa-schema-20261213-junes15-v14','qa-schema-20261213-junes16-v13',
             'qa-schema-20261218-junes16-v13','qa-schema-20261218-junes16-v15','qa-schema-20261218-junes17-v14',
+            'qa-schema-20261218-junes17-v15','qa-schema-20261219-junes17-v14','qa-schema-20261219-junes17-v16',
+            'qa-schema-20261219-junes16-v15','qa-schema-20261219-junes18-v15',
             $baselinePolicy.ToUpperInvariant(),$sourceReviewPolicy.ToUpperInvariant(),
             $registeredLivePolicy.ToUpperInvariant(),@($registeredLivePolicy),
             $exclusiveLivePolicy.ToUpperInvariant(),@($exclusiveLivePolicy),
             $bracketBroadcastPolicy.ToUpperInvariant(),@($bracketBroadcastPolicy),
+            $missedStartPolicy.ToUpperInvariant(),@($missedStartPolicy),
             $reviewedPolicy.ToUpperInvariant(),@($reviewedPolicy))) {
         if ($null -ne $policy) { $prepared.policyVersion=$policy }
         $prepared | ConvertTo-Json | Set-Content $preparedPath
@@ -266,7 +270,8 @@ try {
     Set-Content -LiteralPath $catalogFile '-- Synthetic bracket catalog.'
     Rejected { Invoke-QaSnapshotCapture '1.2.3' ('a'*40) $captureWork } '008 requires the reviewed bracket catalog policy'
     $catalogInventory=@($allFiles)+@(@{path="database/$catalogPath";sha256=(Get-FileHash -LiteralPath $catalogFile).Hash})
-    foreach ($policy in $catalogPolicy,$sourceReviewPolicy,$registeredLivePolicy,$exclusiveLivePolicy,$bracketBroadcastPolicy,$reviewedPolicy) {
+    foreach ($policy in $catalogPolicy,$sourceReviewPolicy,$registeredLivePolicy,$exclusiveLivePolicy,
+            $bracketBroadcastPolicy,$missedStartPolicy,$reviewedPolicy) {
         # A prepared policy cannot get ahead of the pinned artifact, even with the same SQL inventory.
         $prepared.policyVersion=$policy
         $prepared | ConvertTo-Json | Set-Content $preparedPath
@@ -282,6 +287,12 @@ try {
         Set-Content -LiteralPath $catalogFile '-- Synthetic bracket catalog.'
         Assert-QaSnapshotPolicy (Get-Content $preparedPath -Raw | ConvertFrom-Json) $prepared.databaseRoot
     }
+    # An older approved preparation must also fail after the pin advances.
+    $prepared.policyVersion=$missedStartPolicy
+    $prepared | ConvertTo-Json | Set-Content $preparedPath
+    Rejected { Invoke-QaSnapshotCapture '1.2.3' ('a'*40) $captureWork } 'does not match the reviewed database artifact'
+    $prepared.policyVersion=$reviewedPolicy
+    $prepared | ConvertTo-Json | Set-Content $preparedPath
     $script:policyManifest.sanitization.policyVersion=@($reviewedPolicy)
     Rejected { Invoke-QaSnapshotCapture '1.2.3' ('a'*40) $captureWork } 'does not match the reviewed database artifact'
     $script:policyManifest.sanitization.policyVersion=$reviewedPolicy
