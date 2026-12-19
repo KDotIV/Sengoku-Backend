@@ -175,7 +175,7 @@ function Assert-QaSnapshotPolicy($Prepared, [string] $Assets) {
     $policy=$Prepared.PSObject.Properties['policyVersion']
     if (!$policy -or $policy.Value -isnot [string] -or
         ($policy.Value -cne $baseline -and $policy.Value -cnotin $catalogPolicies)) {
-        throw 'QA capture requires a reviewed private policy covering Junes 010 weekly schedules, 011 source reviews, 013 registered live broadcasts, 014 exclusive live windows, 015 bracket broadcasts or 016 missed starts.'
+        throw 'QA capture requires a reviewed private policy covering Junes 010, 011, 013, 014, 015, 016 or 017. Check the exact policy identifier in the pinned artifact.'
     }
     $manifest=Get-QaSnapshotPolicyManifest
     if ($manifest.datasetKind -cne 'sanitized-qa' -or $manifest.sanitization.policyVersion -isnot [string] -or

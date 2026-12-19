@@ -83,7 +83,7 @@ passed hosted regression, synthetic session-handoff and CodeQL checks. The priva
 database job was skipped for the PR; isolated Docker/PostgreSQL/HTTPS passed locally.
 
 Local database scaffolding uses a persistent PostgreSQL 18 Docker volume backed by the
-[pinned private Azure package](local-database-artifacts.md#hosted-snapshot-from-848433f). Tests use fresh databases and the same
+[pinned private Azure package](local-database-artifacts.md#junes-017-snapshot-policy). Tests use fresh databases and the same
 artifact's SQL assets. Scaffold commit `69323d4` and scoring commit `99e7e06` are on
 master; both revisions passed hosted checks and matching QA deployments. The
 [one-time bootstrap](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47724015248)
@@ -231,11 +231,20 @@ new live-window columns. No grants were needed. The v14 policy release
 matched on download. The capture check rejected a stale v13 preparation.
 
 On December 19, [PR #34](https://github.com/KDotIV/Sengoku-Backend/pull/34)
-deployed both QA hosts at `848433f`. The [repository pin](../dev/local-database.lock.json)
-now selects the [hosted 016 dataset](local-database-artifacts.md#hosted-snapshot-from-848433f)
+deployed both QA hosts at `848433f`. PR #35 selected the
+[hosted 016 dataset](local-database-artifacts.md#hosted-snapshot-from-848433f)
 with the same v14 policy. Use a [separate state directory](local-database-artifacts.md#preserve-an-older-docker-volume)
 to keep existing Docker volumes. The sanitized data excludes private live
 and backup assignments. Review any later Junes schema change before capture.
+
+After [PR #35](https://github.com/KDotIV/Sengoku-Backend/pull/35),
+the [hosted 016 publication](https://github.com/KDotIV/Sengoku-Backend/actions/runs/50517072062/job/155875353525)
+at `20162c9` completed before the owner applied Junes 017. At 17:53 UTC on
+December 19 the dedicated reader confirmed [017 and its existing access](local-database-artifacts.md#junes-017-snapshot-policy).
+No additional reader grants were needed. The [repository pin](../dev/local-database.lock.json)
+selects `1.0.0-qa.20261219.1`, the verified v15 policy with the sanitized
+016 dataset from `20162c9`. Only capture from a revision containing the
+new policy checks and pin. A hosted 017 dataset is still pending.
 
 Bracket format, online region
 and actual completion times are unknown in Backend storage. A stored status

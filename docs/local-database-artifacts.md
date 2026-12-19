@@ -792,8 +792,8 @@ check accepted the pinned policy and rejected a stale v13 preparation.
 On December 19, 2026, [Provider](https://github.com/KDotIV/Sengoku-Backend/actions/runs/50434900224)
 and [Dispatcher](https://github.com/KDotIV/Sengoku-Backend/actions/runs/50434900090)
 passed QA readiness at `848433f`. The [snapshot job](https://github.com/KDotIV/Sengoku-Backend/actions/runs/50435799082/job/155621667911)
-published and verified the Junes 016 dataset. The [repository pin](../dev/local-database.lock.json)
-selects `1.0.0-ci.1797649191.g848433f1a1f1d55dfef110a31b9856e0cbbae172`.
+published and verified the Junes 016 dataset. PR #35 selected
+`1.0.0-ci.1797649191.g848433f1a1f1d55dfef110a31b9856e0cbbae172`.
 Only the dump and its validation evidence changed from the initial v14
 release. All 20 SQL files and both private tools match.
 
@@ -817,6 +817,62 @@ missing internal key, and the synthetic Admin signed in and out using CSRF
 protection. All 14 leagues returned pending standings because sanitization
 clears scoring publications. The schedule returned 324 rows.
 
+### Junes 017 snapshot policy
+
+The owner applied Junes 017 and its three Worker grants after the
+[016 snapshot from PR #35](https://github.com/KDotIV/Sengoku-Backend/actions/runs/50517072062/job/155875353525)
+published at revision `20162c9`. On December 19, 2026 at 17:52–17:53 UTC
+the dedicated snapshot login verified PostgreSQL 16.15, Backend 008 and
+Junes 001–017 over read-only TLS. The new constraint was validated, roster
+rotation was enabled and all three grants were effective for the Worker
+runtime. The reader could read all 85 tables and 14 sequences. It had no
+view access or execution rights on the 35 checked live routines.
+
+**No reader grants are needed.** The existing table-level SELECT on
+`junes.broadcast_config` covered `late_keys` and `prior_youtube_units`.
+The dedicated session resolved both columns without fetching rows.
+For an optional pgAdmin recheck, connect directly to `qa` as the database
+owner. Run the private 017 `00-verify-reader-as-owner.sql` in a fresh
+Query Tool tab. Expect a pass notice for 85 tables and 14 sequences and
+an intentional rollback. On failure, roll back and review the reported
+schema or privilege difference. Keep Worker execution rights separate.
+
+The private `qa-schema-20261219-junes17-v15` policy checks the restored
+schema, exact migration sequence, late-key collation and validated
+nonnegative usage constraint. Sanitization clears the entire roster
+configuration along with runtime sources, observations and assignments.
+Validation rejects even a default configuration row with no late keys
+or a prior usage count of zero.
+
+In isolated Docker, PostgreSQL 16.15 matched all 1,992 QA definitions.
+The restricted synthetic export restored 2,416 definitions on PostgreSQL 18,
+including its separate NOT NULL constraint for `late_keys`. The old v14
+policy rejected 017. The v15 tests verified a clean second restore,
+rejected residual roster data and unexpected schema or access changes,
+and passed all 12 earlier schema profiles in the rehearsal.
+
+**Published policy.** The [repository pin](../dev/local-database.lock.json)
+selects `sengoku-local-database` version `1.0.0-qa.20261219.1` from the
+private Azure DevOps feed. At 18:06 UTC on December 19, a fresh download
+matched all 25 staged files. A clean import loaded 20 SQL assets and both
+private tools. The package retains the sanitized **016** dataset from
+`20162c9`. Only the sanitizer, validator and validation evidence changed
+from that hosted package. The producer separately packaged and validated
+the synthetic 017 export.
+
+| Verified file | SHA-256 |
+| --- | --- |
+| Manifest | `55de87bea529c5d25ed490ed2d3d3f8b7e5b24a5ddebca9d193a1a2f059bf965` |
+| Sanitized snapshot | `61ca87944dd578795ec56fcfc10e8200f25250bd8bec8dddbc47ff90d233f6a7` |
+
+The pin accepted the v15 preparation and rejected stale v14 inputs.
+A clean PostgreSQL 18 restore of the downloaded package passed all five
+data checks. It retained Junes 001–016 with empty roster, source,
+assignment and observation tables.
+
+Keep captures on older revisions on hold. A fresh 017 dataset requires
+a hosted capture from a revision containing the v15 policy checks and pin.
+
 ### Preserve an older Docker volume
 
 If an older dataset already occupies the default volume, start the 016
@@ -824,11 +880,11 @@ snapshot in its own directory. Run these commands from the repository
 root in PowerShell 7.4 or later. Reuse this directory on subsequent starts.
 
 ```powershell
-$db = ./scripts/LocalDatabase.ps1 -Action Up -StateDirectory .local-e2e/database-848433f
+$db = ./scripts/LocalDatabase.ps1 -Action Up -StateDirectory .local-e2e/database-junes17-policy
 ./tests/Run-LocalTests.ps1 -Snapshot -Serve -Configuration Release -DatabaseSettings $db.SettingsPath
 ```
 
-After stopping the hosts, use `./scripts/LocalDatabase.ps1 -Action Stop -StateDirectory .local-e2e/database-848433f`
+After stopping the hosts, use `./scripts/LocalDatabase.ps1 -Action Stop -StateDirectory .local-e2e/database-junes17-policy`
 to stop that database and retain its volume.
 
 ### Snapshot policy requirements
