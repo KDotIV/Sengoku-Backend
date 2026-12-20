@@ -1057,7 +1057,7 @@ captured, sanitized and published the 020 snapshot and verified the Azure
 DevOps download. The [second release](https://github.com/KDotIV/Sengoku-Backend/actions/runs/50545951659/job/155967831634)
 verified the existing package and skipped the QA read and upload.
 
-The [repository pin](../dev/local-database.lock.json) selects
+The original hosted 020 package was
 `1.0.0-ci.1797717695.g138ffc2440025031889ffcfacb9032bee0c02151`.
 Only the dump and its validation evidence changed from the initial v17
 package. All 20 SQL files and both private tools matched.
@@ -1084,19 +1084,94 @@ Both runs returned 14 historical leagues and 324 schedule rows. None of
 the leagues were active on the test date. All 14 standings responses
 were pending because sanitization clears scoring publications.
 
+### Junes 023 snapshot policy
+
+At 00:14:13 UTC on December 20, 2026 the dedicated reader confirmed the
+complete 001–023 history on QA PostgreSQL 16.15. All 22 reviewed routine
+bodies, execution permissions, the polling trigger and the new evidence
+columns matched the Junes release. The check read metadata only. The
+owner's separate installation check reported empty controls.
+
+**Reader grants verified.** Initially the reader could select 85 of 88 tables and
+all 14 sequences. The only missing reads were on `junes.operator_control`,
+`junes.operator_audit` and `junes.operator_adjustment`. Existing grants
+cover the 022 columns. Keep all six views, including `junes.operator_edits`,
+inaccessible to the reader. At 00:29:21 UTC the dedicated login verified
+all 88 tables and 14 sequences, zero readable views and no access to
+elevated Junes routines. It resolved the new fields with zero-row reads.
+
+The owner has already applied the grants. For recovery only, use the
+private 023 operator kit in pgAdmin, connected directly as the
+database owner to QA. Run each file in a fresh Query Tool tab. Stop on
+any error. No migration or application grant needs to be repeated.
+
+1. Run `00-preflight-reader.sql` and check the number of missing reads.
+2. If any are missing, run `01-grant-reader.sql` and confirm the success
+   notice and transaction commit. If uncertain, check the preflight again.
+3. Run `02-verify-reader-as-owner.sql` and confirm 88 tables and 14 sequences.
+   The read-only checks deliberately roll back.
+4. Backend runs `03-verify-reader-session.sql` through the dedicated login.
+   It checks effective privileges and resolves the new columns with zero rows.
+
+The original Junes installation test expects owner-only table access.
+Once the owner grants the three reads, the installation test's
+`private_tables` result changes by design.
+Use the scoped Backend verification to check the three allowed reads
+and reject any broader access. Keep the derived view private.
+
+**Private policy v18.** The sanitizer clears controls,
+heartbeat, audit records, reasons, receipts and dependent adjustments.
+It clears the live windows and source rows that carry category checks,
+probe counts and previous poll generations. Validation checks the three
+tables even when the derived edits view is empty. The exact 023 schema
+and migration sequence are required for this profile. Partial 021 and
+022 installations are unsupported.
+
+In isolation PostgreSQL 16 matched all 2,115 QA definitions. A restricted
+export restored to PostgreSQL 18 with 2,560 definitions. The synthetic
+operator records were present before sanitization and absent after a
+second restore. The validator refused residual controls, an audit row
+hidden from the view, adjustment rows, changed definitions and missing
+or future version markers. The 020 policy rejected the new schema.
+The v18 tests also passed on synthetic 018, 019, 020 and thirteen earlier
+schema profiles. The grant rehearsal verified rollback after a simulated
+failure, recovery from partial grants and a repeat with zero new grants.
+
+**Published and pinned.** The [repository pin](../dev/local-database.lock.json)
+selects `sengoku-local-database` version `1.0.0-qa.20261220.1` in the private
+Azure DevOps feed. The policy is `qa-schema-20261220-junes23-v18`.
+At 00:34 UTC a fresh download matched all 25 files. A clean import loaded
+20 SQL assets and both private tools. Only the sanitizer, validator and
+validation evidence changed among the 24 payload files.
+
+| Item | SHA-256 |
+| --- | --- |
+| Manifest | `273b1671a2e3131a3ffb7a3df8e12dde11b762e1da8e0f33ee51b457a3dbfdec` |
+| Retained 020 dump | `ff137b02f7b774f5871f1a35bd8e7620b0b0e3ac920dee517a89d565a73e87dc` |
+
+The package retains the [sanitized 020 dataset](#hosted-snapshot-from-138ffc2).
+At 00:35 UTC a fresh PostgreSQL 18 restore passed all five checks with
+001–020 present and no roster, source, assignment or observation rows.
+The repository accepted the v18 preparation and rejected stale v17 inputs.
+The producer separately sanitized and validated a synthetic 023 database.
+
+The first hosted 023 capture remains pending. Coordinate the release with
+Junes and use the updated policy after both Backend hosts pass readiness.
+Do not retry older workflows against 023. Keep hosted controls disabled.
+
 ### Preserve an older Docker volume
 
 Docker state is tied to both the package version and the manifest hash.
-To keep an earlier volume, start the 020 snapshot in its own directory.
+To keep an earlier volume, start the v18 package in its own directory.
 Run these commands from the repository root in PowerShell 7.4 or later.
 Reuse this directory on subsequent starts.
 
 ```powershell
-$db = ./scripts/LocalDatabase.ps1 -Action Up -StateDirectory .local-e2e/database-138ffc2
+$db = ./scripts/LocalDatabase.ps1 -Action Up -StateDirectory .local-e2e/database-20261220-v18
 ./tests/Run-LocalTests.ps1 -Snapshot -Serve -Configuration Release -DatabaseSettings $db.SettingsPath
 ```
 
-After stopping the hosts, use `./scripts/LocalDatabase.ps1 -Action Stop -StateDirectory .local-e2e/database-138ffc2`
+After stopping the hosts, use `./scripts/LocalDatabase.ps1 -Action Stop -StateDirectory .local-e2e/database-20261220-v18`
 to stop that database and retain its volume.
 
 ### Snapshot policy requirements
