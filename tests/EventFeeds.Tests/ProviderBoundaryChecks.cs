@@ -527,8 +527,8 @@ static class ProviderBoundaryChecks
         var actions = services.GetRequiredService<IActionDescriptorCollectionProvider>().ActionDescriptors.Items.OfType<ControllerActionDescriptor>().ToArray();
         Check(actions.Length > 0, "Provider action inventory cannot be empty");
         var operatorActions = actions.Where(a => a.ControllerName == "JunesOperations").Select(a => a.ActionName).Order(StringComparer.Ordinal);
-        Check(operatorActions.SequenceEqual(["Command", "Commit", "Preview", "Receipt", "Status"]),
-            "Review any changes to the five TV operator actions");
+        Check(operatorActions.SequenceEqual(["ActiveNetworks", "Command", "Commit", "Preview", "Receipt", "Status"]),
+            "Review any changes to the six TV operator actions");
         foreach (var action in actions)
         {
             Check(!action.FilterDescriptors.Any(f => f.Filter is IgnoreAntiforgeryTokenAttribute), "CSRF bypass: " + action.DisplayName);
@@ -538,6 +538,8 @@ static class ProviderBoundaryChecks
                 .SelectMany(c => c.HttpMethods).ToArray() ?? methods;
             Check(methods.Length > 0, "Actions must declare their HTTP methods: " + action.DisplayName);
             var id = action.ControllerName + "." + action.ActionName;
+            if (id == "JunesOperations.ActiveNetworks")
+                Check(methods is ["GET"], "The active network list must remain read-only");
             var auth = action.EndpointMetadata.OfType<IAuthorizeData>().ToArray();
             var anonymous = action.EndpointMetadata.OfType<IAllowAnonymous>().Any();
             if (methods.Any(m => m is not ("GET" or "HEAD" or "OPTIONS" or "TRACE")) && !publicPosts.Contains(id))

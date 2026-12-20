@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Sockets;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -9,6 +11,12 @@ public sealed record OperatorGame(int GameId, int GuideVersion, long ScheduleRev
     DateTimeOffset? ScheduleObservedAt = null, DateTimeOffset? ScheduleUpdatedAt = null);
 public sealed record OperatorReceipt(Guid RequestId, long Version, string Action, bool Halted,
     long RefreshVersion, DateTimeOffset ServerTime);
+public sealed record ActiveNetwork(string Address, DateTimeOffset ExpiresAt)
+{
+    public override string ToString() => nameof(ActiveNetwork);
+}
+public sealed record ActiveNetworkSnapshot(DateTimeOffset ServerTime, ActiveNetwork[] Networks);
+
 public sealed record OperatorStatus(long Version, bool Halted, long RefreshVersion, long CompletedRefresh,
     bool Draining, DateTimeOffset ServerTime, OperatorGame[] Games, bool ApiReady, bool WorkerFresh,
     bool Synchronized, long? AppliedVersion = null, DateTimeOffset? HeartbeatAt = null)
@@ -109,6 +117,37 @@ public static class OperatorContracts
         receipt.RequestId != Guid.Empty && receipt.Version is > 0 and <= MaxVersion && receipt.RefreshVersion >= 0 &&
         receipt.ServerTime != default && receipt.Action is "markDelayed" or "editSlot" or "adjustSchedule"
             or "refresh" or "halt" or "resume";
+
+    internal static bool Valid(ActiveNetworkSnapshot snapshot)
+    {
+        if (snapshot.ServerTime == default || snapshot.Networks is not { Length: <= 2048 }) return false;
+        string? previous = null;
+        foreach (var network in snapshot.Networks)
+        {
+            // Validate the whole snapshot before dropping rows that expired in transit.
+            // Strict ordinal order also rejects duplicates without a second address set.
+            if (network is null || network.ExpiresAt <= snapshot.ServerTime ||
+                network.ExpiresAt - snapshot.ServerTime > TimeSpan.FromMinutes(5) ||
+                string.CompareOrdinal(previous, network.Address) >= 0 || !ValidAddress(network.Address))
+                return false;
+            previous = network.Address;
+        }
+        return true;
+    }
+
+    private static bool ValidAddress(string address)
+    {
+        if (address is not { Length: > 0 and <= 45 } || address.Contains('%') ||
+            !IPAddress.TryParse(address, out var ip) || ip.ToString() != address ||
+            ip.IsIPv4MappedToIPv6 || IPAddress.IsLoopback(ip)) return false;
+
+        // Junes owns ingress classification. Refuse accidental internal addresses here too.
+        if (ip.AddressFamily == AddressFamily.InterNetworkV6)
+            return !ip.Equals(IPAddress.IPv6Any) && !ip.IsIPv6LinkLocal && !ip.IsIPv6UniqueLocal &&
+                !ip.IsIPv6Multicast && !ip.IsIPv6SiteLocal;
+        return ip.GetAddressBytes() is not ([0 or 10 or >= 224, ..] or [169, 254, ..] or
+            [172, >= 16 and <= 31, ..] or [192, 168, ..] or [100, >= 64 and <= 127, ..]);
+    }
 
     private static bool Window(OperatorWindow window) => window is not null && window.AiringId != Guid.Empty &&
         window.ProgramId != Guid.Empty && window.StartsAt != default && window.StartsAt < window.EndsAt;

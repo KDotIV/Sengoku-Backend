@@ -13,6 +13,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Sengoku.Observability;
+using SengokuProvider.API;
 using SengokuProvider.API.Controllers;
 using SengokuProvider.Library.Configurations;
 using SengokuProvider.Library.Services.Broadcasts;
@@ -22,6 +23,9 @@ static class JunesOperationsChecks
     private const string OperatorOrigin = "https://battleledger.io";
     private const string AccountOrigin = "https://account.example.test";
     private const string OperationsPath = "/api/admin/junes/operations/";
+    private const string NetworksPath = "active-networks";
+    private const string SampleV4 = "192.0.2.25";
+    private const string SampleV6 = "2001:db8::1";
     private const string Gateway = "synthetic-server-only-operations-credential";
     private const string RequestId = "731dcc18-cab1-4310-98ff-b11dc5a20ce0";
     private const string ReceiptPath = "receipts/" + RequestId;
@@ -43,12 +47,13 @@ static class JunesOperationsChecks
     public static async Task Run()
     {
         await Verify(enabled: false);
+        await Verify(enabled: true, liveNetworks: false);
         await Verify(enabled: true, allowOperatorOrigin: false);
         await Verify(enabled: true);
-        Console.WriteLine("PASS Junes operations HTTP Admin and origin policies, credentialed CORS, CSRF, private forwarding, strict schedules, receipt recovery and no automatic retries");
+        Console.WriteLine("PASS Junes operations HTTP Admin and origin policies, credentialed CORS, CSRF, private forwarding, expiring networks, strict schedules, receipt recovery and no automatic retries");
     }
 
-    private static async Task Verify(bool enabled, bool allowOperatorOrigin = true)
+    private static async Task Verify(bool enabled, bool allowOperatorOrigin = true, bool liveNetworks = true)
     {
         var builder = WebApplication.CreateBuilder();
         builder.Configuration.Sources.Clear();
@@ -64,6 +69,8 @@ static class JunesOperationsChecks
             builder.Configuration["Junes:Operations:Enabled"] = "true";
             builder.Configuration["Junes:Operations:OperatorAliasKey"] = new string('a', 64);
         }
+        if (liveNetworks)
+            builder.Configuration["Junes:Operations:LiveNetworksEnabled"] = "true";
         builder.Logging.ClearProviders();
         var audit = new AdminAuditCapture(typeof(JunesOperationsService), 8402);
         builder.Logging.AddProvider(audit);
@@ -81,7 +88,9 @@ static class JunesOperationsChecks
         await using var app = builder.Build();
         app.Use((context, next) => { context.Request.Scheme = "https"; return next(context); });
         app.UseRouting();
+        app.UseMiddleware<OperationMiddleware>();
         app.UseCors("AccountFrontend");
+        app.UseOperatorNoStore();
         app.UseAuthentication();
         app.UseAuthorization();
         app.MapControllers();
@@ -127,7 +136,8 @@ static class JunesOperationsChecks
             bool chunked = false, string[]? origins = null)
         {
             int before = transport.Calls;
-            var method = route.StartsWith("receipts/") || route == "status" ? HttpMethod.Get : HttpMethod.Post;
+            bool networks = route == NetworksPath || route.StartsWith(NetworksPath + "?", StringComparison.Ordinal);
+            var method = route.StartsWith("receipts/") || route == "status" || networks ? HttpMethod.Get : HttpMethod.Post;
             using var request = new HttpRequestMessage(method, OperationsPath + route);
             origins ??= [OperatorOrigin];
             if (origins.Length > 0)
@@ -153,15 +163,19 @@ static class JunesOperationsChecks
             Check(transport.Calls == before + (forwarded ? 1 : 0), $"{route} forwarded an unexpected number of times");
             if (forwarded)
                 Check(transport.Path == "/internal/v1/operations/" + route && transport.Method == method, "Unexpected Junes destination or method");
-            if (response.IsSuccessStatusCode)
+            if (response.IsSuccessStatusCode || networks)
                 Check(response.Headers.CacheControl?.NoStore == true, "Operator data must never be cached");
             var raw = await response.Content.ReadAsStringAsync();
+            if (networks && !response.IsSuccessStatusCode)
+                Check(!raw.Contains(SampleV4) && !raw.Contains(SampleV6), "Network errors must never contain addresses");
             Check(!raw.Contains(Gateway) && !raw.Contains(Reason) && !raw.Contains("private-gateway-detail") &&
                 !raw.Contains("forged_actor") && !raw.Contains("forged_key"), "Private data leaked in a Provider response");
             return raw;
         }
 
         var admin = await Csrf("Admin");
+        if (!enabled || !liveNetworks)
+            await Expect(HttpStatusCode.ServiceUnavailable, NetworksPath);
         if (!enabled)
         {
             await Expect(HttpStatusCode.ServiceUnavailable, "status");
@@ -185,6 +199,7 @@ static class JunesOperationsChecks
         foreach (var origin in new[] { OperatorOrigin, AccountOrigin })
         {
             await Preflight("status", HttpMethod.Get, origin);
+            await Preflight(NetworksPath, HttpMethod.Get, origin);
             await Preflight(ReceiptPath, HttpMethod.Get, origin);
             foreach (var (route, _) in posts)
                 await Preflight(route, HttpMethod.Post, origin);
@@ -201,6 +216,7 @@ static class JunesOperationsChecks
         foreach (var origins in deniedOrigins)
         {
             await Expect(HttpStatusCode.Forbidden, "status", origins: origins);
+            await Expect(HttpStatusCode.Forbidden, NetworksPath, origins: origins);
             await Expect(HttpStatusCode.Forbidden, ReceiptPath, origins: origins);
             foreach (var (route, valid) in posts)
                 await Expect(HttpStatusCode.Forbidden, route, valid, csrf: admin, origins: origins);
@@ -219,6 +235,8 @@ static class JunesOperationsChecks
         {
             var denied = role is null or "Revoked" ? HttpStatusCode.Unauthorized : HttpStatusCode.Forbidden;
             await Expect(denied, "status", role: role);
+            await Expect(denied, NetworksPath, role: role);
+            await Expect(denied, NetworksPath + "?filter=forged", "{}", role: role);
             await Expect(denied, ReceiptPath, role: role);
             await Expect(denied, "receipts/invalid", role: role);
             foreach (var (route, valid) in posts)
@@ -270,6 +288,26 @@ static class JunesOperationsChecks
         Check(read["version"]!.GetValue<long>() == 0 && !read["halted"]!.GetValue<bool>() &&
             read["games"]![0]!["canMarkDelayed"]!.GetValue<bool>(), "Status must preserve legitimate zero, false and eligibility");
         var actor = transport.Actor;
+        if (!liveNetworks)
+        {
+            await app.StopAsync();
+            return;
+        }
+
+        await Expect(HttpStatusCode.BadRequest, NetworksPath + "?filter=forged");
+        await Expect(HttpStatusCode.BadRequest, NetworksPath, "{}");
+        await Expect(HttpStatusCode.BadRequest, NetworksPath, "{}", chunked: true);
+        await VerifyNetworkResponses(transport, expected => Expect(expected, NetworksPath, forwarded: true));
+        Check(transport.Actor == actor && transport.Forwarded == null, "Network reads use the trusted alias and forward no body");
+        Check(audit.Entries.Count == 0 && !decisions.Items.Any(item => item.Title == "JunesOperatorDecision"),
+            "A network read cannot record an operator decision");
+        var networkEvents = decisions.Items.Where(item => item.Title == "JunesOperations.ActiveNetworks").ToArray();
+        Check(networkEvents.Any(item => item.IsFinal && item.Status == "Succeeded") &&
+            networkEvents.Any(item => item.IsFinal && item.Status == "Failed"), "Network HTTP results must reach operation telemetry");
+        var telemetry = JsonSerializer.Serialize(decisions.Items);
+        Check(!new[] { SampleV4, SampleV6, Gateway, actor!, "private-gateway-detail" }.Any(telemetry.Contains),
+            "Operation telemetry must omit addresses, gateway details and operator aliases");
+
         var global = JsonNode.Parse(status)!.AsObject();
         global["latest"] = JsonNode.Parse(Receipt);
         transport.Body = global.ToJsonString();
@@ -381,6 +419,75 @@ static class JunesOperationsChecks
         await app.StopAsync();
     }
 
+    private static async Task VerifyNetworkResponses(GatewayHandler transport, Func<HttpStatusCode, Task<string>> read)
+    {
+        static string Snapshot(DateTimeOffset serverTime, params object?[] networks) =>
+            JsonSerializer.Serialize(new { serverTime, networks });
+
+        var stamp = DateTimeOffset.FromUnixTimeMilliseconds(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()).AddSeconds(-2);
+        var v4 = new { address = SampleV4, expiresAt = stamp.AddMinutes(5) };
+        var v6 = new { address = SampleV6, expiresAt = stamp.AddMinutes(3) };
+        var elapsed = new { address = "192.0.2.10", expiresAt = stamp.AddSeconds(1) };
+        transport.Body = Snapshot(stamp, elapsed, v4, v6);
+        var result = JsonNode.Parse(await read(HttpStatusCode.OK))!.AsObject();
+        var rows = result["networks"]!.AsArray();
+        Check(result.Count == 2 && result["serverTime"] != null && rows.Count == 2 &&
+            rows[0]!.AsObject().Count == 2 && rows[0]!["address"]!.GetValue<string>() == SampleV4 &&
+            rows[0]!["expiresAt"]!.GetValue<DateTimeOffset>() == v4.expiresAt &&
+            rows[1]!["address"]!.GetValue<string>() == SampleV6 &&
+            rows[1]!["expiresAt"]!.GetValue<DateTimeOffset>() == v6.expiresAt,
+            "Return only unexpired, canonical addresses with their original deadlines");
+        transport.Body = Snapshot(stamp);
+        Check(JsonNode.Parse(await read(HttpStatusCode.OK))!["networks"]!.AsArray().Count == 0,
+            "A fresh empty result cannot reuse previously returned addresses");
+
+        var batch = Enumerable.Range(1, 2049).Select(index => v6 with { address = $"2001:db8::{index:x}" })
+            .OrderBy(row => row.address, StringComparer.Ordinal).ToArray();
+        transport.Body = Snapshot(stamp, batch[..2048]);
+        Check(JsonNode.Parse(await read(HttpStatusCode.OK))!["networks"]!.AsArray().Count == 2048,
+            "The maximum bounded result cannot be truncated");
+        foreach (var invalid in new[]
+        {
+            Snapshot(stamp, batch), Snapshot(stamp, v4, v4), Snapshot(stamp, v6, v4), Snapshot(stamp, v4, null),
+            Snapshot(stamp, v4 with { expiresAt = stamp }), Snapshot(stamp, v4 with { expiresAt = stamp.AddMilliseconds(300001) }),
+            Snapshot(stamp.AddMinutes(-1), v6), Snapshot(stamp.AddMinutes(1), v6),
+            Snapshot(stamp, new { v4.address }), Snapshot(stamp, new { v4.address, v4.expiresAt, label = "private-gateway-detail" }),
+            Snapshot(stamp, v4).Replace("\"address\":", "\"address\":\"192.0.2.1\",\"address\":"),
+            Snapshot(stamp, v4 with { expiresAt = v4.expiresAt.ToOffset(TimeSpan.FromHours(1)) }),
+            Snapshot(stamp, v4) + new string(' ', 256 * 1024)
+        })
+        {
+            transport.Body = invalid;
+            await read(HttpStatusCode.BadGateway);
+        }
+        foreach (var address in new[] { "private-gateway-detail", "192.0.2.25:443", "192.0.2.025", "3221226009",
+            "::ffff:192.0.2.25", "2001:0DB8::1", "2001:db8::1%3", "[2001:db8::1]",
+            "127.0.0.1", "10.0.0.1", "192.168.1.1", "0.0.0.0", "::", "::1", "fd00::1", "fe80::1" })
+        {
+            transport.Body = Snapshot(stamp, v4 with { address = address });
+            await read(HttpStatusCode.BadGateway);
+        }
+        transport.Body = Snapshot(stamp, v4);
+        transport.StreamedBody = new StreamedReply(Encoding.UTF8.GetBytes(transport.Body + new string(' ', 256 * 1024)));
+        await read(HttpStatusCode.BadGateway);
+        transport.StreamedBody = new StreamedReply(null);
+        await read(HttpStatusCode.GatewayTimeout);
+        transport.StreamedBody = null;
+        transport.NoStore = false;
+        await read(HttpStatusCode.BadGateway);
+        transport.NoStore = true;
+        foreach (var code in new[] { HttpStatusCode.NotFound, HttpStatusCode.Unauthorized, HttpStatusCode.Forbidden,
+            HttpStatusCode.Redirect, HttpStatusCode.ServiceUnavailable })
+        {
+            transport.Status = code;
+            await read(HttpStatusCode.ServiceUnavailable);
+        }
+        transport.Status = HttpStatusCode.OK;
+        transport.Timeout = true;
+        await read(HttpStatusCode.GatewayTimeout);
+        transport.Timeout = false;
+    }
+
     private static void CheckCors(HttpResponseMessage response, string? allowedOrigin)
     {
         var headers = response.Headers;
@@ -404,6 +511,19 @@ static class JunesOperationsChecks
         if (!condition) throw new Exception(message);
     }
 
+    // Exercise the byte limit and timeout after headers, without a declared Content-Length.
+    private sealed class StreamedReply(byte[]? payload) : HttpContent
+    {
+        protected override bool TryComputeLength(out long length)
+        {
+            length = 0;
+            return false;
+        }
+
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) =>
+            payload is null ? Task.FromCanceled(new CancellationToken(true)) : stream.WriteAsync(payload).AsTask();
+    }
+
     private sealed class GatewayHandler : HttpMessageHandler
     {
         public int Calls;
@@ -413,6 +533,8 @@ static class JunesOperationsChecks
         public HttpStatusCode Status = HttpStatusCode.OK;
         public string Body = "{}";
         public bool Timeout;
+        public bool NoStore = true;
+        public HttpContent? StreamedBody;
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -425,12 +547,18 @@ static class JunesOperationsChecks
                 Actor.Length <= 128 && Actor[3..].All(char.IsAsciiHexDigit) && Actor.Length >= 35, "Untrusted gateway or operator alias");
             Check(!new[] { "Origin", "Cookie", "Authorization", "X-CSRF-TOKEN", "X-Role", "X-Test-Role" }.Any(request.Headers.Contains),
                 "Unexpected browser header forwarded to Junes");
+            if (request.Method == HttpMethod.Get)
+                Check(request.Content == null, "Read-only operator requests cannot forward a body");
             Forwarded = request.Content == null ? null : JsonNode.Parse(await request.Content.ReadAsStringAsync(ct));
             if (Timeout) throw new TaskCanceledException("private-gateway-detail");
-            return new HttpResponseMessage(Status)
+            var response = new HttpResponseMessage(Status)
             {
-                Content = new StringContent(Status == HttpStatusCode.OK ? Body : "private-gateway-detail", Encoding.UTF8, "application/json")
+                Content = StreamedBody ?? new StringContent(Status == HttpStatusCode.OK ? Body : "private-gateway-detail", Encoding.UTF8, "application/json")
             };
+            if (StreamedBody != null) response.Content.Headers.ContentType = new("application/json");
+            if (NoStore && Path.EndsWith("/" + NetworksPath, StringComparison.Ordinal))
+                response.Headers.CacheControl = new() { NoStore = true };
+            return response;
         }
     }
 }

@@ -11,13 +11,15 @@ Run one TV operator request against the disposable local Provider and Junes rehe
 .EXAMPLE
 ./scripts/Invoke-LocalTvOperator.ps1 -Action Receipt -RequestId $requestId
 .EXAMPLE
+./scripts/Invoke-LocalTvOperator.ps1 -Action NetworkCheck
+.EXAMPLE
 ./scripts/Invoke-LocalTvOperator.ps1 -Action Preview -File ./changes.json
 .EXAMPLE
 ./scripts/Invoke-LocalTvOperator.ps1 -Action Commit -File ./reviewed.json -ConfirmChange
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('Status','Receipt','Command','Preview','Commit')] [string] $Action = 'Status',
+    [ValidateSet('Status','Receipt','Command','Preview','Commit','NetworkCheck')] [string] $Action = 'Status',
     [guid] $RequestId = [guid]::Empty,
     [string] $File,
     [switch] $ConfirmChange
@@ -35,6 +37,7 @@ if (($Action -eq 'Receipt') -ne $PSBoundParameters.ContainsKey('RequestId') -or
 if ($post -ne $PSBoundParameters.ContainsKey('File')) { throw 'Supply -File for Command, Preview or Commit only.' }
 $route = switch ($Action) {
     Status  { 'status' }
+    NetworkCheck { 'active-networks' }
     Receipt { "receipts/$RequestId" }
     Command { 'commands' }
     Preview { 'adjustments/preview' }
@@ -97,6 +100,19 @@ function Send-LocalTvRequest([string] $Path, [switch] $Post, [string] $Json) {
             if ($Json) { $request.Content = [StringContent]::new($Json, [Text.Encoding]::UTF8, 'application/json') }
         }
         $response = $client.SendAsync($request).GetAwaiter().GetResult()
+        if ($Path -eq '/api/admin/junes/operations/active-networks') {
+            # Only the disposable rehearsal is supported. Do not write addresses to the console or pipeline.
+            if ($response.Headers.CacheControl.NoStore -ne $true) { throw }
+            if ([int] $response.StatusCode -eq 200 -and $response.Content.Headers.ContentType.MediaType -eq 'application/json') {
+                $stream = $response.Content.ReadAsStream()
+                $snapshot = [JsonDocument]::Parse($stream)
+                try {
+                    $count = $snapshot.RootElement.GetProperty('networks').GetArrayLength()
+                    return [pscustomobject]@{ HttpStatus = 200; NoStore = $true; Count = $count }
+                } finally { $snapshot.Dispose() }
+            }
+            throw
+        }
         if (!$response.IsSuccessStatusCode) { throw }
         if ([int] $response.StatusCode -eq 204) { return }
         if ($response.Content.Headers.ContentType.MediaType -ne 'application/json') { throw }

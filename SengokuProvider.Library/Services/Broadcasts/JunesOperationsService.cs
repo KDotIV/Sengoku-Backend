@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Json;
@@ -15,6 +16,7 @@ namespace SengokuProvider.Library.Services.Broadcasts;
 public sealed class JunesOperationsOptions
 {
     public bool Enabled { get; set; }
+    public bool LiveNetworksEnabled { get; set; }
     public string? OperatorAliasKey { get; set; }
 
     internal bool IsValid(JunesVipOptions gateway) => !Enabled ||
@@ -32,6 +34,8 @@ public sealed class JunesOperationsService(IHttpClientFactory clients, IOptions<
     IOptions<JunesOperationsOptions> operations, ILogger<JunesOperationsService> logger, OperationLogger audit)
 {
     private const int ResponseLimit = 1024 * 1024;
+    private const int NetworkResponseLimit = 256 * 1024;
+    private const string NetworksRoute = "active-networks";
     private const string Root = "internal/v1/operations/";
     private static readonly EventId Reviewed = new(8402, "JunesOperatorDecision");
 
@@ -40,6 +44,24 @@ public sealed class JunesOperationsService(IHttpClientFactory clients, IOptions<
         var actor = Resolve(user);
         var status = await SendAsync<OperatorStatus>(actor, "status", null, ct);
         return OperatorContracts.Valid(status) ? status : throw InvalidResponse();
+    }
+
+    public async Task<ActiveNetworkSnapshot> ActiveNetworksAsync(ClaimsPrincipal user, CancellationToken ct)
+    {
+        var actor = Resolve(user);
+        if (!operations.Value.LiveNetworksEnabled)
+            throw new JunesOperationsException(503, "Live network access is disabled.");
+
+        var started = Stopwatch.GetTimestamp();
+        var snapshot = await SendAsync<ActiveNetworkSnapshot>(actor, NetworksRoute, null, ct);
+        var age = DateTimeOffset.UtcNow - snapshot.ServerTime;
+        if (age > TimeSpan.FromSeconds(10) || age < TimeSpan.FromSeconds(-2) || !OperatorContracts.Valid(snapshot))
+            throw new JunesOperationsException(502, "Invalid live network response.");
+
+        // A slow hop or a small clock difference must never extend the source's expiry.
+        var elapsed = Stopwatch.GetElapsedTime(started);
+        var cutoff = age > elapsed ? age : elapsed;
+        return snapshot with { Networks = snapshot.Networks.Where(n => n.ExpiresAt - snapshot.ServerTime > cutoff).ToArray() };
     }
 
     public async Task<OperatorReceipt> ReceiptAsync(ClaimsPrincipal user, string? requestId, CancellationToken ct)
@@ -125,6 +147,9 @@ public sealed class JunesOperationsService(IHttpClientFactory clients, IOptions<
         using var client = clients.CreateClient("JunesOperations");
         using var request = new HttpRequestMessage(body == null ? HttpMethod.Get : HttpMethod.Post,
             new Uri(new Uri(config.BaseUrl!), Root + route));
+        bool networks = route == NetworksRoute;
+        int limit = networks ? NetworkResponseLimit : ResponseLimit;
+        if (networks) request.Headers.CacheControl = new() { NoStore = true, NoCache = true };
         request.Headers.Add("X-Junes-Admin-Key", config.GatewayKey);
         request.Headers.Add("X-Junes-Operator-Id", actor.Alias);
         if (body != null) request.Content = JsonContent.Create(body, body.GetType(), options: OperatorContracts.Json);
@@ -133,6 +158,8 @@ public sealed class JunesOperationsService(IHttpClientFactory clients, IOptions<
         {
             // One call, including for a lost acknowledgement. Recovery is always an explicit read.
             using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
+            if (networks && response.StatusCode != HttpStatusCode.OK)
+                throw new JunesOperationsException(503, "Live network data is unavailable.");
             switch (response.StatusCode)
             {
                 case HttpStatusCode.OK:
@@ -147,12 +174,13 @@ public sealed class JunesOperationsService(IHttpClientFactory clients, IOptions<
                     logger.LogWarning("TV controls received upstream HTTP {Status}", (int)response.StatusCode);
                     throw Unavailable();
             }
-            if (response.Content.Headers.ContentLength > ResponseLimit ||
+            if ((networks && response.Headers.CacheControl?.NoStore != true) ||
+                response.Content.Headers.ContentLength > limit ||
                 !string.Equals(response.Content.Headers.ContentType?.MediaType, "application/json", StringComparison.OrdinalIgnoreCase))
                 throw InvalidResponse();
-            await response.Content.LoadIntoBufferAsync(ResponseLimit, deadline.Token);
-            var json = await response.Content.ReadAsByteArrayAsync(deadline.Token);
-            return JsonSerializer.Deserialize<T>(json, OperatorContracts.Json) ?? throw InvalidResponse();
+            await response.Content.LoadIntoBufferAsync(limit, deadline.Token);
+            using var json = await response.Content.ReadAsStreamAsync(deadline.Token);
+            return await OperatorContracts.ReadAsync<T>(json, deadline.Token);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {

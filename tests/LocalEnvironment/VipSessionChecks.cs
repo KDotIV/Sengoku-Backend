@@ -45,9 +45,9 @@ internal sealed class VipSessionChecks : HttpMessageHandler
                 }
                 using var read = await client.GetAsync(Route);
                 Check(read.StatusCode == expected && calls == before, "Denied sessions must never reach Junes");
-                foreach (var path in new[] { "status", "receipts/invalid", "commands", "adjustments/preview", "adjustments/commit" })
+                foreach (var path in new[] { "status", "active-networks", "receipts/invalid", "commands", "adjustments/preview", "adjustments/commit" })
                 {
-                    using var result = path is "status" or "receipts/invalid"
+                    using var result = path is "status" or "active-networks" or "receipts/invalid"
                         ? await client.GetAsync(OperatorRoute + path)
                         : await client.PostAsync(OperatorRoute + path, new StringContent("{", Encoding.UTF8, "application/json"));
                     Check(result.StatusCode == expected && result.Headers.CacheControl?.NoStore == true,
@@ -82,6 +82,9 @@ internal sealed class VipSessionChecks : HttpMessageHandler
         using (var status = await admin.GetAsync(OperatorRoute + "status"))
             Check(status.StatusCode == HttpStatusCode.ServiceUnavailable,
                 "A real VIP administrator cannot activate unconfigured TV controls");
+        using (var networks = await admin.GetAsync(OperatorRoute + "active-networks"))
+            Check(networks.StatusCode == HttpStatusCode.ServiceUnavailable && networks.Headers.CacheControl?.NoStore == true,
+                "A real Admin login alone cannot enable network access");
         var session = adminCookies.GetCookies(address)[SessionAuthenticationHandler.CookieName]!;
         Check(session.Secure && session.HttpOnly, "Real secure session cookie required");
         var replay = session.Value;

@@ -35,6 +35,17 @@ public static class ProviderApplication
         app.UseSwaggerUI();
         app.UseCors("AccountFrontend");
         app.UseHttpsRedirection();
+        app.UseOperatorNoStore();
+        app.UseAuthentication();
+        app.UseRateLimiter();
+        app.UseAuthorization();
+        app.MapControllers();
+        app.MapProviderReadiness();
+        return app;
+    }
+
+    public static void UseOperatorNoStore(this WebApplication app)
+    {
         // Include challenges, CSRF failures and actor-scoped receipt misses.
         app.Use((context, next) =>
         {
@@ -42,11 +53,5 @@ public static class ProviderApplication
                 context.Response.Headers.CacheControl = "no-store";
             return next(context);
         });
-        app.UseAuthentication();
-        app.UseRateLimiter();
-        app.UseAuthorization();
-        app.MapControllers();
-        app.MapProviderReadiness();
-        return app;
     }
 }
