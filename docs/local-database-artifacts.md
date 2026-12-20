@@ -1137,9 +1137,9 @@ The v18 tests also passed on synthetic 018, 019, 020 and thirteen earlier
 schema profiles. The grant rehearsal verified rollback after a simulated
 failure, recovery from partial grants and a repeat with zero new grants.
 
-**Published and pinned.** The [repository pin](../dev/local-database.lock.json)
-selects `sengoku-local-database` version `1.0.0-qa.20261220.1` in the private
-Azure DevOps feed. The policy is `qa-schema-20261220-junes23-v18`.
+**Policy package.** PR #42 used `sengoku-local-database` version
+`1.0.0-qa.20261220.1` from the private Azure DevOps feed to introduce
+`qa-schema-20261220-junes23-v18`.
 At 00:34 UTC a fresh download matched all 25 files. A clean import loaded
 20 SQL assets and both private tools. Only the sanitizer, validator and
 validation evidence changed among the 24 payload files.
@@ -1149,29 +1149,64 @@ validation evidence changed among the 24 payload files.
 | Manifest | `273b1671a2e3131a3ffb7a3df8e12dde11b762e1da8e0f33ee51b457a3dbfdec` |
 | Retained 020 dump | `ff137b02f7b774f5871f1a35bd8e7620b0b0e3ac920dee517a89d565a73e87dc` |
 
-The package retains the [sanitized 020 dataset](#hosted-snapshot-from-138ffc2).
+The policy package retained the [sanitized 020 dataset](#hosted-snapshot-from-138ffc2).
 At 00:35 UTC a fresh PostgreSQL 18 restore passed all five checks with
 001–020 present and no roster, source, assignment or observation rows.
 The repository accepted the v18 preparation and rejected stale v17 inputs.
 The producer separately sanitized and validated a synthetic 023 database.
 
-The first hosted 023 capture remains pending. Coordinate the release with
-Junes and use the updated policy after both Backend hosts pass readiness.
+### Hosted snapshot from eff98a6
+
+On December 20, 2026, [Dispatcher](https://github.com/KDotIV/Sengoku-Backend/actions/runs/50570123593/job/156041348816)
+and [Provider](https://github.com/KDotIV/Sengoku-Backend/actions/runs/50570123579/job/156041306351)
+passed QA readiness at `eff98a6`. The [release job](https://github.com/KDotIV/Sengoku-Backend/actions/runs/50570805050/job/156043548373)
+captured and sanitized Junes 023, published it to Azure DevOps and verified
+the download at 02:39 UTC. The [repository pin](../dev/local-database.lock.json)
+selects `1.0.0-ci.1797733434.geff98a6a8eabe51296ad1abb1ffb125d3c03edc9`.
+
+An independent download matched the release receipt. Only the dump and
+sanitization evidence changed from the v18 policy package. All 20 SQL
+files and both private tools matched.
+
+| Verified file | SHA-256 |
+| --- | --- |
+| Manifest | `060a16c1d19f8db5299943848354103d8154240fa857db01af66155531399402` |
+| Sanitized snapshot | `fc1ea77003ca560ed76e9b754f05224666409dfce9a21f49fdc50f87eb1ef044` |
+
+A network-isolated PostgreSQL 18 restore passed all five sanitization
+checks and matched all 2,560 reviewed definitions. A separate Docker volume
+retained its restore marker across a restart. Checks before and after restart
+confirmed migrations 001–023, seven enabled triggers, the expected security
+modes and search paths of 22 routines, disabled channels, 17 empty private
+tables and an empty operator edits view. Backend 008 resolved the expected
+Granblue and both SNK Sundays brackets.
+
+The default launcher in a clean copy used all 20 packaged SQL files.
+The working checkout preserved its three local SQL overrides, including
+migration 005. Both starts applied Backend migrations 004–008 and passed
+Provider and Dispatcher readiness, internal key rejection and synthetic
+Admin login and logout with CSRF. Operator status returned HTTP 503 with
+the explicit disabled message.
+
+Both runs returned 14 historical leagues and 324 schedule rows. No league
+was active on the test date. All 14 standings responses correctly reported
+`pending` because sanitization clears scoring publications.
+
 Do not retry older workflows against 023. Keep hosted controls disabled.
 
 ### Preserve an older Docker volume
 
 Docker state is tied to both the package version and the manifest hash.
-To keep an earlier volume, start the v18 package in its own directory.
+To keep an earlier volume, start the 023 dataset in its own directory.
 Run these commands from the repository root in PowerShell 7.4 or later.
 Reuse this directory on subsequent starts.
 
 ```powershell
-$db = ./scripts/LocalDatabase.ps1 -Action Up -StateDirectory .local-e2e/database-20261220-v18
+$db = ./scripts/LocalDatabase.ps1 -Action Up -StateDirectory .local-e2e/database-eff98a6
 ./tests/Run-LocalTests.ps1 -Snapshot -Serve -Configuration Release -DatabaseSettings $db.SettingsPath
 ```
 
-After stopping the hosts, use `./scripts/LocalDatabase.ps1 -Action Stop -StateDirectory .local-e2e/database-20261220-v18`
+After stopping the hosts, use `./scripts/LocalDatabase.ps1 -Action Stop -StateDirectory .local-e2e/database-eff98a6`
 to stop that database and retain its volume.
 
 ### Snapshot policy requirements
