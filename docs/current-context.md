@@ -295,6 +295,13 @@ POSTs also require CSRF. Controls default off. Coordinate both viewer releases,
 audit checks and Worker → API → Provider activation in a quiet window using the
 [operator release gates](tv-fgc-operator-controls.md#service-boundary-and-release-gates).
 
+The December 20 [AUD-04 live network read](tv-fgc-operator-controls.md#live-network-read) is
+a service-only addition, disabled by default. Junes expires each external TV read address after five
+minutes of inactivity. Provider requires the current Admin role and a separate opt-in
+for this GET. The existing hosted schedule controls remain independent. The private workbook
+preview uses aggregate counts only. No Frontend work, hosted collection, workbook publication,
+new database migration or real address lookup is part of this rehearsal.
+
 Bracket format, online region
 and actual completion times are unknown in Backend storage. A stored status
 has no independent observation time. Junes reconciles exact provider evidence

@@ -246,6 +246,8 @@ var dispatcherUrl = Address(dispatcher);
 var providerBuilder = Builder(false, serve ? 7028 : 0);
 providerBuilder.Configuration["Dispatcher:BaseUrl"] = dispatcherUrl;
 localOperator?.Configure(providerBuilder.Configuration);
+if (localOperator != null && args.Contains("--test-live-networks"))
+    providerBuilder.Configuration["Junes:Operations:LiveNetworksEnabled"] = "true";
 await using var provider = ProviderApplication.Build(providerBuilder, services =>
 {
     ExternalOverrides(services);

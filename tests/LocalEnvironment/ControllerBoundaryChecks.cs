@@ -248,6 +248,7 @@ static class ControllerBoundaryChecks
             }
             var historyCount = await db.ExecuteScalarAsync<int>("SELECT count(*) FROM event_feed_deliveries WHERE subscription_id=@adminSubscriptionId", new { adminSubscriptionId });
             await db.ExecuteAsync("UPDATE user_permissions SET user_type=2 WHERE id=@adminId AND user_type=0", new { adminId });
+            await Status(admin, "/api/admin/junes/operations/active-networks", HttpStatusCode.Forbidden);
             await Status(admin, History(adminSubscriptionId), HttpStatusCode.Forbidden);
             await Status(admin, $"/api/event-feeds/subscriptions/{adminSubscriptionId}", HttpStatusCode.OK);
             using (var current = await admin.GetAsync("/api/user/Session"))
@@ -257,6 +258,7 @@ static class ControllerBoundaryChecks
                     "Existing session observes permission removal without relogin");
             }
             await db.ExecuteAsync("DELETE FROM user_permissions WHERE id=@adminId", new { adminId });
+            await Status(admin, "/api/admin/junes/operations/active-networks", HttpStatusCode.Forbidden);
             await Status(admin, History(adminSubscriptionId), HttpStatusCode.Forbidden);
             await db.ExecuteAsync("INSERT INTO user_permissions(id,user_type) VALUES(@adminId,0)", new { adminId });
             await Status(admin, History(adminSubscriptionId), HttpStatusCode.OK);

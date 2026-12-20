@@ -222,9 +222,104 @@ Stop the Backend exercise with Ctrl+C in terminal 2 or remove only its temporary
 `New-Item -ItemType File artifacts/operator-local/stop.request` from the Junes root.
 Discard private drafts after reconciliation.
 
+## Live network read
+
+**AUD-04, disabled by default.** `GET /api/admin/junes/operations/active-networks`
+returns the currently active external TV read addresses to a signed-in Admin.
+It takes no parameters or body. The caller needs the same origin and current
+account checks as status. Provider derives the operator alias and makes a single
+authenticated `GET /internal/v1/operations/active-networks` to Junes.
+This read has a separate switch and never appears in status, receipts or the public
+guides. It cannot change the schedule or renew an address. There is no Frontend change.
+
+Junes observes external addresses on admitted TV reads, including failed reads.
+Shared networks can represent several people. A changing address can represent
+the same person more than once. Prefetches and probes can register without playback.
+Junes keeps one live entry per address in process memory. A new admission refreshes
+that entry for five minutes. Expired entries are excluded on read and swept when idle.
+A restart discards the list. There is no historical lookup.
+
+A successful response has exactly two fields, `serverTime` and `networks`. Each row
+contains only `address` (canonical IPv4 or IPv6) and `expiresAt` (UTC). A valid empty
+array means no eligible addresses. Both hops require `Cache-Control: no-store`.
+The service rejects duplicates, out-of-order rows, stale timestamps, unknown fields,
+more than 2,048 rows or a response over 256 KiB. Provider removes entries that
+expired in transit. Clients must discard expired rows and clear results when
+access ends. A server cannot retract a response a client already saved.
+Never record bodies, addresses or lookup values in URLs, logs, telemetry, exports or
+screenshots. Normal request telemetry can record access and HTTP outcome.
+
+| HTTP | Meaning for this read |
+| --- | --- |
+| 400 | Remove the query string or request body. |
+| 401 / 403 | Check the session, current Admin role and exact allowed origin. |
+| 502 | Provider rejected invalid or stale data. |
+| 503 | Disabled, warming, incomplete, over capacity or upstream unavailable. |
+| 504 | The gateway timed out. |
+
+Treat failures as unavailable. Do not reuse an old result or infer zero.
+The independent private workbook consumes only Junes aggregate minute reports.
+Its active count covers five complete minutes with an ingestion delay. Peak is the
+highest complete five-minute count today. Day and Monday–Sunday week totals use
+independent Eastern calendar counts. These measures can differ from the live GET.
+Existing infrastructure access logs have separate retention settings. This feature
+does not read them or change those settings.
+
+### Local rehearsal
+
+Use the isolated Junes Development fixture with `OperatorControls:Enabled`,
+`NetworkActivity:Enabled` and `NetworkActivity:AdminListEnabled`. The rehearsal
+requires a loopback listener and caller. It cannot verify hosted topology.
+Add `-TestLiveNetworks` to the disposable Provider startup command above. This opts
+the fixture into `Junes:Operations:LiveNetworksEnabled`, which otherwise defaults
+to false even when schedule controls are enabled. No QA database or Azure access is needed.
+
+```powershell
+./scripts/Invoke-LocalTvOperator.ps1 -Action NetworkCheck
+```
+
+The helper signs in to loopback, verifies the Admin session, performs one GET and
+signs out. It prints only the status, cache check and count. Expect HTTP 503 during
+the first five minutes. Run it again after warm-up. In a loopback-only exercise,
+expect HTTP 200 and a count of zero. Synthetic nonempty responses are covered in
+`JunesOperationsChecks`. Follow the shutdown steps above. Keep hosted activation
+separate pending review of trustworthy ingress, single-instance coverage, access
+and data handling. A Provider flag alone cannot enable a hosted list.
+
+### QA release sequence
+
+1. Deploy Provider and Dispatcher together with the live list still disabled.
+   Verify the same revision on both hosts and a completed sanitized snapshot.
+   Existing schedule controls and the VIP editor stay independent.
+2. Coordinate Junes' single-instance and overlap checks, trusted ingress, HTTP log
+   retention and tracing review before activation. Avoid concurrent restarts.
+   Stop if Junes cannot establish complete coverage or a quiet window.
+3. After Junes verifies the gateway and the aggregate feed, enable only the Provider
+   live-read switch in the agreed window. Check readiness and denial without reading
+   a real list. The existing Admin status check does not validate list availability.
+   Keep the private workbook restricted to the four count metrics.
+4. An authorized operator must use the current Admin session and exact BattleLedger
+   origin. The local helper cannot access QA. Do not relax the origin restriction
+   or send private responses through a history-saving client. To suspend list
+   access, disable only the Provider live-read switch and coordinate stopping the
+   in-memory list with Junes. Leave the independent schedule switches intact.
+
+### December 20 local verification
+
+The disposable PostgreSQL 18 Provider and Junes schema 023 fixture used pinned
+loopback HTTPS and a synthetic signed-in Admin. The first read returned HTTP 503
+during warm-up. At 13:49:46 UTC the same route returned HTTP 200 with `no-store`
+and an empty list, as expected with only loopback traffic. Nonempty IPv4 and IPv6
+responses were tested separately with synthetic inputs at both service boundaries.
+Junes verified expiry and renewal. Provider verified role and session removal,
+expired rows in transit, invalid snapshots, response bounds and telemetry exclusion.
+All six Backend regression suites, 63 release automation checks and isolated
+database and HTTPS checks passed. The workbook preview passed offline schema and
+KQL analysis. No hosted query, collection or publication was part of the rehearsal.
+
 ## Service boundary and release gates
 
-- All five hosted routes under `/api/admin/junes/operations` require a current Admin
+- All routes under `/api/admin/junes/operations` require a current Admin
   session and exactly one `Origin: https://battleledger.io`. That origin must also be in
   `Authentication:AllowedOrigins`. Other account origins retain their existing account
   access. They receive no credentialed operator CORS grant. Provider rejects an otherwise

@@ -9,9 +9,13 @@ param(
     [switch] $Serve,
     [switch] $Snapshot,
     [switch] $NoBuild,
-    [string] $JunesOperatorConnection
+    [string] $JunesOperatorConnection,
+    [switch] $TestLiveNetworks
 )
 $ErrorActionPreference = 'Stop'
+if ($TestLiveNetworks -and !$JunesOperatorConnection) {
+    throw 'A disposable Junes operator connection is required to rehearse live network reads.'
+}
 if ($PSBoundParameters.ContainsKey('JunesOperatorConnection')) {
     if (!$Serve -or $Snapshot -or $DatabaseSettings -or $DatabaseRuntime -ne 'Docker' -or $LiveStartggSettings) {
         throw 'The local Junes operator exercise requires -Serve, a disposable Docker database and synthetic Start.gg.'
@@ -142,6 +146,7 @@ try {
     $arguments = @('run','--project','tests/LocalEnvironment/LocalEnvironment.csproj','--configuration',$Configuration,'--no-build','--no-launch-profile','--',$DatabaseSettings)
     if ($Serve) { $arguments += '--serve' }
     if ($JunesOperatorConnection) { $arguments += @('--junes-operator-connection', $JunesOperatorConnection) }
+    if ($TestLiveNetworks) { $arguments += '--test-live-networks' }
     if ($Snapshot) { $arguments += '--snapshot' }
     if ($LiveStartggSettings) { $arguments += @('--live-startgg-settings', $LiveStartggSettings) }
     & dotnet @arguments

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Cors;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Mvc;
 using SengokuProvider.Library.Configurations;
 using SengokuProvider.Library.Models.Broadcasts;
@@ -19,6 +20,15 @@ public sealed class JunesOperationsController(JunesOperationsService service) : 
     [HttpGet("status")]
     public Task<IActionResult> Status(CancellationToken ct) =>
         Handle(() => service.StatusAsync(User, ct));
+
+    [HttpGet("active-networks")]
+    public Task<IActionResult> ActiveNetworks(CancellationToken ct) =>
+        Handle(() =>
+        {
+            if (Request.QueryString.HasValue || HttpContext.Features.Get<IHttpRequestBodyDetectionFeature>()?.CanHaveBody == true)
+                throw new JunesOperationsException(400, "This read accepts no parameters or body.");
+            return service.ActiveNetworksAsync(User, ct);
+        });
 
     [HttpGet("receipts/{requestId?}")]
     public Task<IActionResult> Receipt([FromRoute] string? requestId, CancellationToken ct) =>
