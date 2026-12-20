@@ -83,7 +83,7 @@ passed hosted regression, synthetic session-handoff and CodeQL checks. The priva
 database job was skipped for the PR; isolated Docker/PostgreSQL/HTTPS passed locally.
 
 Local database scaffolding uses a persistent PostgreSQL 18 Docker volume backed by the
-[pinned private Azure package](local-database-artifacts.md#hosted-snapshot-from-eff98a6). Tests use fresh databases and the same
+[pinned private Azure package](local-database-artifacts.md#hosted-snapshot-from-0393072). Tests use fresh databases and the same
 artifact's SQL assets. Scaffold commit `69323d4` and scoring commit `99e7e06` are on
 master; both revisions passed hosted checks and matching QA deployments. The
 [one-time bootstrap](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47724015248)
@@ -277,12 +277,14 @@ On December 20 the dedicated QA reader verified 88 tables and 14 sequences
 after the owner granted three scoped reads.
 
 [PR #42](https://github.com/KDotIV/Sengoku-Backend/pull/42) deployed both QA hosts at
-`eff98a6` with the [reviewed v18 policy](local-database-artifacts.md#junes-023-snapshot-policy).
-The [repository pin](../dev/local-database.lock.json) now selects the
-[sanitized Junes 023 dataset](local-database-artifacts.md#hosted-snapshot-from-eff98a6)
+`eff98a6` with the [reviewed v18 policy](local-database-artifacts.md#junes-023-snapshot-policy)
+and produced the [first 023 dataset](local-database-artifacts.md#hosted-snapshot-from-eff98a6).
+[PR #43](https://github.com/KDotIV/Sengoku-Backend/pull/43) deployed both hosts at
+`0393072`. The [repository pin](../dev/local-database.lock.json) selects the
+[fresh Junes 023 snapshot](local-database-artifacts.md#hosted-snapshot-from-0393072)
 from that release. A local PostgreSQL 18 restore passed all five validation
-checks and retained the same dataset across a Docker restart. Keep older
-workflows from capturing QA.
+checks. Use a [separate state directory](local-database-artifacts.md#preserve-an-older-docker-volume)
+to keep earlier volumes. Keep older workflows from capturing QA.
 
 The [TV_FGC operator workflow](tv-fgc-operator-controls.md) uses a separate synthetic
 Junes fixture. Provider owns session, Admin, CSRF, alias and audit handling. Junes owns
