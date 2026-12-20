@@ -1161,8 +1161,8 @@ On December 20, 2026, [Dispatcher](https://github.com/KDotIV/Sengoku-Backend/act
 and [Provider](https://github.com/KDotIV/Sengoku-Backend/actions/runs/50570123579/job/156041306351)
 passed QA readiness at `eff98a6`. The [release job](https://github.com/KDotIV/Sengoku-Backend/actions/runs/50570805050/job/156043548373)
 captured and sanitized Junes 023, published it to Azure DevOps and verified
-the download at 02:39 UTC. The [repository pin](../dev/local-database.lock.json)
-selects `1.0.0-ci.1797733434.geff98a6a8eabe51296ad1abb1ffb125d3c03edc9`.
+the download at 02:39 UTC. The first 023 release was
+`1.0.0-ci.1797733434.geff98a6a8eabe51296ad1abb1ffb125d3c03edc9`.
 
 An independent download matched the release receipt. Only the dump and
 sanitization evidence changed from the v18 policy package. All 20 SQL
@@ -1194,19 +1194,47 @@ was active on the test date. All 14 standings responses correctly reported
 
 Do not retry older workflows against 023. Keep hosted controls disabled.
 
+### Hosted snapshot from 0393072
+
+On December 20, 2026, [Dispatcher](https://github.com/KDotIV/Sengoku-Backend/actions/runs/50576676802/job/156061859191)
+and [Provider](https://github.com/KDotIV/Sengoku-Backend/actions/runs/50576676787/job/156061871163)
+passed QA readiness at the PR #43 merge commit. The [snapshot job](https://github.com/KDotIV/Sengoku-Backend/actions/runs/50577313213/job/156063786925)
+captured fresh Junes 023 data, sanitized it with policy v18 and verified
+the Azure DevOps download at 03:54 UTC. The [repository pin](../dev/local-database.lock.json)
+selects `1.0.0-ci.1797737932.g0393072a29eca2bd1d3f15091b6f1aab046c68ea`.
+
+| Verified file | SHA-256 |
+| --- | --- |
+| Manifest | `dc8b04a565e717e046e88e49420c152e8e447ce561ddc0c49ce784d09631d771` |
+| Sanitized snapshot | `e6b65303ccde3811b063fe9b514fbb911ecd0d210ad1456da5ad6e22089833d9` |
+
+The independent download matched the release receipt. Only the dump and
+sanitization evidence changed from `eff98a6`. An isolated PostgreSQL 18
+restore passed all five checks and matched all 2,560 reviewed definitions.
+The dedicated volume retained its restore marker across a restart.
+Both checks confirmed Junes 001–023, 17 empty private tables, an empty
+operator edits view, disabled channels and the three expected bracket mappings.
+
+The working checkout preserved three local SQL overrides. A clean copy
+started with all 20 packaged SQL files. In both runs, Provider and Dispatcher
+passed readiness, the synthetic Admin signed in and out with CSRF, and
+operator status returned HTTP 503 with the disabled message. The league
+API returned 14 historical leagues and 324 schedule rows. All 14 standings
+responses reported `pending` as expected after sanitization.
+
 ### Preserve an older Docker volume
 
 Docker state is tied to both the package version and the manifest hash.
-To keep an earlier volume, start the 023 dataset in its own directory.
+The two 023 releases need separate directories to keep both volumes.
 Run these commands from the repository root in PowerShell 7.4 or later.
 Reuse this directory on subsequent starts.
 
 ```powershell
-$db = ./scripts/LocalDatabase.ps1 -Action Up -StateDirectory .local-e2e/database-eff98a6
+$db = ./scripts/LocalDatabase.ps1 -Action Up -StateDirectory .local-e2e/database-0393072
 ./tests/Run-LocalTests.ps1 -Snapshot -Serve -Configuration Release -DatabaseSettings $db.SettingsPath
 ```
 
-After stopping the hosts, use `./scripts/LocalDatabase.ps1 -Action Stop -StateDirectory .local-e2e/database-eff98a6`
+After stopping the hosts, use `./scripts/LocalDatabase.ps1 -Action Stop -StateDirectory .local-e2e/database-0393072`
 to stop that database and retain its volume.
 
 ### Snapshot policy requirements
