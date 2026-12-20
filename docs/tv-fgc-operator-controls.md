@@ -317,6 +317,21 @@ All six Backend regression suites, 63 release automation checks and isolated
 database and HTTPS checks passed. The workbook preview passed offline schema and
 KQL analysis. No hosted query, collection or publication was part of the rehearsal.
 
+### December 20 QA verification
+
+After the [PR #46 snapshot](local-database-artifacts.md#hosted-snapshot-from-53f0676),
+Junes enabled network monitoring and the live list on the single QA API
+instance. Provider enabled the Admin read after the first complete five-minute
+sample. Both Backend hosts remained ready on `53f0676`. The signed-out check
+returned HTTP 401 with `no-store`. Junes verified a signed-in Admin read and
+logout. Provider telemetry confirmed one successful authenticated read at
+14:54:51 UTC. No addresses or identities are included in this record.
+
+The private workbook reports active, peak, daily and weekly counts only.
+The new snapshot needs no hosted configuration changes. Synthetic local
+Admin checks expect HTTP 503 for both status and the network read with
+the default local settings.
+
 ## Service boundary and release gates
 
 - All routes under `/api/admin/junes/operations` require a current Admin
@@ -341,15 +356,19 @@ KQL analysis. No hosted query, collection or publication was part of the rehears
   account, request UUID, action and outcome. Group by UUID and account when reconciling.
   Junes stores the decision and reason. Never export reasons, aliases, preview tokens,
   credentials or complete bodies. Verify the hosted audit path separately before rollout.
-- QA has Junes 021–023. Deploy compatible releases with controls disabled. Follow the
+- Hosted QA controls were enabled on December 20, 2026 after the
+  [PR #45 capture](local-database-artifacts.md#hosted-snapshot-from-32c7ce4).
+  The signed-in Admin saw all eight channels and a synchronized Worker.
+  Local snapshot checks leave hosted settings unchanged. Follow the
   [snapshot reader and policy checklist](local-database-artifacts.md#junes-023-snapshot-policy)
   before any capture-triggering release. Keep the operator rehearsal on synthetic data.
   Validate `missedStart=1&corrections=2` on both viewer surfaces for moved bounds before
   enabling adjustments. Reload old viewer tabs and reopen pop-outs before relying on moves.
-  In an approved quiet window, check for pending work and a persisted halt. Enable the
-  Worker first, verify a fresh heartbeat and synchronized state, then the Junes API,
-  then Provider. Verify signed-out denial and signed-in Admin status without issuing a
-  decision. Keep real schedule changes separate from deployment checks.
+  For a new activation, check for pending work and a persisted halt in an approved
+  quiet window. Enable the Worker first and verify a fresh heartbeat and synchronized
+  state. Enable the Junes API next and Provider last. Verify signed-out denial
+  and signed-in Admin status without issuing a command. Keep real schedule
+  changes separate from deployment checks.
 
 ## Local verification on December 19, 2026
 

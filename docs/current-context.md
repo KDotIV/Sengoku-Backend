@@ -83,7 +83,7 @@ passed hosted regression, synthetic session-handoff and CodeQL checks. The priva
 database job was skipped for the PR; isolated Docker/PostgreSQL/HTTPS passed locally.
 
 Local database scaffolding uses a persistent PostgreSQL 18 Docker volume backed by the
-[pinned private Azure package](local-database-artifacts.md#hosted-snapshot-from-0393072). Tests use fresh databases and the same
+[pinned private Azure package](local-database-artifacts.md#hosted-snapshot-from-53f0676). Tests use fresh databases and the same
 artifact's SQL assets. Scaffold commit `69323d4` and scoring commit `99e7e06` are on
 master; both revisions passed hosted checks and matching QA deployments. The
 [one-time bootstrap](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47724015248)
@@ -279,28 +279,30 @@ after the owner granted three scoped reads.
 [PR #42](https://github.com/KDotIV/Sengoku-Backend/pull/42) deployed both QA hosts at
 `eff98a6` with the [reviewed v18 policy](local-database-artifacts.md#junes-023-snapshot-policy)
 and produced the [first 023 dataset](local-database-artifacts.md#hosted-snapshot-from-eff98a6).
-[PR #43](https://github.com/KDotIV/Sengoku-Backend/pull/43) deployed both hosts at
-`0393072`. The [repository pin](../dev/local-database.lock.json) selects the
-[fresh Junes 023 snapshot](local-database-artifacts.md#hosted-snapshot-from-0393072)
-from that release. A local PostgreSQL 18 restore passed all five validation
-checks. Use a [separate state directory](local-database-artifacts.md#preserve-an-older-docker-volume)
+[PR #44](https://github.com/KDotIV/Sengoku-Backend/pull/44) pinned the
+[PR #43 dataset](local-database-artifacts.md#hosted-snapshot-from-0393072).
+The [repository pin](../dev/local-database.lock.json) now selects the
+[Junes 023 snapshot from PR #46](local-database-artifacts.md#hosted-snapshot-from-53f0676).
+Both QA hosts passed readiness at `53f0676`. The local PostgreSQL 18 restore
+passed all five sanitization checks. Use a [separate state directory](local-database-artifacts.md#preserve-an-older-docker-volume)
 to keep earlier volumes. Keep older workflows from capturing QA.
 
 The [TV_FGC operator workflow](tv-fgc-operator-controls.md) uses a separate synthetic
 Junes fixture. Provider owns session, Admin, CSRF, alias and audit handling. Junes owns
 delayed-start evidence, recovery, active broadcast protection and atomic schedule changes.
-The five hosted operations require a current Admin session and the exact
+The five schedule operations require a current Admin session and the exact
 `https://battleledger.io` origin, even when other sites can use account routes.
-POSTs also require CSRF. Controls default off. Coordinate both viewer releases,
-audit checks and Worker → API → Provider activation in a quiet window using the
-[operator release gates](tv-fgc-operator-controls.md#service-boundary-and-release-gates).
+POSTs also require CSRF. Hosted QA controls were enabled after the PR #45 capture.
+The owner confirmed synchronized status and eight channels on December 20.
+The local launcher keeps controls off by default. The snapshot contains no operator decisions.
+Local verification requires no changes to [hosted settings](tv-fgc-operator-controls.md#service-boundary-and-release-gates).
 
-The December 20 [AUD-04 live network read](tv-fgc-operator-controls.md#live-network-read) is
-a service-only addition, disabled by default. Junes expires each external TV read address after five
-minutes of inactivity. Provider requires the current Admin role and a separate opt-in
-for this GET. The existing hosted schedule controls remain independent. The private workbook
-preview uses aggregate counts only. No Frontend work, hosted collection, workbook publication,
-new database migration or real address lookup is part of this rehearsal.
+The [AUD-04 live network read](tv-fgc-operator-controls.md#live-network-read)
+was enabled in QA after the PR #46 capture. It requires a current Admin session
+and the exact BattleLedger origin. Junes expires each live entry after five minutes
+of inactivity. The private Azure workbook shows aggregate counts only. The
+local Docker launcher keeps both operator and network access off by default.
+See the [December 20 verification](tv-fgc-operator-controls.md#december-20-qa-verification).
 
 Bracket format, online region
 and actual completion times are unknown in Backend storage. A stored status

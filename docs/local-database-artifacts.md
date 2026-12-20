@@ -1192,7 +1192,7 @@ Both runs returned 14 historical leagues and 324 schedule rows. No league
 was active on the test date. All 14 standings responses correctly reported
 `pending` because sanitization clears scoring publications.
 
-Do not retry older workflows against 023. Keep hosted controls disabled.
+Do not retry older workflows against 023. Hosted controls were off during this capture.
 
 ### Hosted snapshot from 0393072
 
@@ -1200,8 +1200,8 @@ On December 20, 2026, [Dispatcher](https://github.com/KDotIV/Sengoku-Backend/act
 and [Provider](https://github.com/KDotIV/Sengoku-Backend/actions/runs/50576676787/job/156061871163)
 passed QA readiness at the PR #43 merge commit. The [snapshot job](https://github.com/KDotIV/Sengoku-Backend/actions/runs/50577313213/job/156063786925)
 captured fresh Junes 023 data, sanitized it with policy v18 and verified
-the Azure DevOps download at 03:54 UTC. The [repository pin](../dev/local-database.lock.json)
-selects `1.0.0-ci.1797737932.g0393072a29eca2bd1d3f15091b6f1aab046c68ea`.
+the Azure DevOps download at 03:54 UTC. PR #44 pinned
+`1.0.0-ci.1797737932.g0393072a29eca2bd1d3f15091b6f1aab046c68ea`.
 
 | Verified file | SHA-256 |
 | --- | --- |
@@ -1222,19 +1222,96 @@ operator status returned HTTP 503 with the disabled message. The league
 API returned 14 historical leagues and 324 schedule rows. All 14 standings
 responses reported `pending` as expected after sanitization.
 
+### Hosted snapshot from 32c7ce4
+
+On December 20, 2026, [Provider](https://github.com/KDotIV/Sengoku-Backend/actions/runs/50584846093/job/156086996902)
+and [Dispatcher](https://github.com/KDotIV/Sengoku-Backend/actions/runs/50584845665/job/156087006826)
+passed QA readiness at the PR #45 merge commit. The [snapshot job](https://github.com/KDotIV/Sengoku-Backend/actions/runs/50585456851/job/156088884247)
+published a fresh Junes 023 dataset to Azure DevOps and verified its download
+at 05:28 UTC. The [second trigger](https://github.com/KDotIV/Sengoku-Backend/actions/runs/50585463488/job/156090637114)
+verified the existing package and skipped capture and publication.
+The PR #45 package was
+`1.0.0-ci.1797743646.g32c7ce441959f6a4942b404818b150df54604b73`.
+
+| Verified file | SHA-256 |
+| --- | --- |
+| Manifest | `9c8dbb5883d163bf9fa6d08444b34a98870280d8741408e4b800949fc3a386c0` |
+| Sanitized snapshot | `6cc54ecc5bea37561e7ab4d38b5e03f23223e5ff8c17050ff4a18663eab19662` |
+
+All 25 downloaded files matched the release evidence. Compared with the
+previous pin, only the dump and its sanitization evidence changed among the
+payload files. A network-isolated PostgreSQL 18 restore passed all five
+v18 checks and matched 2,560 reviewed definitions. All 17 private tables
+and the operator edits view were empty.
+
+The dedicated volume retained its restore marker across a restart. Both
+checks confirmed Junes 001–023, seven enabled triggers, the security modes
+and search paths of 22 routines, disabled channels and the expected Granblue
+and SNK Sundays bracket mappings.
+
+The working checkout preserved three local SQL overrides. A clean copy
+used the default launcher with all 20 packaged SQL files. Both starts
+applied Backend migrations 004–008 and passed Provider and Dispatcher
+readiness, internal key rejection and synthetic Admin login and logout
+with CSRF. Both returned 14 historical leagues and 324 schedule rows.
+All 14 standings responses reported `pending` because sanitization clears
+scoring publications.
+
+The capture preceded [hosted Admin activation](tv-fgc-operator-controls.md#service-boundary-and-release-gates).
+The local snapshot used synthetic external services and returned the expected
+disabled response for operator status.
+
+### Hosted snapshot from 53f0676
+
+The [repository pin](../dev/local-database.lock.json) selects the Junes 023
+snapshot from [PR #46](https://github.com/KDotIV/Sengoku-Backend/pull/46),
+`1.0.0-ci.1797775685.g53f0676eea46bf2496f3e24ae57439196ca72484`.
+On December 20, 2026, [Provider](https://github.com/KDotIV/Sengoku-Backend/actions/runs/50635352068)
+and [Dispatcher](https://github.com/KDotIV/Sengoku-Backend/actions/runs/50635352031)
+passed readiness on the same revision. The [snapshot job](https://github.com/KDotIV/Sengoku-Backend/actions/runs/50636131431/job/156247138083)
+published and verified the package in Azure DevOps at 14:22 UTC.
+The [second trigger](https://github.com/KDotIV/Sengoku-Backend/actions/runs/50636152387/job/156249638995)
+verified the same version without another capture.
+
+| Verified file | SHA-256 |
+| --- | --- |
+| Manifest | `c15b09ec1526991ad9d058c8f4255f5efb332deb3bfc20e0950564b8783fa0ca` |
+| Sanitized snapshot | `77af99aabd076dd70065550ba2bba599e0e7c90c497d9d4de24d673765b75e54` |
+
+All 25 files matched the release evidence. Only the dump and sanitization
+report changed from PR #45 among the 24 payload files. The network-isolated
+PostgreSQL 18 restore passed the five [v18 checks](#junes-023-snapshot-policy)
+and matched all 2,560 reviewed definitions. The persistent volume retained
+its restore marker across a restart. Both checks confirmed 17 empty private
+tables, an empty operator edits view, disabled channels, seven triggers,
+22 routine signatures and security settings, and the expected Granblue and
+SNK Sundays bracket mappings.
+
+The working checkout retained three local SQL overrides. A clean copy started
+with all 20 packaged SQL files. Both applied migrations 004–008 and passed
+Provider and Dispatcher readiness, internal key rejection and synthetic Admin
+login and logout with CSRF. Both returned 14 historical leagues and 324 schedule
+rows. All 14 standings responses were `pending` because sanitization clears
+scoring publications.
+
+This capture followed Admin activation and preceded [AUD-04 activation](tv-fgc-operator-controls.md#december-20-qa-verification).
+Both features remain enabled in QA. Both local starts used synthetic services
+and returned the expected disabled HTTP 503 for operator status and the
+live network read. The local launcher requires no hosted configuration change.
+
 ### Preserve an older Docker volume
 
 Docker state is tied to both the package version and the manifest hash.
-The two 023 releases need separate directories to keep both volumes.
+Use a separate state directory for each release to preserve earlier volumes.
 Run these commands from the repository root in PowerShell 7.4 or later.
 Reuse this directory on subsequent starts.
 
 ```powershell
-$db = ./scripts/LocalDatabase.ps1 -Action Up -StateDirectory .local-e2e/database-0393072
+$db = ./scripts/LocalDatabase.ps1 -Action Up -StateDirectory .local-e2e/database-53f0676
 ./tests/Run-LocalTests.ps1 -Snapshot -Serve -Configuration Release -DatabaseSettings $db.SettingsPath
 ```
 
-After stopping the hosts, use `./scripts/LocalDatabase.ps1 -Action Stop -StateDirectory .local-e2e/database-0393072`
+After stopping the hosts, use `./scripts/LocalDatabase.ps1 -Action Stop -StateDirectory .local-e2e/database-53f0676`
 to stop that database and retain its volume.
 
 ### Snapshot policy requirements
