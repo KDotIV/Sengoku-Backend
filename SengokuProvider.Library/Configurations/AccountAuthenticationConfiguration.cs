@@ -14,6 +14,9 @@ namespace SengokuProvider.Library.Configurations;
 
 public static class AccountAuthenticationConfiguration
 {
+    public const string OperatorOriginPolicy = "JunesOperatorOrigin";
+    private const string OperatorOrigin = "https://battleledger.io";
+
     public static void AddAccountAuthentication(this WebApplicationBuilder builder, string connectionString)
     {
         builder.Services.AddScoped(_ => new AccountSessionStore(connectionString));
@@ -64,9 +67,25 @@ public static class AccountAuthenticationConfiguration
             uri.AbsolutePath != "/" || !string.IsNullOrEmpty(uri.Query) || !string.IsNullOrEmpty(uri.Fragment) || origin.EndsWith('/')))
             throw new InvalidOperationException("Authentication:AllowedOrigins must contain explicit HTTPS origins without trailing slashes.");
 
-        builder.Services.AddCors(options => options.AddPolicy("AccountFrontend", policy => {
-            if (origins.Length > 0) policy.WithOrigins(origins).AllowAnyHeader().AllowAnyMethod().AllowCredentials().WithExposedHeaders("Location");
-        }));
+        // CORS controls browser access to responses. Reject the request itself before an
+        // operator action can run, even when another account origin has a valid session.
+        var allowOperator = origins.Contains(OperatorOrigin, StringComparer.Ordinal);
+        builder.Services.AddAuthorization(options => options.AddPolicy(OperatorOriginPolicy, policy => policy
+            .RequireAuthenticatedUser()
+            .RequireAssertion(context => allowOperator && context.Resource is HttpContext http &&
+                http.Request.Headers.Origin is { Count: 1 } origin && origin[0] == OperatorOrigin)));
+
+        builder.Services.AddCors(options =>
+        {
+            options.AddPolicy("AccountFrontend", policy =>
+            {
+                if (origins.Length > 0) policy.WithOrigins(origins).AllowAnyHeader().AllowAnyMethod().AllowCredentials().WithExposedHeaders("Location");
+            });
+            options.AddPolicy(OperatorOriginPolicy, policy =>
+            {
+                if (allowOperator) policy.WithOrigins(OperatorOrigin).AllowAnyHeader().WithMethods("GET", "POST").AllowCredentials();
+            });
+        });
     }
     public static SameSiteMode CookieSameSite(IConfiguration configuration) => configuration["Authentication:CookieSameSite"] switch
     {

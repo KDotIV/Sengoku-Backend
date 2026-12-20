@@ -9,6 +9,7 @@ using Azure.Messaging.ServiceBus;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Cors.Infrastructure;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
@@ -525,6 +526,9 @@ static class ProviderBoundaryChecks
         };
         var actions = services.GetRequiredService<IActionDescriptorCollectionProvider>().ActionDescriptors.Items.OfType<ControllerActionDescriptor>().ToArray();
         Check(actions.Length > 0, "Provider action inventory cannot be empty");
+        var operatorActions = actions.Where(a => a.ControllerName == "JunesOperations").Select(a => a.ActionName).Order(StringComparer.Ordinal);
+        Check(operatorActions.SequenceEqual(["Command", "Commit", "Preview", "Receipt", "Status"]),
+            "Review any changes to the five TV operator actions");
         foreach (var action in actions)
         {
             Check(!action.FilterDescriptors.Any(f => f.Filter is IgnoreAntiforgeryTokenAttribute), "CSRF bypass: " + action.DisplayName);
@@ -546,6 +550,14 @@ static class ProviderBoundaryChecks
                 if (methods.Any(m => m is not ("GET" or "HEAD" or "OPTIONS")))
                     Check(action.FilterDescriptors.Any(f => f.Filter is ValidateAntiForgeryTokenAttribute), "Explicit Junes CSRF validation missing: " + id);
             }
+            bool isOperator = action.ControllerName == "JunesOperations";
+            Check(auth.Any(a => a.Policy == "JunesOperatorOrigin") == isOperator, "Unexpected TV operator origin authorization boundary: " + id);
+            var cors = action.EndpointMetadata.OfType<IEnableCorsAttribute>().ToArray();
+            if (isOperator)
+                Check(cors is [{ PolicyName: "JunesOperatorOrigin" }] && !action.EndpointMetadata.OfType<IDisableCorsAttribute>().Any(),
+                    "TV operator CORS policy missing or overridden: " + id);
+            else
+                Check(!cors.Any(a => a.PolicyName == "JunesOperatorOrigin"), "TV operator CORS policy on unrelated route: " + id);
             if (id == "League.UpdateLeaderboardStandingsByLeagueId")
                 Check(auth.Any(a => a.Policy == "LeagueScoringAdmin"), "Scoring requires a trusted administrator before model validation");
         }
