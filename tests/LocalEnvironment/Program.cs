@@ -17,6 +17,7 @@ using SengokuDispatcher.Library.Services.Comms;
 using SengokuDispatcher.Library.Services.Diagnostics;
 using SengokuDispatcher.Library.Services.Feeds;
 using SengokuProvider.API;
+using SengokuProvider.Library.Configurations;
 using SengokuProvider.Library.Services.Users;
 using SengokuProvider.Library.Services.Broadcasts;
 
@@ -248,6 +249,18 @@ localOperator?.Configure(providerBuilder.Configuration);
 await using var provider = ProviderApplication.Build(providerBuilder, services =>
 {
     ExternalOverrides(services);
+    // Only this disposable loopback host serves the local Angular proxy and the
+    // pinned CLI (no Origin). Session, Admin identity and CSRF still run normally.
+    const string localSite = "https://localhost:4200";
+    const string policyName = AccountAuthenticationConfiguration.OperatorOriginPolicy;
+    services.AddAuthorization(options => options.AddPolicy(policyName, policy => policy
+        .RequireAuthenticatedUser()
+        .RequireAssertion(context => context.Resource is HttpContext http &&
+            http.Connection.RemoteIpAddress is { } peer && IPAddress.IsLoopback(peer) &&
+            (http.Request.Headers.Origin.Count == 0 ||
+                http.Request.Headers.Origin is { Count: 1 } origin && origin[0] == localSite))));
+    services.AddCors(options => options.AddPolicy(policyName, policy =>
+        policy.WithOrigins(localSite).AllowAnyHeader().WithMethods("GET", "POST").AllowCredentials()));
     localOperator?.PinTransport(services);
 });
 provider.MapGet("/_local/messages", () => Results.Ok(external.Digests.ToArray()));

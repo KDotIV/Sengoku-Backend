@@ -1,12 +1,16 @@
 using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Cors;
 using Microsoft.AspNetCore.Mvc;
+using SengokuProvider.Library.Configurations;
 using SengokuProvider.Library.Models.Broadcasts;
 using SengokuProvider.Library.Services.Broadcasts;
 
 namespace SengokuProvider.API.Controllers;
 
 [ApiController, Route("api/admin/junes/operations"), Authorize(Roles = "Admin", Policy = "JunesVipAdmin")]
+[Authorize(Policy = AccountAuthenticationConfiguration.OperatorOriginPolicy)]
+[EnableCors(AccountAuthenticationConfiguration.OperatorOriginPolicy)]
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 public sealed class JunesOperationsController(JunesOperationsService service) : ControllerBase
 {

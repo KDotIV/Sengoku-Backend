@@ -1,6 +1,7 @@
 # TV_FGC operator controls through Provider
 
-Use this guide for a **local rehearsal with synthetic data only**. Hosted controls remain off.
+The commands below are for a **local rehearsal with synthetic data only**. Hosted controls
+default to off and have a separate release process.
 The Backend checkout supplies the authenticated API and a [PowerShell client](../scripts/Invoke-LocalTvOperator.ps1).
 Junes supplies the private fixture, live evidence, schedule transactions, receipts and playback.
 The viewer and Admin UI are separate clients.
@@ -207,7 +208,7 @@ Receipt fields are `requestId`, `version`, `action`, `halted`, `refreshVersion` 
 | HTTP | Operator response |
 | --- | --- |
 | 400 / 413 / 415 | Check CSRF, fields, bounds, confirmation, 32 KiB limit and JSON media type. |
-| 401 / 403 | Sign in again or check current Admin access. Client role and operator headers have no effect. |
+| 401 / 403 | Check the session, current Admin access and exact site origin. Client role and operator headers have no effect. |
 | 404 on receipt | No receipt available to this actor. Check identity, availability and status. This alone cannot prove an uncertain write failed. |
 | 409 | Reconcile the original receipt and current status. Review a new decision or preview if necessary. |
 | 502 / 503 / 504 or interrupted response | Treat any write as uncertain. Read its receipt and status. Check the audit trail before further action. |
@@ -223,6 +224,16 @@ Discard private drafts after reconciliation.
 
 ## Service boundary and release gates
 
+- All five hosted routes under `/api/admin/junes/operations` require a current Admin
+  session and exactly one `Origin: https://battleledger.io`. That origin must also be in
+  `Authentication:AllowedOrigins`. Other account origins retain their existing account
+  access. They receive no credentialed operator CORS grant. Provider rejects an otherwise
+  valid Admin request with a missing, duplicate or different origin with HTTP 403 before
+  calling Junes. An absent or revoked session receives HTTP 401. The origin check cannot
+  establish identity. Each POST still requires the session's valid `X-CSRF-TOKEN`.
+- Only the disposable test executable supports the local Angular proxy at
+  `https://localhost:4200` and loopback CLI requests without an Origin header.
+  Neither exception is part of a deployed Provider.
 - `Junes:Operations:Enabled` defaults off independently of VIP administration.
   Enabling needs the configured HTTPS `Junes:VipAdmin` origin and gateway credential,
   plus `Junes:Operations:OperatorAliasKey`, a separate random 32-byte secret encoded as 64 hex
@@ -235,11 +246,15 @@ Discard private drafts after reconciliation.
   account, request UUID, action and outcome. Group by UUID and account when reconciling.
   Junes stores the decision and reason. Never export reasons, aliases, preview tokens,
   credentials or complete bodies. Verify the hosted audit path separately before rollout.
-- QA has Junes 021–023. Hosted operator controls stay disabled. Follow the
+- QA has Junes 021–023. Deploy compatible releases with controls disabled. Follow the
   [snapshot reader and policy checklist](local-database-artifacts.md#junes-023-snapshot-policy)
   before any capture-triggering release. Keep the operator rehearsal on synthetic data.
   Validate `missedStart=1&corrections=2` on both viewer surfaces for moved bounds before
-  enabling adjustments. Hosted changes require separate owner approval.
+  enabling adjustments. Reload old viewer tabs and reopen pop-outs before relying on moves.
+  In an approved quiet window, check for pending work and a persisted halt. Enable the
+  Worker first, verify a fresh heartbeat and synchronized state, then the Junes API,
+  then Provider. Verify signed-out denial and signed-in Admin status without issuing a
+  decision. Keep real schedule changes separate from deployment checks.
 
 ## Local verification on December 19, 2026
 

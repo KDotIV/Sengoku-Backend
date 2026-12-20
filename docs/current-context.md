@@ -289,8 +289,11 @@ to keep earlier volumes. Keep older workflows from capturing QA.
 The [TV_FGC operator workflow](tv-fgc-operator-controls.md) uses a separate synthetic
 Junes fixture. Provider owns session, Admin, CSRF, alias and audit handling. Junes owns
 delayed-start evidence, recovery, active broadcast protection and atomic schedule changes.
-Keep hosted controls disabled. Viewer compatibility, audit checks and activation
-require a separate review.
+The five hosted operations require a current Admin session and the exact
+`https://battleledger.io` origin, even when other sites can use account routes.
+POSTs also require CSRF. Controls default off. Coordinate both viewer releases,
+audit checks and Worker → API → Provider activation in a quiet window using the
+[operator release gates](tv-fgc-operator-controls.md#service-boundary-and-release-gates).
 
 Bracket format, online region
 and actual completion times are unknown in Backend storage. A stored status

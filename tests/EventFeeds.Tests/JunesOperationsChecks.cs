@@ -19,6 +19,9 @@ using SengokuProvider.Library.Services.Broadcasts;
 
 static class JunesOperationsChecks
 {
+    private const string OperatorOrigin = "https://battleledger.io";
+    private const string AccountOrigin = "https://account.example.test";
+    private const string OperationsPath = "/api/admin/junes/operations/";
     private const string Gateway = "synthetic-server-only-operations-credential";
     private const string RequestId = "731dcc18-cab1-4310-98ff-b11dc5a20ce0";
     private const string ReceiptPath = "receipts/" + RequestId;
@@ -40,15 +43,19 @@ static class JunesOperationsChecks
     public static async Task Run()
     {
         await Verify(enabled: false);
+        await Verify(enabled: true, allowOperatorOrigin: false);
         await Verify(enabled: true);
-        Console.WriteLine("PASS Junes operations HTTP Admin policy, CSRF, private forwarding, strict schedules, receipt recovery and no automatic retries");
+        Console.WriteLine("PASS Junes operations HTTP Admin and origin policies, credentialed CORS, CSRF, private forwarding, strict schedules, receipt recovery and no automatic retries");
     }
 
-    private static async Task Verify(bool enabled)
+    private static async Task Verify(bool enabled, bool allowOperatorOrigin = true)
     {
         var builder = WebApplication.CreateBuilder();
         builder.Configuration.Sources.Clear();
         builder.Configuration.AddInMemoryCollection();
+        builder.Configuration["Authentication:AllowedOrigins:0"] = AccountOrigin;
+        if (allowOperatorOrigin)
+            builder.Configuration["Authentication:AllowedOrigins:1"] = OperatorOrigin;
         builder.Configuration["Junes:VipAdmin:BaseUrl"] = "https://junes.example.test";
         builder.Configuration["Junes:VipAdmin:GatewayKey"] = Gateway;
         // A working VIP integration must not turn on operator commands.
@@ -74,6 +81,7 @@ static class JunesOperationsChecks
         await using var app = builder.Build();
         app.Use((context, next) => { context.Request.Scheme = "https"; return next(context); });
         app.UseRouting();
+        app.UseCors("AccountFrontend");
         app.UseAuthentication();
         app.UseAuthorization();
         app.MapControllers();
@@ -86,19 +94,44 @@ static class JunesOperationsChecks
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, "/api/user/Csrf");
             request.Headers.Add("X-Test-Role", role);
+            request.Headers.Add("Origin", AccountOrigin);
             using var response = await client.SendAsync(request);
             response.EnsureSuccessStatusCode();
+            CheckCors(response, AccountOrigin);
             return (response.Headers.GetValues("Set-Cookie").Single(v => v.StartsWith("__Host-sengoku-csrf=")).Split(';')[0],
                 (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("requestToken").GetString()!);
         }
 
+        async Task Preflight(string route, HttpMethod method, string origin)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Options, OperationsPath + route);
+            request.Headers.Add("Origin", origin);
+            request.Headers.Add("Access-Control-Request-Method", method.Method);
+            if (method == HttpMethod.Post)
+                request.Headers.Add("Access-Control-Request-Headers", "content-type,x-csrf-token");
+            using var response = await client.SendAsync(request);
+            Check(response.StatusCode == HttpStatusCode.NoContent, $"Unexpected {method} preflight result for {route}");
+            bool allowed = allowOperatorOrigin && origin == OperatorOrigin;
+            CheckCors(response, allowed ? origin : null);
+            if (allowed)
+            {
+                Check(Allows(response, "Access-Control-Allow-Methods", method.Method), $"Missing {method} preflight permission for {route}");
+                if (method == HttpMethod.Post)
+                    Check(Allows(response, "Access-Control-Allow-Headers", "content-type") &&
+                        Allows(response, "Access-Control-Allow-Headers", "x-csrf-token"), $"Missing JSON or CSRF preflight permission for {route}");
+            }
+        }
+
         async Task<string> Expect(HttpStatusCode expected, string route, string? body = null, string? role = "Admin",
             (string Cookie, string Token)? csrf = null, bool forwarded = false, string contentType = "application/json",
-            bool chunked = false)
+            bool chunked = false, string[]? origins = null)
         {
             int before = transport.Calls;
             var method = route.StartsWith("receipts/") || route == "status" ? HttpMethod.Get : HttpMethod.Post;
-            using var request = new HttpRequestMessage(method, "/api/admin/junes/operations/" + route);
+            using var request = new HttpRequestMessage(method, OperationsPath + route);
+            origins ??= [OperatorOrigin];
+            if (origins.Length > 0)
+                Check(request.Headers.TryAddWithoutValidation("Origin", origins), "Expected Origin request headers");
             if (role != null) request.Headers.Add("X-Test-Role", role);
             request.Headers.Add("X-Junes-Operator-Id", "forged_actor");
             request.Headers.Add("X-Junes-Admin-Key", "forged_key");
@@ -113,6 +146,7 @@ static class JunesOperationsChecks
             if (chunked) request.Headers.TransferEncodingChunked = true;
             using var response = await client.SendAsync(request);
             Check(response.StatusCode == expected, $"{route} ({role ?? "anonymous"}) expected {expected}, got {response.StatusCode}");
+            CheckCors(response, allowOperatorOrigin && origins is [OperatorOrigin] ? OperatorOrigin : null);
             if (expected == HttpStatusCode.RequestEntityTooLarge)
                 Check(response.Version == HttpVersion.Version11 && response.Headers.ConnectionClose == true,
                     "An HTTP/1.1 size rejection must tell the client the connection cannot be reused");
@@ -148,6 +182,37 @@ static class JunesOperationsChecks
         var commitId = Guid.NewGuid();
         var commit = JsonSerializer.Serialize(new { requestId = commitId, expectedVersion = 0, changes, previewToken = token, reason = Reason, confirm = true });
         var posts = new[] { ("commands", Delayed), ("adjustments/preview", proposal), ("adjustments/commit", commit) };
+        foreach (var origin in new[] { OperatorOrigin, AccountOrigin })
+        {
+            await Preflight("status", HttpMethod.Get, origin);
+            await Preflight(ReceiptPath, HttpMethod.Get, origin);
+            foreach (var (route, _) in posts)
+                await Preflight(route, HttpMethod.Post, origin);
+        }
+
+        // Send valid Admin requests directly. CORS restrictions alone cannot prevent a write.
+        string[][] deniedOrigins = [
+            [], ["null"], [OperatorOrigin, OperatorOrigin], [OperatorOrigin, AccountOrigin],
+            ["https://www.battleledger.io"], ["https://battleledger.io.example.test"],
+            ["https://battleledger.io:443"], ["https://battleledger.io:8443"],
+            ["http://battleledger.io"], ["https://battleledger.io/"], [AccountOrigin]
+        ];
+        if (!allowOperatorOrigin) deniedOrigins = [.. deniedOrigins, [OperatorOrigin]];
+        foreach (var origins in deniedOrigins)
+        {
+            await Expect(HttpStatusCode.Forbidden, "status", origins: origins);
+            await Expect(HttpStatusCode.Forbidden, ReceiptPath, origins: origins);
+            foreach (var (route, valid) in posts)
+                await Expect(HttpStatusCode.Forbidden, route, valid, csrf: admin, origins: origins);
+        }
+        Check(transport.Calls == 0 && audit.Entries.Count == 0 && !decisions.Items.Any(item => item.Title == "JunesOperatorDecision"),
+            "Preflight and denied origins cannot reach Junes or record a decision");
+        if (!allowOperatorOrigin)
+        {
+            await app.StopAsync();
+            return;
+        }
+
         var member = await Csrf("User");
         foreach (var role in new string?[] { null, "Revoked", "User", "AdminMissingId", "AdminMalformedId", "AdminZeroId",
             "AdminNegativeId", "AdminOverflowId", "AdminDuplicateId" })
@@ -316,6 +381,24 @@ static class JunesOperationsChecks
         await app.StopAsync();
     }
 
+    private static void CheckCors(HttpResponseMessage response, string? allowedOrigin)
+    {
+        var headers = response.Headers;
+        if (allowedOrigin is null)
+        {
+            Check(!headers.Contains("Access-Control-Allow-Origin") && !headers.Contains("Access-Control-Allow-Credentials"),
+                "Denied origins must not receive credentialed CORS headers");
+            return;
+        }
+        Check(headers.TryGetValues("Access-Control-Allow-Origin", out var origins) && origins.Single() == allowedOrigin &&
+            headers.TryGetValues("Access-Control-Allow-Credentials", out var credentials) && credentials.Single() == "true",
+            $"Expected credentialed CORS for {allowedOrigin}");
+    }
+
+    private static bool Allows(HttpResponseMessage response, string header, string value) =>
+        response.Headers.TryGetValues(header, out var values) &&
+        values.SelectMany(v => v.Split(',', StringSplitOptions.TrimEntries)).Contains(value, StringComparer.OrdinalIgnoreCase);
+
     private static void Check(bool condition, string message)
     {
         if (!condition) throw new Exception(message);
@@ -340,7 +423,7 @@ static class JunesOperationsChecks
             Check(request.RequestUri.GetLeftPart(UriPartial.Authority) == "https://junes.example.test" && request.RequestUri.Query == "" &&
                 request.Headers.GetValues("X-Junes-Admin-Key").Single() == Gateway && Actor.StartsWith("op_", StringComparison.Ordinal) &&
                 Actor.Length <= 128 && Actor[3..].All(char.IsAsciiHexDigit) && Actor.Length >= 35, "Untrusted gateway or operator alias");
-            Check(!new[] { "Cookie", "Authorization", "X-CSRF-TOKEN", "X-Role", "X-Test-Role" }.Any(request.Headers.Contains),
+            Check(!new[] { "Origin", "Cookie", "Authorization", "X-CSRF-TOKEN", "X-Role", "X-Test-Role" }.Any(request.Headers.Contains),
                 "Unexpected browser header forwarded to Junes");
             Forwarded = request.Content == null ? null : JsonNode.Parse(await request.Content.ReadAsStringAsync(ct));
             if (Timeout) throw new TaskCanceledException("private-gateway-detail");
