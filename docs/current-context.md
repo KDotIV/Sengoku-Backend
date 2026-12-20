@@ -83,7 +83,7 @@ passed hosted regression, synthetic session-handoff and CodeQL checks. The priva
 database job was skipped for the PR; isolated Docker/PostgreSQL/HTTPS passed locally.
 
 Local database scaffolding uses a persistent PostgreSQL 18 Docker volume backed by the
-[pinned private Azure package](local-database-artifacts.md#hosted-snapshot-from-138ffc2). Tests use fresh databases and the same
+[pinned private Azure package](local-database-artifacts.md#junes-023-snapshot-policy). Tests use fresh databases and the same
 artifact's SQL assets. Scaffold commit `69323d4` and scoring commit `99e7e06` are on
 master; both revisions passed hosted checks and matching QA deployments. The
 [one-time bootstrap](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47724015248)
@@ -258,8 +258,8 @@ with the [Junes 020 policy](local-database-artifacts.md#junes-020-snapshot-polic
 The dedicated reader confirmed 020 without additional grants.
 
 [PR #38](https://github.com/KDotIV/Sengoku-Backend/pull/38) deployed
-both QA hosts at `138ffc2` on December 19. The [repository pin](../dev/local-database.lock.json)
-now selects the [hosted 020 snapshot](local-database-artifacts.md#hosted-snapshot-from-138ffc2).
+both QA hosts at `138ffc2` on December 19. That release produced the
+[hosted 020 snapshot](local-database-artifacts.md#hosted-snapshot-from-138ffc2).
 The second release reused the same package. Local PostgreSQL 18 retained
 the verified dataset across a restart. Use a [separate state directory](local-database-artifacts.md#preserve-an-older-docker-volume)
 to preserve earlier Docker volumes.
@@ -269,13 +269,22 @@ to preserve earlier Docker volumes.
 and [Provider](https://github.com/KDotIV/Sengoku-Backend/actions/runs/50549745238/job/155977416341)
 at `fce33dc`. The [fresh 020 capture](https://github.com/KDotIV/Sengoku-Backend/actions/runs/50550458529/job/155979557555)
 passed sanitization, private publication and download verification at 23:00 UTC on December 19.
-The repository still pins the verified `138ffc2` dataset.
+
+[PR #41](https://github.com/KDotIV/Sengoku-Backend/pull/41) deployed both QA hosts at
+`ce394a6`. The [last hosted 020 capture](https://github.com/KDotIV/Sengoku-Backend/actions/runs/50556096209/job/155997167230)
+passed publication and download verification before the owner applied Junes 021–023.
+On December 20 the dedicated QA reader verified 88 tables and 14 sequences
+after the owner granted three scoped reads. The [repository pin](../dev/local-database.lock.json)
+selects `1.0.0-qa.20261220.1`, the [verified 023 policy](local-database-artifacts.md#junes-023-snapshot-policy)
+with the unchanged sanitized 020 dataset from `138ffc2`. Keep older releases
+from capturing QA. The first hosted 023 snapshot still needs a coordinated
+release with this policy, both hosts ready and a verified download.
 
 The [TV_FGC operator workflow](tv-fgc-operator-controls.md) uses a separate synthetic
 Junes fixture. Provider owns session, Admin, CSRF, alias and audit handling. Junes owns
 delayed-start evidence, recovery, active broadcast protection and atomic schedule changes.
-Keep hosted controls disabled. The private operator migrations require their own grants,
-snapshot and viewer compatibility review before any hosted rollout.
+Keep hosted controls disabled. Viewer compatibility, audit checks and activation
+require a separate review.
 
 Bracket format, online region
 and actual completion times are unknown in Backend storage. A stored status

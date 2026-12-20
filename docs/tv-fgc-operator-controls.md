@@ -235,9 +235,9 @@ Discard private drafts after reconciliation.
   account, request UUID, action and outcome. Group by UUID and account when reconciling.
   Junes stores the decision and reason. Never export reasons, aliases, preview tokens,
   credentials or complete bodies. Verify the hosted audit path separately before rollout.
-- QA schema 020 lacks these operations. Review the final Junes migrations, restricted
-  grants, snapshot policy and restore tests before any capture-triggering release. Clear
-  `junes.operator_control`, `junes.operator_audit`, `junes.operator_adjustment` and live state.
+- QA has Junes 021–023. Hosted operator controls stay disabled. Follow the
+  [snapshot reader and policy checklist](local-database-artifacts.md#junes-023-snapshot-policy)
+  before any capture-triggering release. Keep the operator rehearsal on synthetic data.
   Validate `missedStart=1&corrections=2` on both viewer surfaces for moved bounds before
   enabling adjustments. Hosted changes require separate owner approval.
 

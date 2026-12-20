@@ -20,6 +20,8 @@ function Get-LocalArtifactCatalogPolicy {
     # A single policy covers the two reviewed polling migrations, 018 and 019.
     'qa-schema-20261219-junes19-v16'
     'qa-schema-20261219-junes20-v17'
+    # Operator controls, delayed starts and schedule adjustments were installed together.
+    'qa-schema-20261220-junes23-v18'
 }
 
 function New-ArtifactToolTransferException([string] $Operation,[string] $PrivateError) {
