@@ -83,7 +83,7 @@ passed hosted regression, synthetic session-handoff and CodeQL checks. The priva
 database job was skipped for the PR; isolated Docker/PostgreSQL/HTTPS passed locally.
 
 Local database scaffolding uses a persistent PostgreSQL 18 Docker volume backed by the
-[pinned private Azure package](local-database-artifacts.md#hosted-snapshot-from-53f0676). Tests use fresh databases and the same
+[pinned private Azure package](local-database-artifacts.md#hosted-snapshot-from-49fe25f). Tests use fresh databases and the same
 artifact's SQL assets. Scaffold commit `69323d4` and scoring commit `99e7e06` are on
 master; both revisions passed hosted checks and matching QA deployments. The
 [one-time bootstrap](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47724015248)
@@ -282,8 +282,8 @@ and produced the [first 023 dataset](local-database-artifacts.md#hosted-snapshot
 [PR #44](https://github.com/KDotIV/Sengoku-Backend/pull/44) pinned the
 [PR #43 dataset](local-database-artifacts.md#hosted-snapshot-from-0393072).
 The [repository pin](../dev/local-database.lock.json) now selects the
-[Junes 023 snapshot from PR #46](local-database-artifacts.md#hosted-snapshot-from-53f0676).
-Both QA hosts passed readiness at `53f0676`. The local PostgreSQL 18 restore
+[Junes 023 snapshot from PR #47](local-database-artifacts.md#hosted-snapshot-from-49fe25f).
+Both QA hosts passed readiness at `49fe25f`. The local PostgreSQL 18 restore
 passed all five sanitization checks. Use a [separate state directory](local-database-artifacts.md#preserve-an-older-docker-volume)
 to keep earlier volumes. Keep older workflows from capturing QA.
 
