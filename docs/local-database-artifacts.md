@@ -1301,7 +1301,7 @@ live network read. The local launcher requires no hosted configuration change.
 
 ### Hosted snapshot from 49fe25f
 
-The [repository pin](../dev/local-database.lock.json) selects the Junes 023
+[PR #48](https://github.com/KDotIV/Sengoku-Backend/pull/48) pinned the Junes 023
 snapshot from [PR #47](https://github.com/KDotIV/Sengoku-Backend/pull/47),
 `1.0.0-ci.1797779451.g49fe25f476ec04c2384fed2e0a77165bad011fdb`.
 On December 20, 2026, [Provider](https://github.com/KDotIV/Sengoku-Backend/actions/runs/50642028691)
@@ -1337,6 +1337,46 @@ Hosted Admin controls and AUD-04 remained enabled. Local requests for
 operator status and live networks returned the expected HTTP 503 with the
 disabled message. The snapshot launcher uses synthetic external services.
 
+### Hosted snapshot from c336015
+
+The [repository pin](../dev/local-database.lock.json) selects the Junes 023
+snapshot from [PR #48](https://github.com/KDotIV/Sengoku-Backend/pull/48),
+`1.0.0-ci.1797872803.gc336015ff037a941ca4a236ea32b8cf7f423478d`.
+On December 21, 2026, [Provider](https://github.com/KDotIV/Sengoku-Backend/actions/runs/50853901839)
+and [Dispatcher](https://github.com/KDotIV/Sengoku-Backend/actions/runs/50853901778)
+passed QA readiness at `c336015`. The [snapshot job](https://github.com/KDotIV/Sengoku-Backend/actions/runs/50855436794/job/156966251605)
+published the sanitized package to Azure DevOps and verified its download at
+17:21 UTC. The [second trigger](https://github.com/KDotIV/Sengoku-Backend/actions/runs/50855456296/job/156970621553)
+verified the same package at 17:26 UTC without another capture or upload.
+
+| Verified file | SHA-256 |
+| --- | --- |
+| Manifest | `22817a910020851cc36ee8e2e9cfad5af9bb1d523259c5bd06352d31959e3e6e` |
+| Sanitized snapshot | `fe6a5fe64ad295ad8f239a4612c7e0436fa8edf05745b9f0d60547957d0e764f` |
+
+All 25 files passed verification. Only the dump and sanitization report
+changed from the PR #47 package. The 22 SQL and tooling files stayed
+identical. This refresh requires no QA migration or reader grants.
+A network-isolated PostgreSQL 18 restore passed all five
+[v18 checks](#junes-023-snapshot-policy) and matched all 2,560 reviewed
+schema definitions. All 17 private tables and the operator edits view were empty.
+
+The dedicated volume retained its restore marker across a restart.
+Both checks confirmed Junes 001–023, the seven enabled triggers, 22 routine
+signatures and security settings, and the Granblue and SNK Sundays brackets.
+The working checkout preserved three local SQL overrides. A clean copy
+started with all 20 packaged SQL files using the default launcher.
+
+Both local starts applied Backend migrations 004–008. Provider and Dispatcher
+passed readiness checks. The HTTP tests verified internal key rejection,
+synthetic Admin login and logout with CSRF, 14 historical leagues and
+324 schedule rows. Standings returned `pending` for each league because
+sanitization clears published scores.
+
+Hosted Admin controls and AUD-04 stayed enabled. The local launcher kept
+both features disabled and used synthetic external services. Local requests
+for operator status and live networks returned the expected HTTP 503.
+
 ### Preserve an older Docker volume
 
 Docker state is tied to both the package version and the manifest hash.
@@ -1345,11 +1385,11 @@ Run these commands from the repository root in PowerShell 7.4 or later.
 Reuse this directory on subsequent starts.
 
 ```powershell
-$db = ./scripts/LocalDatabase.ps1 -Action Up -StateDirectory .local-e2e/database-49fe25f
+$db = ./scripts/LocalDatabase.ps1 -Action Up -StateDirectory .local-e2e/database-c336015
 ./tests/Run-LocalTests.ps1 -Snapshot -Serve -Configuration Release -DatabaseSettings $db.SettingsPath
 ```
 
-After stopping the hosts, use `./scripts/LocalDatabase.ps1 -Action Stop -StateDirectory .local-e2e/database-49fe25f`
+After stopping the hosts, use `./scripts/LocalDatabase.ps1 -Action Stop -StateDirectory .local-e2e/database-c336015`
 to stop that database and retain its volume.
 
 ### Snapshot policy requirements
