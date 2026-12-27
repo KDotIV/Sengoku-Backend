@@ -16,6 +16,24 @@ while waiting. Distinguish requests for missing information/access from approval
 routine authorized edits and checks do not need repeated permission. Never request
 passwords, tokens or keys in chat; use local sign-in or the existing secret-management path.
 
+## Local cleanup
+
+Preserve private database assets and tools, local settings, the private Core
+Postman collection, verification inputs, audit evidence and rollback copies.
+Never sweep `.local-e2e/`, `artifacts/` or all ignored files. Keep private
+inputs and local cleanup helpers out of Git, packages and publish output.
+
+Before deleting generated output, list the exact disposable paths and check
+that no build, test host, session or snapshot job still uses them. Resolve
+each path inside this checkout. Reject wildcards, links, protected files and
+their parent directories. Use only the approved literal paths. Verify retained
+inputs against their SHA-256 fingerprints before and after cleanup. Stop if a
+required input is missing or changed.
+
+Leave sibling checkouts untouched. For separately authorized Junes cleanup,
+follow its `AGENTS.md` and run its private guard from the Junes root before
+and after cleanup. Keep the lineup and trust bundle read-only in Junes.
+
 ## QA sessions without desktop control
 
 - Use the tracked Postman-to-CLI handoff for QA API/session checks. Start

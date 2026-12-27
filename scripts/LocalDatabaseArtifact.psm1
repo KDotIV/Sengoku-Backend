@@ -22,6 +22,8 @@ function Get-LocalArtifactCatalogPolicy {
     'qa-schema-20261219-junes20-v17'
     # Operator controls, delayed starts and schedule adjustments were installed together.
     'qa-schema-20261220-junes23-v18'
+    # Bracket polling, bracket history and archive exclusions are private.
+    'qa-schema-20261221-junes24-v19'
 }
 
 function New-ArtifactToolTransferException([string] $Operation,[string] $PrivateError) {

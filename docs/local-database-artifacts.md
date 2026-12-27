@@ -1339,7 +1339,7 @@ disabled message. The snapshot launcher uses synthetic external services.
 
 ### Hosted snapshot from c336015
 
-The [repository pin](../dev/local-database.lock.json) selects the Junes 023
+[PR #49](https://github.com/KDotIV/Sengoku-Backend/pull/49) pinned the Junes 023
 snapshot from [PR #48](https://github.com/KDotIV/Sengoku-Backend/pull/48),
 `1.0.0-ci.1797872803.gc336015ff037a941ca4a236ea32b8cf7f423478d`.
 On December 21, 2026, [Provider](https://github.com/KDotIV/Sengoku-Backend/actions/runs/50853901839)
@@ -1376,6 +1376,77 @@ sanitization clears published scores.
 Hosted Admin controls and AUD-04 stayed enabled. The local launcher kept
 both features disabled and used synthetic external services. Local requests
 for operator status and live networks returned the expected HTTP 503.
+
+### Junes 024 snapshot policy
+
+Both [Provider](https://github.com/KDotIV/Sengoku-Backend/actions/runs/50862193413)
+and [Dispatcher](https://github.com/KDotIV/Sengoku-Backend/actions/runs/50862193160)
+deployed at `f87e4a8` after PR #49. The
+[snapshot job](https://github.com/KDotIV/Sengoku-Backend/actions/runs/50863581437/job/156994778265)
+failed during capture. The log withheld the private error details. The
+023 policy rejects the 024 schema in isolation, and the reader initially
+lacked the three new table reads.
+
+On December 21, 2026 at 18:22 UTC, the dedicated reader verified Junes
+001–024 on QA PostgreSQL 16.15. All eight checks passed, including the
+25 reviewed routines, privileges, private tables and triggers. The
+installation check expects owner-only access before reader setup.
+After granting access, use the Backend reader checks to verify scope.
+Do not replay the migration or the one-time history import.
+
+**Reader grants verified.** At 18:33 UTC the QA owner transaction
+granted only table-level `SELECT` on the three new tables to
+`sengoku_qa_snapshot_reader`. A separate read-only login then verified
+91 of 91 tables, 14 of 14 sequences, no access to any of the six views
+and no execution rights on elevated Junes routines. Column checks used
+zero-row queries. No application role or hosted setting changed.
+
+For recovery, use the private 024 operator kit. In a fresh pgAdmin tab
+on QA as the database owner run `00-preflight-reader.sql`. Only run
+`01-grant-reader.sql` if reads are missing. Follow with
+`02-verify-reader-as-owner.sql` and check `03-verify-reader-session.sql`
+through the dedicated reader connection. The isolated grant rehearsal
+covered failed transactions, repeat application, partial access and
+rejection of unexpected privileges. No further QA SQL is needed now.
+
+**Private policy v19.** `qa-schema-20261221-junes24-v19` empties
+`junes.bracket_polling`, `junes.bracket_history` and
+`junes.archive_exclusion` on the isolated restore. It removes nested
+polling evidence, imported and verified-live history and reviewed account
+exclusions. Each table must be empty even when the others contain no rows.
+The new profile requires the complete 001–024 sequence, exact schema,
+reviewed column collations and validated constraints.
+
+The synthetic PostgreSQL 16 rehearsal matched all 2,189 QA definitions.
+The restricted export restored on PostgreSQL 18 with 2,649 definitions.
+Sanitization and a second restore passed all five checks with the same
+schema. Individual residue tests covered polling, both history sources
+and both exclusion providers. Both policies rejected missing and future
+markers, disabled triggers, changed routine security, collation drift and
+an unvalidated constraint. All 17 previously supported restore profiles
+in the rehearsal also passed.
+
+**Published policy package.** The [repository pin](../dev/local-database.lock.json)
+selects `sengoku-local-database` version `1.0.0-qa.20261221.1` from the
+private Azure DevOps feed. On December 21 at 21:00 UTC a fresh download
+matched all 25 files, including the manifest. A clean import loaded all
+20 SQL assets and both private tools. Only the sanitizer, validator and
+sanitization evidence changed among the 24 payload files.
+
+| Item | SHA-256 |
+| --- | --- |
+| Manifest | `8e02fcb6518e6d385138cc63ac77d48d60d4cbbcce68e084d700535e3c5d4556` |
+| Retained 023 dump | `fe6a5fe64ad295ad8f239a4612c7e0436fa8edf05745b9f0d60547957d0e764f` |
+
+At 21:01 UTC a fresh PostgreSQL 18 restore of the unchanged
+[PR #48 dataset](#hosted-snapshot-from-c336015) passed all five checks.
+It retained Junes 001–023 with empty operator, live window and polling
+state. The capture preflight accepted v19 and rejected stale v18 inputs.
+The producer separately sanitized and validated a synthetic 024 database
+using the downloaded policy.
+
+Use a release containing both the v19 allowlist and this pin for the
+first hosted 024 capture. Do not rerun the PR #49 workflow.
 
 ### Preserve an older Docker volume
 
