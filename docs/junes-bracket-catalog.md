@@ -6,13 +6,14 @@ one game. Backend owns the read contract. Junes owns exact media matching,
 online competition rules, broadcast evidence, corrections to its schedule and
 playback rotation across 3 PM. See the [Junes planning handoff](https://github.com/KDotIV/Sengoku-Junes/blob/dbbd500/docs/watch-guide-week.md#backend-data-handoff).
 
-**Release status on December 21, 2026.** The [pinned 023 dataset](local-database-artifacts.md#hosted-snapshot-from-c336015)
-from `c336015` includes the Backend 008 function. The local Docker restore
+**Release status on December 27, 2026.** The [pinned 024 dataset](local-database-artifacts.md#hosted-snapshot-from-3a54ce3)
+from `3a54ce3` includes the Backend 008 function. The local Docker restore
 returned the expected Granblue and both SNK Sundays brackets before and
-after restart. The [v18 policy](local-database-artifacts.md#junes-023-snapshot-policy)
+after restart. The [v19 policy](local-database-artifacts.md#junes-024-snapshot-policy)
 clears the broadcast roster, late registration keys, prior usage,
 live windows, backup assignments, Twitch category evidence, private controls,
-audit history and schedule adjustments. Snapshot serve mode
+audit history, schedule adjustments, bracket polling, bracket history
+and archive exclusions. Snapshot serve mode
 reapplies the packaged migration. The catalog supplies bracket evidence only.
 The [exclusive live contract](https://github.com/KDotIV/Sengoku-Junes/blob/85aeb82/docs/watch-guide-replay-handoff.md#exclusive-playback-contract-from-migration-014)
 requires Junes 014. A stored stream link or scheduled start cannot authorize

@@ -83,7 +83,7 @@ passed hosted regression, synthetic session-handoff and CodeQL checks. The priva
 database job was skipped for the PR; isolated Docker/PostgreSQL/HTTPS passed locally.
 
 Local database scaffolding uses a persistent PostgreSQL 18 Docker volume backed by the
-[pinned private Azure package](local-database-artifacts.md#hosted-snapshot-from-c336015). Tests use fresh databases and the same
+[pinned private Azure package](local-database-artifacts.md#hosted-snapshot-from-3a54ce3). Tests use fresh databases and the same
 artifact's SQL assets. Scaffold commit `69323d4` and scoring commit `99e7e06` are on
 master; both revisions passed hosted checks and matching QA deployments. The
 [one-time bootstrap](https://github.com/KDotIV/Sengoku-Backend/actions/runs/47724015248)
@@ -281,23 +281,23 @@ after the owner granted three scoped reads.
 and produced the [first 023 dataset](local-database-artifacts.md#hosted-snapshot-from-eff98a6).
 [PR #44](https://github.com/KDotIV/Sengoku-Backend/pull/44) pinned the
 [PR #43 dataset](local-database-artifacts.md#hosted-snapshot-from-0393072).
-The [repository pin](../dev/local-database.lock.json) selects private policy
-package `1.0.0-qa.20261221.1`. It supports Junes 024 and retains the
-[Junes 023 snapshot from PR #48](local-database-artifacts.md#hosted-snapshot-from-c336015).
-The local PostgreSQL 18 restore passed all five sanitization checks. Use a
-[separate state directory](local-database-artifacts.md#preserve-an-older-docker-volume)
-to keep earlier volumes.
 
-[PR #49](https://github.com/KDotIV/Sengoku-Backend/pull/49) deployed both QA
-hosts at `f87e4a8`. The hosted snapshot failed. QA now has
-[Junes 024](local-database-artifacts.md#junes-024-snapshot-policy) and Worker
-`8597f75`. On December 21 the dedicated QA reader verified all 91 table
+[PR #49](https://github.com/KDotIV/Sengoku-Backend/pull/49) pinned the
+[023 snapshot from PR #48](local-database-artifacts.md#hosted-snapshot-from-c336015)
+and deployed both QA hosts at `f87e4a8`. Its snapshot failed after QA
+advanced to [Junes 024](local-database-artifacts.md#junes-024-snapshot-policy).
+Junes then deployed Worker `8597f75`. On December 21 the dedicated QA reader verified all 91 table
 and 14 sequence reads after the three scoped grants. No further SQL is
 pending for 024. The private v19 policy clears bracket polling, history and
-archive exclusions. The published package passed fresh download and
-PostgreSQL 18 restore checks. The first hosted 024 snapshot requires
-a release that includes both the new pin and the v19 policy allowlist.
-Do not rerun the PR #49 workflow against 024.
+archive exclusions. Do not rerun the PR #49 workflow against 024.
+
+[PR #50](https://github.com/KDotIV/Sengoku-Backend/pull/50) deployed both QA hosts
+at `3a54ce3` on December 27 with the v19 policy. The [repository pin](../dev/local-database.lock.json)
+now selects the [first hosted Junes 024 snapshot](local-database-artifacts.md#hosted-snapshot-from-3a54ce3).
+The PostgreSQL 18 restore passed all five sanitization checks. The local
+volume retained its restore marker across restart. Use a
+[separate state directory](local-database-artifacts.md#preserve-an-older-docker-volume)
+to keep earlier volumes.
 
 The [TV_FGC operator workflow](tv-fgc-operator-controls.md) uses a separate synthetic
 Junes fixture. Provider owns session, Admin, CSRF, alias and audit handling. Junes owns
