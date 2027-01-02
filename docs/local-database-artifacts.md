@@ -1426,8 +1426,8 @@ markers, disabled triggers, changed routine security, collation drift and
 an unvalidated constraint. All 17 previously supported restore profiles
 in the rehearsal also passed.
 
-**Published policy package.** The [repository pin](../dev/local-database.lock.json)
-selects `sengoku-local-database` version `1.0.0-qa.20261221.1` from the
+**Published policy package.** PR #50 selected
+`sengoku-local-database` version `1.0.0-qa.20261221.1` from the
 private Azure DevOps feed. On December 21 at 21:00 UTC a fresh download
 matched all 25 files, including the manifest. A clean import loaded all
 20 SQL assets and both private tools. Only the sanitizer, validator and
@@ -1445,8 +1445,45 @@ state. The capture preflight accepted v19 and rejected stale v18 inputs.
 The producer separately sanitized and validated a synthetic 024 database
 using the downloaded policy.
 
-Use a release containing both the v19 allowlist and this pin for the
-first hosted 024 capture. Do not rerun the PR #49 workflow.
+### Hosted snapshot from 3a54ce3
+
+The [repository pin](../dev/local-database.lock.json) selects the first
+hosted Junes 024 snapshot from [PR #50](https://github.com/KDotIV/Sengoku-Backend/pull/50),
+`1.0.0-ci.1798404090.g3a54ce366d1ac4c9c6eb6302933591360048ce79`.
+On December 27, 2026, [Provider](https://github.com/KDotIV/Sengoku-Backend/actions/runs/52168531372)
+and [Dispatcher](https://github.com/KDotIV/Sengoku-Backend/actions/runs/52168531384)
+passed QA readiness on `3a54ce3`. The [snapshot job](https://github.com/KDotIV/Sengoku-Backend/actions/runs/52169354174/job/161322258732)
+published the sanitized dataset to Azure DevOps and verified its download
+at 20:55 UTC. The [second trigger](https://github.com/KDotIV/Sengoku-Backend/actions/runs/52169356299/job/161324922985)
+verified the same package at 21:01 UTC without another capture or upload.
+
+| Verified file | SHA-256 |
+| --- | --- |
+| Manifest | `c74ea57015e004570bbb82372547532707d6a364042a06ee11119065531ea445` |
+| Sanitized snapshot | `7c51542378bc5f99c22aeb908ec3be61987d6242daba311d90f145573bd1edc5` |
+
+The independent download matched both release receipts. All 25 files
+passed verification. Only the dump and sanitization report changed from
+the [v19 policy package](#junes-024-snapshot-policy). A network-isolated
+PostgreSQL 18 restore passed all five sanitization checks and matched all
+2,649 reviewed definitions. This refresh requires no QA SQL or grants.
+
+The persistent volume kept its restore marker across restart. Before and
+after restart, the checks confirmed Junes 001–024, nine enabled triggers,
+the 25 reviewed 024 routine signatures, and the Granblue and SNK Sundays
+brackets. All 20 private tables and the operator edits view were empty.
+
+The working checkout preserved three local SQL overrides. The default
+launcher in a clean copy used all 20 packaged SQL files. Both starts
+applied Backend migrations 004–008 and passed Provider and Dispatcher
+readiness, internal key rejection and synthetic Admin login and logout
+with CSRF. The API returned 14 historical leagues and 333 schedule rows.
+No league was current on the test date. All 14 standings responses were
+`pending` because sanitization clears published scores.
+
+Hosted Admin controls and AUD-04 remained enabled. Both local starts used
+synthetic external services and returned the expected HTTP 503 for the
+disabled local operator status and live network endpoints.
 
 ### Preserve an older Docker volume
 
@@ -1456,11 +1493,11 @@ Run these commands from the repository root in PowerShell 7.4 or later.
 Reuse this directory on subsequent starts.
 
 ```powershell
-$db = ./scripts/LocalDatabase.ps1 -Action Up -StateDirectory .local-e2e/database-c336015
+$db = ./scripts/LocalDatabase.ps1 -Action Up -StateDirectory .local-e2e/database-3a54ce3
 ./tests/Run-LocalTests.ps1 -Snapshot -Serve -Configuration Release -DatabaseSettings $db.SettingsPath
 ```
 
-After stopping the hosts, use `./scripts/LocalDatabase.ps1 -Action Stop -StateDirectory .local-e2e/database-c336015`
+After stopping the hosts, use `./scripts/LocalDatabase.ps1 -Action Stop -StateDirectory .local-e2e/database-3a54ce3`
 to stop that database and retain its volume.
 
 ### Snapshot policy requirements
