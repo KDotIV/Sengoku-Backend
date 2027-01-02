@@ -200,6 +200,7 @@ public sealed class EventIntakeService : IEventIntakeService
         }
         // Include addresses vacated in the same batch. The resolver still owns
         // the address locks, so a conflict can roll back any coordinate updates.
+        // Compare only known codes. A missing country can be filled in later.
         if (!data.Any(entry => entry.Address is not null)) return;
         var priorVenues = previous.Values.Where(row => row.Address.HasValue).ToArray();
         if (await connection.ExecuteScalarAsync<bool>(new CommandDefinition("""
@@ -215,7 +216,7 @@ public sealed class EventIntakeService : IEventIntakeService
                 SELECT FROM incoming
                 JOIN venues other ON other.address_id = incoming.address_id
                 WHERE (incoming.country IN ('JP','KR') OR upper(trim(other.country_code)) IN ('JP','KR'))
-                  AND upper(trim(other.country_code)) IS DISTINCT FROM incoming.country
+                  AND NULLIF(upper(trim(other.country_code)), '') <> NULLIF(incoming.country, '')
             )
             """, new
         {

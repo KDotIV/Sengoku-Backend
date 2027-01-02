@@ -982,6 +982,28 @@ static class CatalogIntakeChecks
         }
         var results = await Task.WhenAll(TryConcurrentMove("JP"), TryConcurrentMove("KR"));
         check(results.Count(saved => saved) == 1, "overlapping first writes serialize conflicting venue countries");
+
+        foreach (var (id, country) in new[] { (first + 3, "JP"), (first + 5, "KR") })
+        {
+            var address = $"994 Synthetic Venue {country}";
+            var original = Venue(id, "US", address);
+            original.Event.CountryCode = null;
+            var neighbor = Venue(id + 1, "US", address);
+            neighbor.Event.CountryCode = null;
+            await intake.InsertEventCatalogData([original, neighbor]);
+            var addressId = await db.QuerySingleAsync<int>(
+                "SELECT address_id FROM public.events WHERE link_id=@id AND country_code IS NULL", new { id });
+            await intake.InsertEventCatalogData([Venue(id, country, address)]);
+            check(await db.ExecuteScalarAsync<bool>("""
+                SELECT EXISTS (
+                    SELECT FROM public.events e JOIN public.events other USING (address_id)
+                    WHERE e.link_id=@id AND e.address_id=@addressId AND e.country_code=@country AND e.region IS NULL
+                      AND other.link_id=@id+1 AND other.country_code IS NULL)
+                """, new { id, country, addressId }), $"{country} fills only the confirmed parent's missing country at a shared venue");
+            var enriched = await Snapshot(db);
+            await Reject(() => intake.InsertEventCatalogData([Venue(id + 1, "US", address)]));
+            check(await Snapshot(db) == enriched, $"a confirmed {country} country still blocks conflicting venue reuse");
+        }
     }
 
     private static EventData Parent(int id, string region, bool online) => new()
