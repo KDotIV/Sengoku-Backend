@@ -118,13 +118,15 @@ public sealed class EventIntakeService : IEventIntakeService
 
         foreach (var capture in data) { ArgumentNullException.ThrowIfNull(capture); capture.Validate(); }
 
-        if (data.Select(x => x.Event.LinkID).Distinct().Count() != data.Count)
+        var ids = data.Select(x => x.Event.LinkID).ToArray();
+        if (ids.Distinct().Count() != data.Count)
             throw new ArgumentException("Catalog batches cannot contain duplicate parent identities.", nameof(data));
 
         var payload = JsonSerializer.Serialize(data.Select(capture => new
         {
             link_id = capture.Event.LinkID, event_name = capture.Event.EventName,
-            event_description = capture.Event.EventDescription, region = capture.Event.Region,
+            event_description = capture.Event.EventDescription,
+            region = EventCatalogEntry.UsesUnmappedVenueCountry(capture.Event.CountryCode) ? null : capture.Event.Region,
             start_time = JsonUtcClock(capture.Event.StartTime), end_time = JsonUtcClock(capture.Event.EndTime),
             closing_registration_date = JsonUtcClock(capture.Event.ClosingRegistration),
             registration_open = capture.Event.IsRegistrationOpen, online_tournament = capture.Event.IsOnline,
@@ -139,6 +141,16 @@ public sealed class EventIntakeService : IEventIntakeService
 
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
 
+        // Serialize concurrent first inserts and moves before reading old geography.
+        // Use a separate two-key namespace so 005 still locks addresses before parents.
+        await connection.ExecuteAsync(new CommandDefinition("""
+            SELECT pg_advisory_xact_lock(hashtext('sengoku.catalog.geography'), link_id)
+            FROM unnest(@ids) AS parent(link_id) ORDER BY link_id
+            """, new { ids }, transaction, cancellationToken: cancellationToken));
+        var previous = (await connection.QueryAsync<(int Link, string? Country, int? Address)>(new CommandDefinition(
+            "SELECT link_id, country_code, address_id FROM public.events WHERE link_id = ANY(@ids)",
+            new { ids }, transaction, cancellationToken: cancellationToken))).ToDictionary(x => x.Link);
+
         await using var command = new NpgsqlCommand(
             "SELECT events_written, addresses_created FROM public.event_catalog_intake(@records)", connection, transaction);
         command.Parameters.AddWithValue("records", NpgsqlDbType.Jsonb, payload);
@@ -152,9 +164,67 @@ public sealed class EventIntakeService : IEventIntakeService
             if (result.Events != data.Count || await reader.ReadAsync(cancellationToken))
                 throw new InvalidOperationException("Catalog persistence returned an incomplete result.");
         }
+        await CheckVenueCountries(connection, transaction, data, ids, previous, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         OperationLog.Event("Database.Committed", ("Committed", true));
         return result;
+    }
+
+    private static async Task CheckVenueCountries(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        IReadOnlyList<EventCatalogEntry> data, int[] ids, Dictionary<int, (int Link, string? Country, int? Address)> previous,
+        CancellationToken cancellationToken)
+    {
+        // 005 preserves omitted location fields. Never carry a US region into JP/KR
+        // or keep the last country's city or subdivision after a confirmed move.
+        var international = data.Where(x => EventCatalogEntry.UsesUnmappedVenueCountry(
+                string.IsNullOrWhiteSpace(x.Event.CountryCode) ? previous.GetValueOrDefault(x.Event.LinkID).Country : x.Event.CountryCode))
+            .Select(x => x.Event.LinkID).ToArray();
+        var moved = data.Where(x => !string.IsNullOrWhiteSpace(x.Event.CountryCode) &&
+            previous.TryGetValue(x.Event.LinkID, out var prior) &&
+            (EventCatalogEntry.UsesUnmappedVenueCountry(prior.Country) || EventCatalogEntry.UsesUnmappedVenueCountry(x.Event.CountryCode)) &&
+            !string.Equals(prior.Country?.Trim(), x.Event.CountryCode?.Trim(), StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (international.Length > 0 || moved.Length > 0)
+        {
+            await connection.ExecuteAsync(new CommandDefinition("""
+                UPDATE public.events SET region = CASE WHEN link_id = ANY(@international) THEN NULL ELSE region END,
+                    city = CASE WHEN link_id = ANY(@clearCities) THEN NULL ELSE city END,
+                    addr_state = CASE WHEN link_id = ANY(@clearStates) THEN NULL ELSE addr_state END
+                WHERE (link_id = ANY(@international) AND region IS NOT NULL)
+                   OR link_id = ANY(@clearCities) OR link_id = ANY(@clearStates)
+                """, new
+            {
+                international,
+                clearCities = moved.Where(x => string.IsNullOrWhiteSpace(x.Event.City)).Select(x => x.Event.LinkID).ToArray(),
+                clearStates = moved.Where(x => string.IsNullOrWhiteSpace(x.Event.AddrState)).Select(x => x.Event.LinkID).ToArray()
+            }, transaction, cancellationToken: cancellationToken));
+        }
+        // Include addresses vacated in the same batch. The resolver still owns
+        // the address locks, so a conflict can roll back any coordinate updates.
+        // Compare only known codes. A missing country can be filled in later.
+        if (!data.Any(entry => entry.Address is not null)) return;
+        var priorVenues = previous.Values.Where(row => row.Address.HasValue).ToArray();
+        if (await connection.ExecuteScalarAsync<bool>(new CommandDefinition("""
+            WITH incoming AS (
+                SELECT DISTINCT address_id, upper(trim(country_code)) AS country
+                FROM public.events WHERE link_id = ANY(@ids) AND address_id IS NOT NULL
+            ), venues AS (
+                SELECT address_id, country_code FROM public.events
+                UNION ALL
+                SELECT * FROM unnest(@oldAddresses, @oldCountries)
+            )
+            SELECT EXISTS (
+                SELECT FROM incoming
+                JOIN venues other ON other.address_id = incoming.address_id
+                WHERE (incoming.country IN ('JP','KR') OR upper(trim(other.country_code)) IN ('JP','KR'))
+                  AND NULLIF(upper(trim(other.country_code)), '') <> NULLIF(incoming.country, '')
+            )
+            """, new
+        {
+            ids,
+            oldAddresses = priorVenues.Select(x => x.Address!.Value).ToArray(),
+            oldCountries = priorVenues.Select(x => x.Country).ToArray()
+        }, transaction, cancellationToken: cancellationToken)))
+            throw new ArgumentException("A venue address has conflicting country evidence.", nameof(data));
     }
     private static string? JsonUtcClock(DateTime? value) => value.HasValue
         ? DateTime.SpecifyKind((DateTime)UtcClock(value), DateTimeKind.Utc).ToString("O", CultureInfo.InvariantCulture)

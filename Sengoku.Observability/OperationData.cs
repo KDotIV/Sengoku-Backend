@@ -25,6 +25,7 @@ public sealed class OperationDataPolicy
         foreach (var name in new[] { "SessionActive", "SessionCreated", "SessionRevoked", "Created", "Committed", "Result", "HasResult", "Retryable" })
             fields[name] = new(name, value => value is bool flag ? flag.ToString().ToLowerInvariant() : null);
         fields["Username"] = new("Username", value => value is string s ? s : null);
+        fields["CountryCode"] = new("CountryCode", value => value is string code && code is "US" or "JP" or "KR" ? code : null);
         fields["Priority"] = new("Priority", value =>
             Scalar(value) is { } label && label is "High" or "Normal" or "Background" ? label : null);
         fields["WaitMs"] = new("WaitMs", Milliseconds);

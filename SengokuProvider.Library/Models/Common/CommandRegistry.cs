@@ -9,6 +9,7 @@
         IntakeEventsByGames = 104,
         IntakeOnlineEvents = 105,
         GetTournamentByLocation = 106,
+        IntakeEventsByCountry = 107,
         //Player Commands
         UpdatePlayer = 201,
         OnboardPlayerData = 202,

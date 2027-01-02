@@ -22,6 +22,21 @@ namespace SengokuProvider.Library.Models.Events
             else return false;
         }
     }
+    // Scheduled venue discovery only. The consumer owns the game list and query.
+    public sealed class IntakeEventsByCountryCommand : ICommand
+    {
+        public required string CountryCode { get; init; }
+        public required int PerPage { get; init; }
+        public required int StartDate { get; init; }
+        public required int EndDate { get; init; }
+        public CommandRegistry Topic { get; set; } = CommandRegistry.IntakeEventsByCountry;
+        public string? Response { get; set; }
+
+        public bool Validate() => Topic == CommandRegistry.IntakeEventsByCountry &&
+            CountryCode is "JP" or "KR" && PerPage is > 0 and <= 10 &&
+            StartDate > 0 && EndDate > StartDate;
+    }
+
     public sealed class IntakeOnlineEventsCommand : ICommand
     {
         public required int PerPage { get; set; }

@@ -18,6 +18,7 @@ using SengokuDispatcher.Library.Services.Scheduling;
 using SengokuDispatcher.Library.Workflows.Events;
 using SengokuProvider.Library.Models.Common;
 using SengokuProvider.Library.Models.Events;
+using SengokuProvider.Library.Models.Regions;
 using SengokuProvider.Library.Services.Common;
 using SengokuProvider.Library.Services.Events;
 
@@ -206,6 +207,8 @@ static class CatalogIntakeChecks
         await CheckPageRecovery(connection, db, region.Name, Check);
         await CheckVenueConflicts(connection, db, region.Name, Check);
         await CheckScheduledIntake(connection, db, region.Name, Check);
+        await CheckRegionGroup(fixture.Query, db, Check);
+        await CheckCountryIntake(connection, db, region, Check);
 
         // A real child may legitimately share an integer with an unrelated parent.
         fixture.Nodes = [Node(FirstId + 10, FirstId + 20, venue, region.Name)];
@@ -718,6 +721,291 @@ static class CatalogIntakeChecks
         }
     }
 
+    private static async Task CheckRegionGroup(EventQueryService query, NpgsqlConnection db, Action<bool, string> check)
+    {
+        string[] aliases = [" jp ", "Kr", " oCe ", " jp/KR/oce "];
+        foreach (var alias in aliases)
+            check((await query.QueryRelatedRegionsById(alias)).Count == 0, "a group without members has no synthetic region IDs");
+
+        // The service opens independent connections. Commit one synthetic insert and
+        // remove exactly those rows afterward, even if a lookup assertion fails.
+        (string Id, string Name, string Province)[] rows =
+        [
+            ("QO001", "Synthetic Pacific", "OCE"),
+            ("00043", "Synthetic Japan", "JP"),
+            ("QG001", "Synthetic Group", "JP/KR/OCE"),
+            ("00042", "Synthetic Korea", "KR"),
+            ("JP-01", "合成テスト", "JP/KR/OCE"),
+            ("KR-11", "가상 도시", "JP/KR/OCE"),
+            ("AU-NSW", "Synthetic Local", "JP/KR/OCE"),
+            ("NZ-AUK", "Synthetic Pacific", "JP/KR/OCE"),
+            ("00041", "Synthetic Local", "GA"),
+            ("00051", "Synthetic Related", "GA"),
+            ("000421", "Synthetic Australia", "AU"), // Longer than the grouped ID 00042.
+            ("QN001", "Synthetic New Zealand", "NZ"),
+            ("OC001", "OCE", "OC")
+        ];
+        var parameters = new
+        {
+            ids = rows.Select(row => row.Id).ToArray(), names = rows.Select(row => row.Name).ToArray(),
+            provinces = rows.Select(row => row.Province).ToArray()
+        };
+        var inserted = await db.ExecuteAsync("""
+            INSERT INTO public.regions(id, name, province, latitude, longitude)
+            SELECT id, name, province,
+                   CASE WHEN strpos(id, '-') = 0 THEN 12.3 END,
+                   CASE WHEN strpos(id, '-') = 0 THEN 45.6 END
+            FROM unnest(@ids, @names, @provinces) AS r(id, name, province)
+            """, parameters);
+        try
+        {
+            check(inserted == rows.Length, "all synthetic lookup rows were inserted");
+            string[] expected = ["00042", "00043", "AU-NSW", "JP-01", "KR-11", "NZ-AUK", "QG001", "QO001"];
+            var origins = await query.GetRegionData([.. expected, "00041"]);
+            check(origins.Count == 1 && origins[0].Id == "00041",
+                "grouped rows with and without coordinates are excluded from distance origins");
+            foreach (var partial in new[] { "AU", "NZ", "JP-0", "KR-" })
+                check((await query.QueryRelatedRegionsById(partial)).Count == 0,
+                    "partial country-prefixed IDs cannot identify the whole lookup group");
+            foreach (var selector in aliases.Concat(expected))
+            {
+                check((await query.QueryRelatedRegionsById(selector)).SequenceEqual(expected),
+                    "group lookup returns only explicitly labelled members once in ascending ID order");
+                check((await query.QueryLocalRegionsById(selector)).Count == 0,
+                    "a lookup group cannot serve as a local ZIP prefix");
+                var events = await query.GetEventsByLocation(new GetTournamentsByLocationCommand
+                {
+                    RegionId = selector, Priority = "distance", PerPage = 10, GameIds = [33945]
+                }, 1);
+                check(events.Count == 0, "group lookup cannot use fallback coordinates for event searches");
+            }
+
+            var local = await query.QueryLocalRegionsById("0004");
+            var related = await query.QueryRelatedRegionsById("0004");
+            check(local.Contains("00041") && !local.Contains("00051") && !local.Intersect(expected).Any()
+                && related.Contains("00041") && related.Contains("00051") && !related.Intersect(expected).Any(),
+                "ordinary US ZIP prefixes and province expansion exclude grouped rows");
+            foreach (var column in new[] { "id", "name" })
+            {
+                var grouped = await query.QueryRegion(new GetRegionCommand
+                    { QueryParameter = Tuple.Create(column, column == "id" ? "00042" : "Synthetic Korea") });
+                var ordinary = await query.QueryRegion(new GetRegionCommand
+                    { QueryParameter = Tuple.Create(column, column == "id" ? "00041" : "Synthetic Local") });
+                check(grouped is null && ordinary?.Id == "00041", "US city and ZIP assignment ignore grouped rows");
+            }
+        }
+        finally
+        {
+            var removed = await db.ExecuteAsync("""
+                DELETE FROM public.regions r USING unnest(@ids, @names, @provinces) AS fixture(id, name, province)
+                WHERE r.id=fixture.id AND r.name=fixture.name AND r.province=fixture.province
+                """, parameters);
+            check(removed == rows.Length, "removed only the synthetic lookup rows");
+        }
+    }
+
+    private static async Task CheckCountryIntake(string connection, NpgsqlConnection db, Region region, Action<bool, string> check)
+    {
+        var bus = new RecordingBus();
+        using var scheduler = new WorkflowFixture(connection, bus, enableCountries: true);
+        var cutoff = new DateTimeOffset(Start.AddHours(2));
+        await scheduler.DispatchScheduled(new ScheduleClock(cutoff.AddDays(-14)));
+        check(bus.LocationMessages.Count == 50 && bus.OnlineMessages.Count == 1
+            && bus.CountryMessages.Select(item => item.Command.CountryCode).Order().SequenceEqual(["JP", "KR"])
+            && bus.CountryMessages.All(item => (int)item.Command.Topic == 107 && item.Command.PerPage == 10
+                && item.Command.EndDate == cutoff.ToUnixTimeSeconds() && item.Command.StartDate == bus.LocationMessages[0].Command.StartDate),
+            "only JP and KR are scheduled in the same UTC window, even with OCE configured");
+        var rejectedGroup = await scheduler.ProcessMessage(JsonSerializer.Serialize(new
+        {
+            MessagePriority = 0,
+            Command = new { Topic = 107, CountryCode = "OCE", PerPage = 10, StartDate = 1, EndDate = 2 }
+        }));
+        check(rejectedGroup.Receiver.DeadLetters.SequenceEqual([(rejectedGroup.Message, "InvalidCommand")])
+            && scheduler.QueryCount == 0, "an OCE lookup label cannot trigger country intake");
+        var hasProjection = await db.ExecuteScalarAsync<bool>("SELECT to_regprocedure('public.junes_bracket_catalog_v1(bigint[])') IS NOT NULL");
+        foreach (var (command, body) in bus.CountryMessages)
+        {
+            var country = command.CountryCode;
+            var japan = country == "JP";
+            var first = FirstId + (japan ? 920 : 960);
+            var second = first + 3;
+            var street = japan ? "架空町１丁目２番３号 テスト会館" : "가상로 123 테스트홀";
+            var city = japan ? "東京都" : "서울특별시";
+            var subdivision = japan ? "13" : "11";
+            var name = japan ? "架空大会" : "가상 대회";
+
+            // A previously local parent moves abroad. Its new city collides with a US region name.
+            var original = Parent(first, region.Id, online: false);
+            original.City = region.Name;
+            await new EventIntakeService(connection).InsertEventCatalogData([
+                new EventCatalogEntry(original, new AddressData { Address = $"{first} Country Test Road, GA" }, true)
+            ]);
+            check(await db.ExecuteScalarAsync<bool>("""
+                SELECT region=@id AND addr_state='GA' AND country_code='US' FROM events WHERE link_id=@first
+                """, new { first, id = region.Id }), $"{country} starts with a US region and subdivision");
+
+            var local = Node(first, first + 1, street, region.Name);
+            local["countryCode"] = country;
+            local["addrState"] = null;
+            local["name"] = name;
+            local["events"] = new[] { Child(first, first + 1), Child(first, first + 2, "unlisted", 1900000001) };
+            var hybrid = Node(second, second + 1, street, city, online: true, offline: true);
+            hybrid["countryCode"] = country;
+            hybrid["addrState"] = subdivision;
+            hybrid["events"] = new[] { Child(second, second + 1, "tekken", 49783) };
+
+            // Online-only parents count toward page totals but belong to the worldwide scan.
+            var skipped = Enumerable.Range(0, command.PerPage - 1).Select(index =>
+            {
+                var id = first + 5 + 2 * index;
+                var online = Node(id, id + 1, null, null, online: true, offline: false);
+                online["countryCode"] = country;
+                online["addrState"] = null;
+                return online;
+            });
+            var firstPage = new GraphQlPage([local, .. skipped]);
+            if (japan)
+            {
+                var before = await Snapshot(db);
+                foreach (var (field, value, retryable) in new (string, object?, bool)[]
+                {
+                    ("countryCode", "KR", true), ("countryCode", null, true), ("events", null, true),
+                    ("events", Array.Empty<object>(), true),
+                    ("events", new[] { Child(second, second + 1, "unsupported", 1900000001) }, true),
+                    ("venueAddress", null, false)
+                })
+                {
+                    var rejected = new Dictionary<string, object?>(hybrid) { [field] = value };
+                    using var broken = new WorkflowFixture(connection, bus, enableCountries: true)
+                    {
+                        ExpectedCountry = command, Pages = [firstPage, new([rejected])]
+                    };
+                    var failed = await broken.ProcessMessage(body);
+                    check(failed.Preserved(retryable) && (retryable
+                            ? failed.Failure is IncompleteIntakeException && broken.RequestedPages.SequenceEqual([1, 2, 2, 2])
+                            : failed.Failure is ArgumentException && broken.RequestedPages.SequenceEqual([1, 2])),
+                        $"invalid {field} on the last country page preserves failed work and bounds retries");
+                    check(await Snapshot(db) == before && bus.Children.Count == 0,
+                        $"invalid {field} on the last country page preserves the US parent and writes no venue, bracket or job");
+                }
+                using var repeated = new WorkflowFixture(connection, bus, enableCountries: true)
+                {
+                    ExpectedCountry = command, Pages = [firstPage, new([firstPage.Nodes[1]])]
+                };
+                var duplicate = await repeated.ProcessMessage(body);
+                check(duplicate.Preserved(true) && duplicate.Failure is IncompleteIntakeException &&
+                    await Snapshot(db) == before, "filtered online duplicates cannot conceal a missing venue on the last page");
+            }
+
+            using var worker = new WorkflowFixture(connection, bus, enableCountries: true)
+            {
+                ExpectedCountry = command, Pages = [firstPage, new([hybrid])]
+            };
+            var result = await worker.ProcessMessage(body);
+            check(result.Failure is null && result.Receiver.Completed.SequenceEqual([result.Message])
+                && result.Receiver.Abandoned.Count == 0 && result.Receiver.DeadLetters.Count == 0
+                && worker.RequestedPages.SequenceEqual([1, 2]), $"{country} completes both pages exactly once");
+            var parents = await db.QueryAsync<(int Id, bool Online, bool Venue, string City, string? State, string Name)>("""
+                SELECT e.link_id, e.online_tournament,
+                       e.has_offline_events AND e.country_code=@country AND e.region IS NULL
+                       AND a.address=@street AND a.latitude IS NULL AND a.longitude IS NULL,
+                       e.city, e.addr_state, e.event_name
+                FROM events e LEFT JOIN addresses a ON a.id=e.address_id
+                WHERE e.link_id BETWEEN @first AND @last ORDER BY e.link_id
+                """, new { country, street, first, last = first + 39 });
+            check(parents.SequenceEqual([(first, false, true, region.Name, null, name),
+                (second, true, true, city, subdivision, "Synthetic catalog " + second)]),
+                $"{country} preserves international text, clears stale US geography and skips online-only parents");
+            (int Parent, int Child, int Game)[] expected =
+                [(first, first + 1, 33945), (first, first + 2, 1900000001), (second, second + 1, 49783)];
+            var children = await db.QueryAsync<(int Parent, int Child, int Game)>("""
+                SELECT t.event_link, t.id, t.game_id FROM tournament_links t
+                WHERE t.event_link BETWEEN @first AND @last OR t.id BETWEEN @first AND @last ORDER BY t.id
+                """, new { first, last = first + 39 });
+            check(children.SequenceEqual(expected) && bus.Children.Count == 0
+                && await HasPendingWork(db, expected.Select(row => (row.Parent, row.Child)).ToArray()),
+                $"{country} durably queues every real bracket, including the unlisted sibling, without inline sends");
+            var editions = await db.QueryAsync<int>("""
+                SELECT link_id FROM event_feed_editions WHERE link_id BETWEEN @first AND @last AND ends>starts ORDER BY link_id
+                """, new { first, last = first + 39 });
+            check(editions.SequenceEqual([first, second]), $"{country} exposes both dated editions to Junes");
+            if (!hasProjection) continue; // Older local fixture bundles predate optional Backend migration 008.
+            var projected = await db.QueryAsync<(int Parent, int Child, int Game)>("""
+                SELECT tournament_id::int, bracket_id::int, game_id
+                FROM public.junes_bracket_catalog_v1(ARRAY[@first,@second]::bigint[])
+                WHERE venue_country=@country AND venue_state IS NULL AND online_region IS NULL AND is_online IS NULL
+                    AND edition_id IS NOT NULL AND bracket_starts_at=@starts
+                ORDER BY bracket_id
+                """, new { first, second, country, starts = Start.AddHours(1) });
+            check(projected.SequenceEqual(expected), $"{country} exposes exact Junes bracket identities, UTC starts and venue evidence only");
+        }
+        await CheckCountryMoves(connection, db, region, check);
+    }
+
+    private static async Task CheckCountryMoves(string connection, NpgsqlConnection db, Region region, Action<bool, string> check)
+    {
+        var intake = new EventIntakeService(connection);
+        const int first = FirstId + 990;
+        const string street = "990 Synthetic Venue Street";
+        EventCatalogEntry Venue(int id, string code, string address)
+        {
+            var parent = Parent(id, region.Id, online: false);
+            parent.CountryCode = code;
+            parent.City = code == "US" ? null : "架空町";
+            parent.AddrState = code == "US" ? null : "13";
+            return new EventCatalogEntry(parent, new AddressData { Address = address }, true);
+        }
+
+        await intake.InsertEventCatalogData([Venue(first, "jp", street)]);
+        var unknown = Venue(first, "JP", street);
+        unknown.Event.CountryCode = null;
+        await intake.InsertEventCatalogData([unknown]);
+        check(await db.ExecuteScalarAsync<bool>("SELECT country_code='JP' AND region IS NULL FROM events WHERE link_id=@first",
+            new { first }), "a missing country on refresh cannot restore a US region to a known JP venue");
+        var before = await Snapshot(db);
+        await Reject(() => intake.InsertEventCatalogData([Venue(first, "US", street)]));
+        await Reject(() => intake.InsertEventCatalogData([Venue(first + 1, "KR", street.ToUpperInvariant())]));
+        await Reject(() => intake.InsertEventCatalogData([
+            Venue(first, "US", "992 New Test Street, GA"), Venue(first + 1, "KR", street)
+        ]));
+        check(await Snapshot(db) == before, "national moves and separate venues cannot reuse a conflicting address");
+        await intake.InsertEventCatalogData([Venue(first, "US", "992 New Test Street, GA")]);
+        check(await db.ExecuteScalarAsync<bool>("""
+            SELECT region=@id AND city IS NULL AND addr_state IS NULL AND country_code='US'
+            FROM events WHERE link_id=@first
+            """, new { first, id = region.Id }), "returning US venue does not inherit a foreign city or subdivision");
+
+        async Task<bool> TryConcurrentMove(string code)
+        {
+            try { await intake.InsertEventCatalogData([Venue(first + 2, code, "993 Concurrent Venue")]); return true; }
+            catch (ArgumentException) { return false; }
+        }
+        var results = await Task.WhenAll(TryConcurrentMove("JP"), TryConcurrentMove("KR"));
+        check(results.Count(saved => saved) == 1, "overlapping first writes serialize conflicting venue countries");
+
+        foreach (var (id, country) in new[] { (first + 3, "JP"), (first + 5, "KR") })
+        {
+            var address = $"994 Synthetic Venue {country}";
+            var original = Venue(id, "US", address);
+            original.Event.CountryCode = null;
+            var neighbor = Venue(id + 1, "US", address);
+            neighbor.Event.CountryCode = null;
+            await intake.InsertEventCatalogData([original, neighbor]);
+            var addressId = await db.QuerySingleAsync<int>(
+                "SELECT address_id FROM public.events WHERE link_id=@id AND country_code IS NULL", new { id });
+            await intake.InsertEventCatalogData([Venue(id, country, address)]);
+            check(await db.ExecuteScalarAsync<bool>("""
+                SELECT EXISTS (
+                    SELECT FROM public.events e JOIN public.events other USING (address_id)
+                    WHERE e.link_id=@id AND e.address_id=@addressId AND e.country_code=@country AND e.region IS NULL
+                      AND other.link_id=@id+1 AND other.country_code IS NULL)
+                """, new { id, country, addressId }), $"{country} fills only the confirmed parent's missing country at a shared venue");
+            var enriched = await Snapshot(db);
+            await Reject(() => intake.InsertEventCatalogData([Venue(id + 1, "US", address)]));
+            check(await Snapshot(db) == enriched, $"a confirmed {country} country still blocks conflicting venue reuse");
+        }
+    }
+
     private static EventData Parent(int id, string region, bool online) => new()
     {
         LinkID = id, EventName = "Synthetic catalog " + id, EventDescription = "Catalog regression",
@@ -883,6 +1171,7 @@ static class CatalogIntakeChecks
         public List<int> Children { get; } = [];
         public List<string> OnlineMessages { get; } = [];
         public List<(IntakeEventsByLocationCommand Command, string Body)> LocationMessages { get; } = [];
+        public List<(IntakeEventsByCountryCommand Command, string Body)> CountryMessages { get; } = [];
         public Task<bool> SendBatchAsync(string? queueName, string messages)
         {
             using var message = JsonDocument.Parse(messages);
@@ -894,6 +1183,12 @@ static class CatalogIntakeChecks
                     OnlineMessages.Add(messages);
                 else if (command.GetProperty("Topic").GetInt32() == (int)CommandRegistry.IntakeEventsByLocation)
                     LocationMessages.Add((command.Deserialize<IntakeEventsByLocationCommand>()!, messages));
+                else if (command.GetProperty("Topic").GetInt32() == (int)CommandRegistry.IntakeEventsByCountry)
+                {
+                    if (command.EnumerateObject().Any(property => property.Name.Contains("game", StringComparison.OrdinalIgnoreCase)))
+                        throw new Exception("Country game filters must be decided by the worker.");
+                    CountryMessages.Add((command.Deserialize<IntakeEventsByCountryCommand>()!, messages));
+                }
             }
             else throw new Exception("Unexpected catalog queue.");
             return Task.FromResult(true);
@@ -928,6 +1223,7 @@ static class CatalogIntakeChecks
 
     private sealed class WorkflowFixture : IDisposable, IOperationSink
     {
+        private readonly IConfiguration _configuration;
         private readonly HttpClient _http;
         private readonly GraphQLHttpClient _graphql;
         private readonly EventOperations _operations;
@@ -937,6 +1233,7 @@ static class CatalogIntakeChecks
         public Func<GraphQlPage, int, int, GraphQlPage>? PageResponse { get; init; }
         public IntakeOnlineEventsCommand? ExpectedOnline { get; init; }
         public IntakeEventsByLocationCommand? ExpectedLocation { get; init; }
+        public IntakeEventsByCountryCommand? ExpectedCountry { get; init; }
         public bool FilterByCountry { get; init; }
         public (string? State, string? Country, bool ByGame) LocationFilter { get; private set; }
         public List<OperationStage> Rejections { get; } = [];
@@ -945,7 +1242,7 @@ static class CatalogIntakeChecks
         public int QueryCount { get; private set; }
         public List<int> RequestedPages { get; } = [];
 
-        public WorkflowFixture(string connection, RecordingBus bus)
+        public WorkflowFixture(string connection, RecordingBus bus, bool enableCountries = false)
         {
             var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
             {
@@ -953,6 +1250,13 @@ static class CatalogIntakeChecks
                 ["ServiceBusSettings:EventReceivedQueue"] = "catalog-regression-event",
                 ["ServiceBusSettings:PlayerReceivedQueue"] = "catalog-regression-player"
             }).Build();
+            if (enableCountries)
+            {
+                configuration["Dispatcher:CountryDiscovery:JP"] = "true";
+                configuration["Dispatcher:CountryDiscovery:KR"] = "true";
+                configuration["Dispatcher:CountryDiscovery:OCE"] = "true";
+            }
+            _configuration = configuration;
             _http = new HttpClient(new Transport(this));
             _graphql = new GraphQLHttpClient(new GraphQLHttpClientOptions
             {
@@ -970,8 +1274,9 @@ static class CatalogIntakeChecks
             Rejections.AddRange(package.Stages.Where(stage => stage.Title == "Catalog.PageRejected"));
             LocationsSaved.AddRange(package.Stages.Where(stage => stage.Title == "Catalog.LocationSaved"));
         }
+        public EventQueryService Query => _query;
         public Task<AddressData> ReadAddress(int id) => _query.GetAddressById(id);
-        public Task DispatchScheduled(TimeProvider clock) => new ScheduledIntakeService(_operations, _query, null!, null!, null!, clock)
+        public Task DispatchScheduled(TimeProvider clock) => new ScheduledIntakeService(_operations, _query, null!, null!, null!, clock, _configuration)
             .RunEventIntakeScheduler(CancellationToken.None);
         public Task<WorkerResult> ProcessLocationMessage(CancellationToken cancellationToken = default)
         {
@@ -988,7 +1293,7 @@ static class CatalogIntakeChecks
                 .AddScoped<IEventHandlerFactory, EventHandlerFactory>().BuildServiceProvider(validateScopes: true);
             await using var client = new MemoryBus();
             await using var receiver = new SettlementReceiver();
-            using var worker = new EventReceivedWorker(NullLogger<EventReceivedWorker>.Instance, new ConfigurationBuilder().Build(),
+            using var worker = new EventReceivedWorker(NullLogger<EventReceivedWorker>.Instance, _configuration,
                 client, services.GetRequiredService<IServiceScopeFactory>(), new OperationLogger(this, new OperationDataPolicy()));
             var message = ServiceBusModelFactory.ServiceBusReceivedMessage(body: new BinaryData(body), messageId: "catalog-regression");
             // Reflection enters the production callback without starting a listener.
@@ -1028,7 +1333,22 @@ static class CatalogIntakeChecks
                 fixture.QueryCount++;
                 var variables = body.RootElement.GetProperty("variables");
                 var compact = string.Concat(query.Where(c => !char.IsWhiteSpace(c)));
-                if (variables.TryGetProperty("state", out var state))
+                if (fixture.ExpectedCountry is { } scope)
+                {
+                    int[] games = [114292, 73221, 48548, 33945, 107706, 43868, 49783, 18];
+                    if (!compact.Contains("countryCode:$countryCode") || !compact.Contains("videogameIds:$videogameIds")
+                        || compact.Contains("addrState:") || variables.TryGetProperty("state", out _)
+                        || !compact.Contains("addrState") || !compact.Contains("venueAddress")
+                        || !compact.Contains("page:$pagenum") || !compact.Contains("perPage:$perPage")
+                        || !compact.Contains("afterDate:$yearStart") || !compact.Contains("beforeDate:$yearEnd")
+                        || variables.GetProperty("countryCode").GetString() != scope.CountryCode
+                        || variables.GetProperty("yearStart").GetInt32() != scope.StartDate
+                        || variables.GetProperty("yearEnd").GetInt32() != scope.EndDate
+                        || variables.GetProperty("perPage").GetInt32() != scope.PerPage
+                        || !variables.GetProperty("videogameIds").EnumerateArray().Select(id => id.GetInt32()).Order().SequenceEqual(games.Order()))
+                        throw new Exception("Country discovery must page by country, date and the eight TV games without a state filter.");
+                }
+                else if (variables.TryGetProperty("state", out var state))
                 {
                     var country = variables.TryGetProperty("countryCode", out var code) ? code.GetString() : null;
                     if (!compact.Contains("addrState:$state") || (country != null &&

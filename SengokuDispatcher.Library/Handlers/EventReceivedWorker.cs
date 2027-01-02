@@ -2,6 +2,7 @@ using Azure.Messaging.ServiceBus;
 using Sengoku.Observability;
 using SengokuDispatcher.Library.Factories;
 using SengokuDispatcher.Library.Models.Messaging;
+using SengokuDispatcher.Library.Services.Scheduling;
 using SengokuProvider.Library.Models.Common;
 using SengokuProvider.Library.Models.Events;
 using SengokuProvider.Library.Services.Common;
@@ -24,6 +25,18 @@ public class EventReceivedWorker(ILogger<EventReceivedWorker> log, IConfiguratio
         var factory = services.GetRequiredService<IEventHandlerFactory>();
         switch (command)
         {
+            case IntakeEventsByCountryCommand country when country.Validate():
+                OperationLog.Data(("CountryCode", country.CountryCode));
+                // A rollout can be paused between enqueue and delivery. Preserve
+                // those messages for review without querying or writing anything.
+                if (!EventRequestConstants.CountryEnabled(config, country.CountryCode))
+                    return MessageOutcome.CountryDiscoveryDisabled;
+                var countryResult = await factory.CreateIntakeHandler().IntakeCountryTournamentData(country, ct);
+                if (countryResult is not [var venues, var tournaments, var events] || venues < 0 || tournaments < 0 || events < 0)
+                    throw new InvalidOperationException("Incomplete country intake result.");
+                log.LogInformation("Country {CountryCode} saved {Addresses} addresses, {Parents} tournaments and {Children} events.",
+                    country.CountryCode, venues, tournaments, events);
+                break;
             case IntakeEventsByLocationCommand location when location.Validate():
                 var result = await factory.CreateIntakeHandler().IntakeTournamentData(location, ct);
                 if (result is not [var addresses, var parents, var children] || addresses < 0 || parents < 0 || children < 0)

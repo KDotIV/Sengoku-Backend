@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Configuration;
 using SengokuDispatcher.Library.Workflows.Events;
 using SengokuProvider.Library.Models.Common;
 using SengokuProvider.Library.Models.Events;
@@ -19,6 +20,7 @@ namespace SengokuDispatcher.Library.Services.Scheduling
         private readonly ILegendIntakeService _legendIntakeService;
         private readonly IPlayerOperations _playerIntakeService;
         private readonly TimeProvider _clock;
+        private readonly IConfiguration? _configuration;
 
         public ScheduledIntakeService(IEventOperations events, IEventQueryService eventQuery, ILegendQueryService legendQuery, ILegendIntakeService legendIntake,
             IPlayerOperations playerIntake)
@@ -26,8 +28,13 @@ namespace SengokuDispatcher.Library.Services.Scheduling
 
         public ScheduledIntakeService(IEventOperations events, IEventQueryService eventQuery, ILegendQueryService legendQuery, ILegendIntakeService legendIntake,
             IPlayerOperations playerIntake, TimeProvider clock)
+            : this(events, eventQuery, legendQuery, legendIntake, playerIntake, clock, null) { }
+
+        public ScheduledIntakeService(IEventOperations events, IEventQueryService eventQuery, ILegendQueryService legendQuery, ILegendIntakeService legendIntake,
+            IPlayerOperations playerIntake, TimeProvider? clock = null, IConfiguration? configuration = null)
         {
-            _clock = clock;
+            _clock = clock ?? TimeProvider.System;
+            _configuration = configuration;
             _events = events;
             _eventQueryService = eventQuery;
             _legendQueryService = legendQuery;
@@ -205,7 +212,35 @@ namespace SengokuDispatcher.Library.Services.Scheduling
                     continue;
                 }
             }
+            // Each country is an independent delivery. Keep both the US state
+            // messages and worldwide online work ahead of this optional expansion.
+            foreach (var country in EventRequestConstants.VenueCountries)
+            {
+                if (!EventRequestConstants.CountryEnabled(_configuration, country)) continue;
+                cancellationToken.ThrowIfCancellationRequested();
+                var command = new IntakeEventsByCountryCommand
+                {
+                    CountryCode = country, PerPage = 10, StartDate = startTimestamp, EndDate = endTimestamp
+                };
+                try
+                {
+                    if (await _events.SendEventIntakeCountryMessage(command))
+                        currentResult.Success.Add(country, "Queued");
+                    else
+                        currentResult.Errors.Add(country, "The country command could not be dispatched.");
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+                catch (Exception ex)
+                {
+                    OperationLog.Failure(ex);
+                    currentResult.Errors.Add(country, "The country command failed.");
+                }
+                OperationLog.Event("Catalog.CountryDispatch", ("CountryCode", country),
+                    ("Outcome", currentResult.Success.ContainsKey(country) ? "Queued" : "Failed"));
+            }
             Console.WriteLine($"Intake Completed: Success: {currentResult.Success.Count} \n\n Failed: {currentResult.Errors.Count}");
+            if (EventRequestConstants.VenueCountries.Any(currentResult.Errors.ContainsKey))
+                throw new InvalidOperationException("One or more scheduled country searches could not be queued.");
         }
     }
 }

@@ -54,6 +54,21 @@ namespace SengokuDispatcher.Library.Workflows.Events
                 ("ResultCount", result.Parents), ("ItemCount", result.Children));
             return [result.Addresses, result.Parents, result.Children];
         }
+        public async Task<List<int>> IntakeCountryTournamentData(IntakeEventsByCountryCommand command, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(command);
+            if (!command.Validate()) throw new ArgumentException("Invalid country intake command.", nameof(command));
+            cancellationToken.ThrowIfCancellationRequested();
+            var capture = await QueryStartggTournamentsByCountry(command, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            // Keep online-only work on topic 105. Remove it after validating the
+            // original page counts and before deriving either parents or children.
+            capture.Events.Nodes.RemoveAll(node => EventCatalogEntry.IsOnlineOnly(node.IsOnline, node.HasOfflineEvents));
+            var result = await PersistCatalog(capture, cancellationToken);
+            OperationLog.Event("Catalog.CountrySaved", ("CountryCode", command.CountryCode),
+                ("ResultCount", result.Parents), ("ItemCount", result.Children));
+            return [result.Addresses, result.Parents, result.Children];
+        }
         public Task<List<int>> IntakeOnlineTournamentData(IntakeOnlineEventsCommand command) =>
             IntakeOnlineTournamentData(command, CancellationToken.None);
         public async Task<List<int>> IntakeOnlineTournamentData(IntakeOnlineEventsCommand command, CancellationToken cancellationToken)
@@ -167,6 +182,15 @@ namespace SengokuDispatcher.Library.Workflows.Events
                 OperationLog.Failure(ex);
                 throw new ApplicationException($"Unexpected Error Occurred: {ex.StackTrace}", ex);
             }
+        }
+        public Task<bool> SendEventIntakeCountryMessage(IntakeEventsByCountryCommand command)
+        {
+            ArgumentNullException.ThrowIfNull(command);
+            if (!command.Validate()) throw new ArgumentException("Invalid country intake command.", nameof(command));
+            var queue = _config["ServiceBusSettings:EventReceivedQueue"];
+            if (string.IsNullOrWhiteSpace(queue)) return Task.FromResult(false);
+            var envelope = new EventReceivedData { Command = command, MessagePriority = MessagePriority.SystemIntake };
+            return _azureBusApiService.SendBatchAsync(queue, JsonConvert.SerializeObject(envelope, JsonSettings.DefaultSettings));
         }
         public async Task<bool> SendEventIntakeOnlineMessage(IntakeOnlineEventsCommand eventCmd)
         {
@@ -327,7 +351,10 @@ namespace SengokuDispatcher.Library.Workflows.Events
                 foreach (var parent in parents)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    parent.Event.Region = await GetRegionId(parent.Event.City);
+                    // The legacy city index has no country namespace. It cannot
+                    // identify a JP/KR region, even when the city text matches.
+                    if (!EventCatalogEntry.UsesUnmappedVenueCountry(parent.Event.CountryCode))
+                        parent.Event.Region = await GetRegionId(parent.Event.City);
                 }
 
                 var addresses = 0;
@@ -550,6 +577,28 @@ namespace SengokuDispatcher.Library.Workflows.Events
             }, onlineOnly: false, CancellationToken.None, state, countryCode);
         }
 
+        private Task<EventGraphQLResult> QueryStartggTournamentsByCountry(IntakeEventsByCountryCommand command, CancellationToken cancellationToken)
+        {
+            const string query = """
+                query TournamentQuery($perPage: Int, $pagenum: Int, $countryCode: String!, $videogameIds: [ID], $yearStart: Timestamp, $yearEnd: Timestamp) {
+                  tournaments(query: { perPage: $perPage, page: $pagenum, filter: {
+                    countryCode: $countryCode, videogameIds: $videogameIds, afterDate: $yearStart, beforeDate: $yearEnd
+                  }}) {
+                    nodes { id name slug startAt endAt addrState countryCode city lat lng venueAddress
+                      registrationClosesAt isRegistrationOpen isOnline hasOfflineEvents
+                      events { id startAt videogame { id } slug numEntrants }
+                    }
+                    pageInfo { total totalPages page perPage }
+                  }
+                }
+                """;
+            return QueryTournamentPages(query, command.PerPage, page => new
+            {
+                perPage = command.PerPage, pagenum = page, countryCode = command.CountryCode,
+                videogameIds = EventRequestConstants.VenueGameIds, yearStart = command.StartDate, yearEnd = command.EndDate
+            }, onlineOnly: false, cancellationToken, countryCode: command.CountryCode);
+        }
+
         private Task<EventGraphQLResult> QueryStartggTournamentsByState(IntakeEventsByLocationCommand command, CancellationToken cancellationToken)
         {
             const string query = """
@@ -577,6 +626,9 @@ namespace SengokuDispatcher.Library.Workflows.Events
             bool onlineOnly, CancellationToken cancellationToken, string? state = null, string? countryCode = null)
         {
             var nodes = new List<EventNode>();
+            // Repeated online-only results can hide a missing venue at a page boundary.
+            // Verify raw identities before any attendance-based filtering.
+            HashSet<int>? countryParents = countryCode is not null && state is null ? [] : null;
             int? total = null;
             for (var page = 1; ; page++)
             {
@@ -592,6 +644,10 @@ namespace SengokuDispatcher.Library.Workflows.Events
                     batch.Count != Math.Min(perPage, info.Total - nodes.Count))
                     throw context.Incomplete("PageMismatch", "Start.gg returned inconsistent tournament page metadata.");
 
+                if (countryParents is not null)
+                    foreach (var node in batch)
+                        if (node.Id <= 0 || !countryParents.Add(node.Id))
+                            throw context.Incomplete("ParentIdentity", "Start.gg returned an invalid or repeated tournament identity.", node.Id);
                 nodes.AddRange(batch);
                 if (page >= info.TotalPages)
                     return new EventGraphQLResult { Events = new EventResult { Nodes = nodes } };
@@ -601,9 +657,12 @@ namespace SengokuDispatcher.Library.Workflows.Events
             value?.Trim() is { Length: 2 } code && code.All(char.IsAsciiLetter) ? code.ToUpperInvariant() : null;
         private readonly record struct TournamentPageContext(int Page, string? State = null, string? CountryCode = null, int? ParentId = null)
         {
+            public bool CountrySearch => CountryCode is not null && State is null;
+
             public void Report(string reason, int? parentId = null) =>
                 OperationLog.Event("Catalog.PageRejected", ("ReasonCode", reason), ("Page", Page),
-                    ("StateCode", SafeStateCode(State)), ("EventLinkId", parentId is > 0 ? parentId : ParentId));
+                    ("StateCode", SafeStateCode(State)), ("CountryCode", CountryCode),
+                    ("EventLinkId", parentId is > 0 ? parentId : ParentId));
 
             public IncompleteIntakeException Incomplete(string reason, string message, int? parentId = null)
             {
@@ -671,9 +730,10 @@ namespace SengokuDispatcher.Library.Workflows.Events
                 if (parent is null) throw context.Incomplete("ParentNull", "Start.gg returned incomplete parent tournament data.");
                 if (context.CountryCode is not null &&
                     (!string.Equals(parent.CountryCode, context.CountryCode, StringComparison.OrdinalIgnoreCase) ||
-                     !string.Equals(parent.AddrState, context.State, StringComparison.OrdinalIgnoreCase)))
+                      (context.State is not null && !string.Equals(parent.AddrState, context.State, StringComparison.OrdinalIgnoreCase))))
                     throw context.Incomplete("LocationMismatch", "Start.gg returned a tournament outside the requested location.", parent.Id);
-                if (onlineOnly && !EventCatalogEntry.IsOnlineOnly(parent.IsOnline, parent.HasOfflineEvents)) continue;
+                var isOnlineOnly = EventCatalogEntry.IsOnlineOnly(parent.IsOnline, parent.HasOfflineEvents);
+                if ((onlineOnly && !isOnlineOnly) || (context.CountrySearch && isOnlineOnly)) continue;
                 if (parent.Tournaments is null)
                 {
                     var reason = rawNodes[i]?["events"] is null ? "ChildrenMissing" : "ChildrenNull";
@@ -681,6 +741,9 @@ namespace SengokuDispatcher.Library.Workflows.Events
                 }
                 if (parent.Tournaments.Any(child => child is null))
                     throw context.Incomplete("ChildNull", "Start.gg returned a missing child tournament.", parent.Id);
+                if (context.CountrySearch && !parent.Tournaments.Any(child =>
+                    child.Videogame is { } game && EventRequestConstants.VenueGameIds.Contains(game.Id)))
+                    throw context.Incomplete("GameMismatch", "Start.gg returned no bracket for the requested games.", parent.Id);
             }
             return page;
         }

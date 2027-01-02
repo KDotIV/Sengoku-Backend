@@ -52,6 +52,9 @@ namespace SengokuProvider.Library.Models.Events
         public static bool IsOnlineOnly(bool? isOnline, bool? hasOfflineEvents) =>
             isOnline is true && hasOfflineEvents is false;
 
+        public static bool UsesUnmappedVenueCountry(string? country) =>
+            country?.Trim().ToUpperInvariant() is "JP" or "KR";
+
         public void ValidateOnline()
         {
             Validate();

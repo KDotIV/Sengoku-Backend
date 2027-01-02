@@ -72,7 +72,7 @@ namespace SengokuDispatcher.Library.Services.Events
                 {
                     await connection.OpenMeasuredAsync();
 
-                    var query = @"SELECT id, event_name, region, address_id, closing_registration_date, registration_open, link_id, online_tournament, url_slug
+                    var query = @"SELECT id, event_name, region, country_code, address_id, closing_registration_date, registration_open, link_id, online_tournament, url_slug
                           FROM events 
                           WHERE id = @Input;";
                     using (var cmd = new NpgsqlCommand(query, connection))
@@ -90,6 +90,7 @@ namespace SengokuDispatcher.Library.Services.Events
                             {
                                 eventToUpdate.Id = reader.GetInt32(reader.GetOrdinal("id"));
                                 eventToUpdate.EventName = reader.GetString(reader.GetOrdinal("event_name"));
+                                eventToUpdate.CountryCode = reader["country_code"] as string;
                                 eventToUpdate.Region = reader.IsDBNull(reader.GetOrdinal("region"))
                                     ? null : reader.GetString(reader.GetOrdinal("region"));
                                 eventToUpdate.AddressID = reader.IsDBNull(reader.GetOrdinal("address_id"))
@@ -151,7 +152,9 @@ namespace SengokuDispatcher.Library.Services.Events
                 newCommand.UpdateParameters.Add(new Tuple<string, string>("url_slug", firstNode.Slug));
             }
             //We use 1 as a flag to update zipcodes/addresses for Events table
-            if (eventToUpdate.Region == "1" && eventToUpdate.AddressID is > 0)
+            if (eventToUpdate.Region == "1" && eventToUpdate.AddressID is > 0 &&
+                !EventCatalogEntry.UsesUnmappedVenueCountry(eventToUpdate.CountryCode) &&
+                !EventCatalogEntry.UsesUnmappedVenueCountry(firstNode.CountryCode))
             {
                 var addressData = await _queryService.GetAddressById(eventToUpdate.AddressID.Value);
                 if (addressData == null)

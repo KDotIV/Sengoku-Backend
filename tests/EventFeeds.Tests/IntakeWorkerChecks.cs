@@ -71,8 +71,22 @@ static class IntakeWorkerChecks
             .WaitAsync(TimeSpan.FromSeconds(5));
 
         Delivery Job(int id = 42) => new(receiver, new { Topic = CommandRegistry.IntakePlayersByTournament, TournamentLink = id });
+        Delivery Country(string code, int size = 10, int start = 1, int end = 2) => new(receiver, new
+        {
+            Topic = CommandRegistry.IntakeEventsByCountry, CountryCode = code, PerPage = size, StartDate = start, EndDate = end
+        });
         try
         {
+            foreach (var invalid in new[] { Country("US"), Country("jp"), Country("KR", 11),
+                         Country("KR", 0), Country("JP", start: 0), Country("JP", end: 1) })
+            {
+                await client.Events.Deliver(invalid);
+                Check(invalid.Actions.SequenceEqual(["InvalidCommand"]), "invalid country delivery rejected before intake");
+            }
+            var paused = Country("KR");
+            await client.Events.Deliver(paused);
+            Check(paused.Actions.SequenceEqual(["CountryDiscoveryDisabled"]) && sink.Last == "Failed",
+                "pausing country discovery preserves queued work without intake");
             foreach (var bad in new[] { Job(0), new Delivery(receiver, new { Topic = CommandRegistry.UpdatePlayer }),
                 new Delivery(receiver, new { Topic = 555 }), new Delivery(receiver, new { Topic = CommandRegistry.LinkTournamentByEvent, EventLinkId = 1 }),
                 new Delivery(receiver, "invalid-json") })

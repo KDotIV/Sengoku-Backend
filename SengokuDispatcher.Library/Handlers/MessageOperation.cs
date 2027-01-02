@@ -10,7 +10,7 @@ using SengokuProvider.Library.Services.Common;
 
 namespace SengokuDispatcher.Library.Handlers;
 
-internal enum MessageOutcome { Completed, Abandoned, InvalidCommand, InvalidPlayerIntake, PlayerIntakeFailed, IntakeFailed, TeamEntrantUnsupported }
+internal enum MessageOutcome { Completed, Abandoned, InvalidCommand, InvalidPlayerIntake, PlayerIntakeFailed, IntakeFailed, TeamEntrantUnsupported, CountryDiscoveryDisabled }
 
 internal static class MessageOperation
 {

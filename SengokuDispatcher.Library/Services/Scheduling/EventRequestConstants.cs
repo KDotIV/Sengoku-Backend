@@ -1,9 +1,19 @@
+using Microsoft.Extensions.Configuration;
+
 namespace SengokuDispatcher.Library.Services.Scheduling
 {
     public static class EventRequestConstants
     {
         public const int LookbackDays = 2;
         public const int LookaheadDays = 14;
+
+        public static IReadOnlyList<string> VenueCountries { get; } = ["JP", "KR"];
+        public static IReadOnlyList<int> VenueGameIds { get; } =
+            [114292, 73221, 48548, 33945, 107706, 43868, 49783, 18];
+
+        public static bool CountryEnabled(IConfiguration? configuration, string country) =>
+            VenueCountries.Contains(country) &&
+            bool.TryParse(configuration?[$"Dispatcher:CountryDiscovery:{country}"], out var enabled) && enabled;
 
         public static string[] StateCodes =
         [
