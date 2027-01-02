@@ -135,6 +135,96 @@ The schedule still runs at startup and at 01:00 and 13:00 UTC. The horizon advan
 on each run. Allow for queue processing and Junes catalog sync before comparing results.
 Avoid replaying the eight previously verified TNS imports.
 
+## Japan and South Korea venue discovery
+
+The feature branch adds two opt-in searches to the same Dispatcher schedule.
+Both are off by default. Each enabled country adds one event-queue delivery
+(topic `107`) per run. One paginated query per country covers all eight games.
+The [Start.gg filter](https://smashgg-schema.netlify.app/reference/tournamentpagefilter.doc)
+uses `countryCode`, `videogameIds`, `afterDate` and `beforeDate`. The
+[multi-game query](https://developer.start.gg/docs/examples/queries/tournaments-by-videogame/)
+selects parents. The response includes every child, including games outside
+the search list. No language, city or subdivision filter applies.
+
+| Dispatcher setting | Venue country |
+| --- | --- |
+| `Dispatcher__CountryDiscovery__JP` | Japan |
+| `Dispatcher__CountryDiscovery__KR` | South Korea |
+
+The [game IDs](../SengokuDispatcher.Library/Services/Scheduling/EventRequestConstants.cs)
+in TV channel order are Avatar Legends `114292`, Fatal Fury `73221`, Granblue Rising
+`48548`, Guilty Gear Strive `33945`, Marvel Tōkon `107706`, Street Fighter 6
+`43868`, Tekken 8 `49783` and UMvC3 `18`. The worker owns this list. It checks
+country, page totals and parent identities before filtering out proven online-only
+parents. Topic `105` still covers those worldwide across 25 games. Each retained
+parent needs a matching game, complete children and an actual venue address.
+The 50 US state searches on topic `103` still require both country and state.
+
+The [catalog path](../SengokuDispatcher.Library/Workflows/Events/EventOperations.cs)
+validates the download before writing. It preserves native text and UTC instants
+and bypasses the US city lookup for JP/KR. The [writer](../SengokuProvider.Library/Services/Events/EventIntakeService.cs)
+clears stale geography on a move and rolls back the parent batch when a resolved
+address conflicts with current or pre-update country evidence for JP/KR. The
+address table alone cannot prove a country for an orphaned address. Parent
+batches still commit separately from child and player-outbox writes. Check both
+before declaring an intake complete.
+
+[Junes](https://github.com/KDotIV/Sengoku-Junes/blob/0634b1de60f74a6ca8fbe746a8dde97d70c7c5f2/docs/watch-guide-week.md#japan-and-south-korea)
+owns online competition review in `WeeklySchedule:OnlineRegions`. Accept
+explicitly reviewed scope for the exact parent, bracket and game or a reviewed
+numbered series for that game. Keep unknowns unresolved. Language, venue,
+account location and a broad International classification alone cannot establish
+JP or KR online eligibility. The existing [v1 projection](junes-bracket-catalog.md)
+stays unchanged. Junes checks the bracket format independently and uses its
+[source review audit](https://github.com/KDotIV/Sengoku-Junes/blob/0634b1de60f74a6ca8fbe746a8dde97d70c7c5f2/docs/continuous-programming.md#source-review-audit)
+for unresolved scope. No new migration, reader grant or broadcast activation is
+needed for this discovery change.
+
+### Shared province lookup
+
+`GET /api/events/QueryRelatedRegionsById?regionId=JP` accepts the lookup
+aliases `JP`, `KR`, `OCE` and `JP/KR/OCE` or the exact ID of a grouped row.
+It returns the distinct existing IDs whose `public.regions.province` is one
+of those labels. A group with no rows uses the existing no-results response.
+An ordinary ZIP prefix cannot expand into the group. These labels supply no
+city, postal code or distance origin and add no locality rows. A venue in
+Japan or Korea keeps its source country and subdivision even if its city
+shares a name with a US region.
+
+The planned lookup roster uses namespaced IDs for Japanese prefectures,
+South Korean divisions and selected Australian and New Zealand regional
+capitals under the shared province. Deploy the lookup guards before adding
+these rows. The older global city resolver assumes non-null coordinates.
+Use both coordinates null for lookup-only entries. Keep them out of league
+distance origins and leave event region assignments alone. See the
+[Junes operator handoff and roster](https://github.com/KDotIV/Sengoku-Junes/blob/ac792d749843241bb04072cbf4a28c1d2218dbf8/docs/region-lookup-jp-kr-oce.md).
+The SQL stays private.
+
+The January 2, 2027 local rehearsal against the sanitized [PR #50](https://github.com/KDotIV/Sengoku-Backend/pull/50)
+snapshot found 89 new IDs and three existing names shared with the roster.
+The install left all three original city rows intact. A second pass added
+zero rows. Rollback rejected an incorrect transaction receipt and restored
+the original 656 rows with the matching receipt. Check the current target
+again before applying. Keep the committed insert receipt for rollback.
+
+The Australian and New Zealand entries only supply lookup labels. There
+are no additional Start.gg venue searches. Junes reviews explicit online
+scopes, including joint scopes, independently.
+Keep venue, organizer and broadcaster origins separate. See also
+[private organizer leads](private-tournament-leads.md).
+
+### Deployment checks
+
+After a coordinated release, enable each country separately on a scheduler with
+Service Bus and scheduling already active. Check `Catalog.CountryDispatch`,
+`Catalog.PageRejected` and `Catalog.CountrySaved` by country, page failures,
+queue age and Start.gg throttling. Compare parent IDs, brackets, UTC bounds,
+editions and pending player jobs with the first complete real scan. Keep the
+same worker concurrency. To pause, disable the affected setting. Work that
+arrives after disablement is dead-lettered as `CountryDiscoveryDisabled` for
+review. Already running jobs may finish. Coordinate rollback before deploying
+older workers that cannot read topic `107`.
+
 ## Scope and accepted rules
 
 This first priority stops new incomplete child reservations and blank/synthetic addresses.

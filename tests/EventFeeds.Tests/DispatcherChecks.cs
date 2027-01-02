@@ -230,6 +230,8 @@ static class DispatcherChecks
         var clock = new StartggClock(new DateTimeOffset(2026, 12, 31, 23, 59, 55, TimeSpan.Zero));
         var online = new List<IntakeOnlineEventsCommand>();
         var states = new List<IntakeEventsByLocationCommand>();
+        var countries = new List<IntakeEventsByCountryCommand>();
+        var rejectJapan = false;
         var events = BoundaryServiceProxy.For<IEventOperations>((_, args) =>
         {
             Check(RequestThrottler.CurrentPriority == RequestPriority.Normal, "scheduled discovery uses normal priority");
@@ -237,6 +239,10 @@ static class DispatcherChecks
             {
                 case IntakeOnlineEventsCommand search: online.Add(search); break;
                 case IntakeEventsByLocationCommand location: states.Add(location); break;
+                case IntakeEventsByCountryCommand country:
+                    countries.Add(country);
+                    if (rejectJapan && country.CountryCode == "JP") return Task.FromResult(false);
+                    break;
             }
             // Simulate the first queue send crossing midnight and the year boundary.
             clock.Advance(TimeSpan.FromSeconds(10));
@@ -256,6 +262,38 @@ static class DispatcherChecks
         int[] junesGames = [43868, 49783, 33945, 73221, 107706, 18, 114292, 48548];
         Check(command.Validate() && junesGames.All(game => command.GameIDs.Count(id => id == game) == 1),
             "each of the eight Junes channels is explicitly included in online discovery exactly once");
+        Check(countries.Count == 0, "country searches require explicit opt-in");
+        var config = new ConfigurationBuilder().AddInMemoryCollection().Build();
+        config["Dispatcher:CountryDiscovery:JP"] = "true";
+        config["Dispatcher:CountryDiscovery:KR"] = "invalid";
+        config["Dispatcher:CountryDiscovery:US"] = "true";
+        // Production registers the scheduler by type. The clock is optional, but
+        // the dispatcher configuration must still reach the selected constructor.
+        await using var provider = new ServiceCollection()
+            .AddSingleton<IConfiguration>(config)
+            .AddSingleton(events)
+            .AddSingleton(BoundaryServiceProxy.For<IEventQueryService>((_, _) => throw new Exception("Unexpected event query")))
+            .AddSingleton(BoundaryServiceProxy.For<ILegendQueryService>((_, _) => throw new Exception("Unexpected league query")))
+            .AddSingleton(BoundaryServiceProxy.For<ILegendIntakeService>((_, _) => throw new Exception("Unexpected league intake")))
+            .AddSingleton(BoundaryServiceProxy.For<IPlayerOperations>((_, _) => throw new Exception("Unexpected player intake")))
+            .AddScoped<ScheduledIntakeService>()
+            .BuildServiceProvider(validateScopes: true);
+        await using var scope = provider.CreateAsyncScope();
+        scheduler = scope.ServiceProvider.GetRequiredService<ScheduledIntakeService>();
+        await scheduler.RunEventIntakeScheduler(default);
+        Check(countries.Single() is { CountryCode: "JP", PerPage: 10 } japan && japan.Validate() &&
+            japan.StartDate == online.Last().StartDate && japan.EndDate == online.Last().EndDate &&
+            EventRequestConstants.VenueGameIds.Order().SequenceEqual(junesGames.Order()) &&
+            online.Last().GameIDs.SequenceEqual(command.GameIDs) && states.Count == 100,
+            "per-country opt-in keeps the worldwide and fifty-state searches intact");
+        countries.Clear();
+        config["Dispatcher:CountryDiscovery:KR"] = "true";
+        rejectJapan = true;
+        var dispatchFailed = false;
+        try { await scheduler.RunEventIntakeScheduler(default); }
+        catch (InvalidOperationException) { dispatchFailed = true; }
+        Check(dispatchFailed && countries.Select(c => c.CountryCode).SequenceEqual(["JP", "KR"]),
+            "failed JP dispatch is visible and does not suppress KR");
         Console.WriteLine("PASS rolling 14-day UTC discovery across midnight, all 50 states and eight Junes games");
     }
 

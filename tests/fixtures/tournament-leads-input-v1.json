@@ -1,0 +1,53 @@
+{
+  "schemaVersion": 1,
+  "permissions": [
+    {
+      "source": "tonamel",
+      "eventId": "DemoA",
+      "bracketId": "singles",
+      "url": "https://tonamel.com/competition/DemoA",
+      "permissionRef": "synthetic-permit-1",
+      "validFrom": "2027-01-01T00:00:00Z",
+      "validUntil": "2099-01-01T00:00:00Z"
+    },
+    {
+      "source": "taiyoro",
+      "eventId": "DemoCal",
+      "bracketId": "singles",
+      "url": "https://taiyoro.gg/en/e/DemoCal/schedule",
+      "permissionRef": "synthetic-permit-2",
+      "validFrom": "2027-01-01T00:00:00Z",
+      "validUntil": "2099-01-01T00:00:00Z"
+    }
+  ],
+  "records": [
+    {
+      "candidateId": "review:jp-a",
+      "revision": 1,
+      "state": "reviewOnly",
+      "observedAt": "2027-01-02T00:00:00Z",
+      "title": "架空大会",
+      "gameId": 33945,
+      "format": "offline",
+      "venueCountry": "JP",
+      "competitionScope": null,
+      "startsAt": "2027-01-09T04:00:00Z",
+      "endsAt": "2027-01-09T06:00:00Z",
+      "references": [
+        {
+          "source": "tonamel",
+          "eventId": "DemoA",
+          "bracketId": "singles",
+          "url": "https://tonamel.com/competition/DemoA"
+        },
+        {
+          "source": "taiyoro",
+          "eventId": "DemoCal",
+          "bracketId": "singles",
+          "url": "https://taiyoro.gg/en/e/DemoCal/schedule"
+        }
+      ],
+      "reviewRef": "synthetic-review-1"
+    }
+  ]
+}

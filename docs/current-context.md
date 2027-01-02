@@ -128,6 +128,16 @@ Fatal Fury (`73221`) completes online coverage of the eight pilot game IDs.
 Revision `ee6bc27` superseded the earlier ten-day cutoff on QA. Readiness alone
 does not confirm fresh editions for each game.
 
+The local [JP/KR venue searches](catalog-integrity-repair.md#japan-and-south-korea-venue-discovery)
+are independently disabled by default. They preserve worldwide online intake
+and the current bracket projection. Junes reviews online competition countries
+by exact bracket or approved numbered series for the same game.
+Deploy both hosts with [lookup safeguards](catalog-integrity-repair.md#shared-province-lookup)
+before adding the separately reviewed regional capital rows.
+The [private organizer handoff](private-tournament-leads.md) produces local
+review candidates only. Junes independently checks the handoff version,
+enabled sources and duplicate identities. No new playback source is enabled.
+
 Junes owns the [Watch Guide schedule and polling controls](https://github.com/KDotIV/Sengoku-Junes/blob/c86ec2a324acf78e73212d2501bc86e302e1b267/docs/watch-guide-demo.md)
 and the [exclusive playback contract](https://github.com/KDotIV/Sengoku-Junes/blob/85aeb82/docs/watch-guide-replay-handoff.md#exclusive-playback-contract-from-migration-014).
 For all eight channels, a locked live program owns its full interval, including

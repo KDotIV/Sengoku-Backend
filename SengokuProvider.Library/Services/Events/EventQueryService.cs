@@ -14,6 +14,9 @@ namespace SengokuProvider.Library.Services.Events
 {
     public partial class EventQueryService : IEventQueryService
     {
+        // Lookup labels only. They provide neither an origin for distance calculations
+        // nor evidence about venue country or online competition eligibility.
+        private static readonly string[] SharedProvinceLabels = ["JP", "KR", "OCE", "JP/KR/OCE"];
         private readonly string _connectionString;
         private readonly ICommonDatabaseService _commonServices;
         private readonly IntakeValidator _validator;
@@ -27,34 +30,40 @@ namespace SengokuProvider.Library.Services.Events
             _requestThrottler = requestThrottler;
             _commonServices = commonServices;
         }
+        private static bool IsSharedProvince(string key) =>
+            SharedProvinceLabels.Contains(key.Trim(), StringComparer.OrdinalIgnoreCase);
+
         public async Task<List<string>> QueryRelatedRegionsById(string regionId)
         {
             try
             {
+                if (string.IsNullOrWhiteSpace(regionId)) return [];
+                await using var conn = new NpgsqlConnection(_connectionString);
+                await conn.OpenMeasuredAsync();
+                await using var cmd = new NpgsqlCommand("""
+                    WITH grouped AS (
+                        SELECT id FROM public.regions WHERE upper(btrim(province)) = ANY(@labels)
+                    ), selection AS (
+                        SELECT @alias OR EXISTS (SELECT FROM grouped WHERE id = @key) AS shared
+                    )
+                    SELECT r.id, s.shared FROM public.regions r CROSS JOIN selection s
+                    WHERE CASE WHEN s.shared THEN r.id IN (SELECT id FROM grouped)
+                               ELSE r.province IN (
+                                    SELECT province FROM public.regions
+                                    WHERE starts_with(id, @key) AND id NOT IN (SELECT id FROM grouped))
+                          END
+                    ORDER BY r.id COLLATE "C"
+                    """, conn);
+                cmd.Parameters.AddWithValue("key", regionId.Trim());
+                cmd.Parameters.AddWithValue("alias", IsSharedProvince(regionId));
+                cmd.Parameters.AddWithValue("labels", SharedProvinceLabels);
                 var relatedRegions = new List<string>();
-
-                using (var conn = new NpgsqlConnection(_connectionString))
-                {
-                    await conn.OpenMeasuredAsync();
-
-                    using (var cmd = new NpgsqlCommand())
-                    {
-                        cmd.Connection = conn;
-                        cmd.CommandText = @"SELECT DISTINCT r2.id FROM public.regions r1 JOIN regions r2 ON r1.province = r2.province WHERE r1.id LIKE @InputRegionId";
-
-                        cmd.Parameters.AddWithValue("@InputRegionId", regionId + "%");
-
-                        using (var reader = await cmd.ExecuteReaderAsync())
-                        {
-                            if (!reader.HasRows) { return relatedRegions; }
-                            while (await reader.ReadAsync())
-                            {
-                                relatedRegions.Add(reader.GetString(reader.GetOrdinal("id")));
-                            }
-                        }
-                    }
-                }
-                relatedRegions.Add(regionId);
+                await using var reader = await cmd.ExecuteReaderAsync();
+                if (!await reader.ReadAsync()) return relatedRegions;
+                var shared = reader.GetBoolean(1);
+                do { relatedRegions.Add(reader.GetString(0)); } while (await reader.ReadAsync());
+                // The legacy ZIP caller also expects its search prefix.
+                if (!shared && !relatedRegions.Contains(regionId)) relatedRegions.Add(regionId);
                 return relatedRegions;
             }
             catch (NpgsqlException ex)
@@ -70,6 +79,7 @@ namespace SengokuProvider.Library.Services.Events
         }
         public async Task<List<string>> QueryLocalRegionsById(string regionId)
         {
+            if (string.IsNullOrWhiteSpace(regionId) || IsSharedProvince(regionId)) return [];
             try
             {
                 var relatedRegions = new List<string>();
@@ -81,9 +91,14 @@ namespace SengokuProvider.Library.Services.Events
                     using (var cmd = new NpgsqlCommand())
                     {
                         cmd.Connection = conn;
-                        cmd.CommandText = @"SELECT DISTINCT id FROM public.regions WHERE id LIKE @InputRegionId";
-
-                        cmd.Parameters.AddWithValue("@InputRegionId", regionId + "%");
+                        cmd.CommandText = """
+                            SELECT id FROM public.regions WHERE starts_with(id, @InputRegionId)
+                            AND NOT (upper(btrim(coalesce(province,''))) = ANY(@labels))
+                            AND NOT EXISTS (SELECT FROM public.regions WHERE id = @InputRegionId
+                                            AND upper(btrim(province)) = ANY(@labels))
+                            """;
+                        cmd.Parameters.AddWithValue("@InputRegionId", regionId);
+                        cmd.Parameters.AddWithValue("labels", SharedProvinceLabels);
 
                         using (var reader = await cmd.ExecuteReaderAsync())
                         {
@@ -95,7 +110,6 @@ namespace SengokuProvider.Library.Services.Events
                         }
                     }
                 }
-                relatedRegions.Add(regionId);
                 return relatedRegions;
             }
             catch (NpgsqlException ex)
@@ -113,48 +127,25 @@ namespace SengokuProvider.Library.Services.Events
         {
             try
             {
-                if (!command.Validate())
-                {
-                    Console.WriteLine($"Parameters cannot be null: {command.QueryParameter.Item1} - Value: {command.QueryParameter.Item2}");
-                    return new RegionData() { Id = "", Name = "", Latitude = 0.0, Longitude = 0.0, Province = "" };
-                }
+                if (!command.Validate() || command.QueryParameter.Item1 is not ("id" or "name")) return null;
                 using (var conn = new NpgsqlConnection(_connectionString))
                 {
                     await conn.OpenMeasuredAsync();
 
-                    // Ensure the column name is safe to use
-                    var columnName = command.QueryParameter.Item1;
-
-                    // Construct the SQL query dynamically
-                    var sql = $"SELECT * FROM regions WHERE \"{columnName}\" = @Value;";
+                    // The legacy ZIP and city resolver cannot assign a shared province.
+                    const string sql = """
+                        SELECT id, name, latitude, longitude, province FROM public.regions
+                        WHERE (CASE WHEN @byId THEN id ELSE name END) = @Value
+                          AND NOT (upper(btrim(province)) = ANY(@labels))
+                          AND latitude IS NOT NULL AND longitude IS NOT NULL
+                        ORDER BY id LIMIT 1
+                        """;
 
                     using (var cmd = new NpgsqlCommand(sql, conn))
                     {
-                        // Add parameter for the value
-                        var parameter = new NpgsqlParameter("@Value", command.QueryParameter.Item2);
-
-                        if (int.TryParse(command.QueryParameter.Item2, out int intValue))
-                        {
-                            parameter.NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Integer;
-                            parameter.Value = intValue;
-                        }
-                        else if (DateTime.TryParse(command.QueryParameter.Item2, out DateTime dateValue))
-                        {
-                            parameter.NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp;
-                            parameter.Value = dateValue;
-                        }
-                        else if (bool.TryParse(command.QueryParameter.Item2, out bool boolValue))
-                        {
-                            parameter.NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Boolean;
-                            parameter.Value = boolValue;
-                        }
-                        else
-                        {
-                            parameter.NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Varchar;
-                            parameter.Value = command.QueryParameter.Item2;
-                        }
-
-                        cmd.Parameters.Add(parameter);
+                        cmd.Parameters.AddWithValue("byId", command.QueryParameter.Item1 == "id");
+                        cmd.Parameters.AddWithValue("Value", command.QueryParameter.Item2);
+                        cmd.Parameters.AddWithValue("labels", SharedProvinceLabels);
 
                         using (var reader = await cmd.ExecuteReaderAsync())
                         {
@@ -185,7 +176,8 @@ namespace SengokuProvider.Library.Services.Events
             }
             return null;
         }
-        public async Task<List<RegionData>> GetRegionData(List<string> regionIds)
+        public Task<List<RegionData>> GetRegionData(List<string> regionIds) => GetRegionData(regionIds, null);
+        private async Task<List<RegionData>> GetRegionData(List<string> regionIds, string? requestedOrigin)
         {
             var regions = new List<RegionData>();
             try
@@ -193,8 +185,15 @@ namespace SengokuProvider.Library.Services.Events
                 using (var conn = new NpgsqlConnection(_connectionString))
                 {
                     await conn.OpenMeasuredAsync();
-                    using (var cmd = new NpgsqlCommand(@"SELECT id, name, latitude, longitude, province FROM regions WHERE id = ANY(@Input)", conn))
+                    using (var cmd = new NpgsqlCommand("""
+                        SELECT id, name, latitude, longitude, province FROM public.regions
+                        WHERE id = ANY(@Input) AND NOT (upper(btrim(province)) = ANY(@labels))
+                          AND NOT EXISTS (SELECT FROM public.regions WHERE id = @origin
+                                          AND upper(btrim(province)) = ANY(@labels))
+                        """, conn))
                     {
+                        cmd.Parameters.AddWithValue("labels", SharedProvinceLabels);
+                        cmd.Parameters.AddWithValue("origin", NpgsqlDbType.Text, (object?)requestedOrigin ?? DBNull.Value);
                         // Passing the list as an array parameter
                         var param = new NpgsqlParameter("@Input", NpgsqlDbType.Array | NpgsqlDbType.Text)
                         {
@@ -357,6 +356,7 @@ namespace SengokuProvider.Library.Services.Events
         public async Task<List<AddressEventResult>> GetEventsByLocation(GetTournamentsByLocationCommand command, int pageNumber)
         {
             if (command == null || string.IsNullOrEmpty(command.RegionId)) throw new ArgumentNullException(nameof(command));
+            if (IsSharedProvince(command.RegionId)) return [];
             if (command.GameIds.Length == 0) command.GameIds = [.. StartggGameIds.GameIds];
 
             try
@@ -375,13 +375,13 @@ namespace SengokuProvider.Library.Services.Events
                         break;
                 }
                 var sortedAddresses = new List<AddressEventResult>();
+                var regionData = await GetRegionData(currentRegions, command.RegionId.Trim());
+                if (regionData.Count == 0) return sortedAddresses;
 
                 using (var conn = new NpgsqlConnection(_connectionString))
                 {
                     await conn.OpenMeasuredAsync();
 
-                    var regionData = await GetRegionData(currentRegions);
-                    if (regionData == null || regionData.Count == 0) return sortedAddresses;
                     var regionIds = new List<string>();
                     var locationReference = regionData.FirstOrDefault(x => x.Id == command.RegionId);
 

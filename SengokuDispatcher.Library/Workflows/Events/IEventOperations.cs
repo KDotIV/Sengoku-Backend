@@ -5,6 +5,7 @@ namespace SengokuDispatcher.Library.Workflows.Events;
 public interface IEventOperations
 {
     Task<List<int>> IntakeTournamentData(IntakeEventsByLocationCommand command);
+    Task<List<int>> IntakeCountryTournamentData(IntakeEventsByCountryCommand command, CancellationToken cancellationToken);
     Task<List<int>> IntakeOnlineTournamentData(IntakeOnlineEventsCommand command);
     Task<List<int>> IntakeTournamentData(IntakeEventsByLocationCommand command, CancellationToken cancellationToken)
     {
@@ -26,6 +27,7 @@ public interface IEventOperations
     Task<int> IntakeTournamentsByLinkId(int[] tournamentLinks);
     Task<bool> SendTournamentLinkEventMessage(int eventLinkId);
     Task<bool> SendEventIntakeLocationMessage(IntakeEventsByLocationCommand command);
+    Task<bool> SendEventIntakeCountryMessage(IntakeEventsByCountryCommand command);
     Task<bool> UpdateEventData(UpdateEventCommand command);
     Task<string> IntakeNewRegion(AddressData addressData);
     Task<bool> SendEventIntakeOnlineMessage(IntakeOnlineEventsCommand eventCmd);
